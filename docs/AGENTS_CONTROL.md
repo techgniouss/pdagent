@@ -11,10 +11,16 @@ Pocket Desk Agent can talk to Codex, Claude Code and Antigravity on your PC, and
 | Claude Code on your phone | Claude Code's official Remote Control (`claude remote-control`) | In the Claude app |
 | Antigravity | Google's official ACP agent, `agy acp` (Agent Client Protocol) | `session/request_permission` becomes buttons |
 | Claude desktop, Antigravity and Codex app windows | agent-desktop (Windows UI Automation) with `/watchperm` | Each on-screen prompt becomes buttons; the tap clicks the matching button (Codex: ask mode only) |
-| Anything else on screen | DeskDive (optional, separate) | You approve the task first; risky steps wait for Confirm on the PC |
+| The Claude, Codex and Antigravity desktop apps, with no command line tool | `/appsend` types into the app's chat box with agent-desktop and streams the reply back | The app's own prompts come as buttons while it works (same as `/watchperm` ask mode) |
+| Any other app | `/appbuttons` (tap its buttons), `/appread` (read it), `/appsend <app> <text>` (type into its text box), `/remote` (the whole screen) | Each tap is yours |
+| Anything else on screen | DeskDive (optional, separate) | You approve the task first; steps DeskDive thinks are destructive wait for Confirm on its own overlay on the PC, which only the PC can answer by DeskDive's design |
 | T3 Code threads | `t3 thread` (optional, separate) | In T3 Code's own app |
 
-Everything is optional and detected at run time; `/agents` lists what's found. The bot installs nothing.
+Everything is optional and detected at run time; `/agents` lists, app by app, what works. The desktop apps alone are enough for `/appsend`, `/appread` and `/watchperm` (with agent-desktop), and `/codex` uses the command line that ships inside the Codex app (`%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe`, newest copy that runs). The bot installs nothing by itself; `pdagent setup` reports what's there and offers the optional installs, each only after you type yes.
+
+## DeskDive
+
+DeskDive (github.com/lymvista/DeskDive) is a separate open-source screen agent in the style of OpenAI's Skydive. It is tested mainly on Linux, needs your own model API key or a local model, and on Windows is installed from its release zip (`deskdive-x86_64-pc-windows-msvc.zip`, put `deskdive.exe` on PATH, then `deskdive doctor`). `/deskdive <task>` starts it only after your Approve tap and runs `deskdive run --text-only --prompt=<task>`. DeskDive has no stop command, so `/deskdive stop` ends the run the bot started; pressing Esc twice on the PC also stops it. Its Confirm step for destructive actions is answered only on the PC, so DeskDive can't send those to Telegram. For everyday app control, agent-desktop (`/appbuttons`, `/appread`, `/appsend`) and `/remote` cover any app without it.
 
 ## The approval message
 

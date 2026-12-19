@@ -461,8 +461,12 @@ async def deskdive_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     if not deskdive.available():
         await update.message.reply_text(
-            "DeskDive isn't installed. It's an optional, separate program (github.com/lymvista/DeskDive) "
-            "that controls the screen from screenshots. Pocket Desk Agent doesn't install it."
+            "DeskDive isn't installed. It's an optional, separate program (github.com/lymvista/DeskDive) that "
+            "controls the screen from screenshots with your own model API key or a local model, tested mainly on Linux.\n\n"
+            "To try it on Windows: download deskdive-x86_64-pc-windows-msvc.zip from its GitHub Releases, put "
+            "deskdive.exe on PATH, run: deskdive doctor, then restart the bot.\n\n"
+            "For most apps you don't need it: /appbuttons taps an app's buttons, /appread reads it, /appsend types "
+            "into it, and /remote gives you the whole screen."
         )
         return
     args = list(context.args or [])
@@ -474,6 +478,9 @@ async def deskdive_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await update.message.reply_text(await deskdive.stop())
         return
     task = _raw_args(update, "deskdive") or " ".join(args)
+    if deskdive.running():
+        await update.message.reply_text("DeskDive is already doing a task. /deskdive stop ends it.")
+        return
     user_id, chat_id, bot = update.effective_user.id, update.effective_chat.id, context.bot
 
     async def on_choice(choice: str) -> str:
@@ -489,7 +496,10 @@ async def deskdive_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 await bot.send_message(chat_id=chat_id, text=chunk)
 
         spawn_background_task(run())
-        return "DeskDive is working. Risky steps wait for Confirm on the PC screen; /deskdive stop stops it."
+        return (
+            "DeskDive is working. Steps it thinks are destructive wait for Confirm on its overlay on the PC "
+            "(DeskDive lets only the PC answer those); /deskdive stop ends the task."
+        )
 
     await approvals.offer(
         bot, user_id=user_id, chat_id=chat_id, app="DeskDive",
@@ -563,8 +573,10 @@ _app_runs: dict[int, tuple["asyncio.Task[Any]", asyncio.Event]] = {}
 
 APPSEND_USAGE = (
     "Send a message to a desktop app and get its reply here:\n"
-    "/appsend claude <message>\n/appsend codex <message>\n/appsend antigravity <message>\n\n"
-    "Approval prompts the app shows meanwhile come here as buttons. /appsend stop stops waiting for the reply."
+    "/appsend claude <message>\n/appsend codex <message>\n/appsend antigravity <message>\n"
+    "/appsend <any app name> <text> types into that app's only text box\n\n"
+    "Approval prompts Claude, Codex and Antigravity show meanwhile come here as buttons. "
+    "/appsend stop stops waiting for the reply."
 )
 
 
@@ -584,6 +596,8 @@ async def _app_turn(bot, spec, user_id: int, chat_id: int, text: str, stop: asyn
         task = SimpleTask(id=f"appsend_{spec.key}_{user_id}", user_id=user_id)
 
         async def check_prompts() -> bool:
+            if spec.key not in scheduling._AGENT_DESKTOP_APP_NAMES:
+                return False  # other apps: no approval prompts to look for
             await scheduling._permission_ask_via_telegram(task, bot, spec.key, list(scheduling.DEFAULT_PERMISSION_LABELS))
             entry = scheduling._asked_permission_prompts.get(spec.key)
             return bool(entry) and entry[1] != scheduling._ANSWERED
@@ -618,7 +632,7 @@ async def appsend_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             running[1].set()
         await update.message.reply_text("Stopped waiting for the reply." if running else "Nothing is waiting for an app's reply.")
         return
-    spec = app_chat.resolve(args[0]) if args else None
+    spec = (app_chat.resolve(args[0]) or app_chat.any_app(args[0])) if args else None
     if spec is None or len(args) < 2:
         await update.message.reply_text(APPSEND_USAGE)
         return

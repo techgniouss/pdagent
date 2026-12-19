@@ -5,9 +5,10 @@ program the user installs and sets up with their own model. It works from
 screenshots, so it is the last resort, for apps nothing else can reach.
 
 Pocket Desk Agent only starts it after the user taps Approve in Telegram for
-that exact task. DeskDive's own safety gate still applies: risky steps wait
-for a Confirm click on the PC screen, and moving the mouse or pressing Esc
-twice on the PC stops it.
+that exact task. DeskDive's own safety gate still applies: destructive steps
+wait for a Confirm click on its overlay on the PC screen, which nothing
+outside DeskDive can answer (by design), so those can't come to Telegram.
+Pressing Esc twice on the PC stops it; /deskdive stop ends the run we started.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from typing import Optional
 from pocket_desk_agent.integrations import tools
 
 RUN_TIMEOUT_SECS = 15 * 60
+_running: Optional[asyncio.subprocess.Process] = None
 
 
 def available() -> bool:
@@ -42,14 +44,19 @@ async def _run(args: list[str], timeout: float, stdin_text: Optional[str] = None
         stderr=asyncio.subprocess.STDOUT,
         **kwargs,
     )
+    global _running
+    if args[:1] == ["run"]:
+        _running = process
     try:
         out, _ = await asyncio.wait_for(
             process.communicate(stdin_text.encode("utf-8") if stdin_text is not None else None), timeout
         )
     except asyncio.TimeoutError:
         process.kill()
-        await stop()
         return 124, "DeskDive was still working after the time limit, so it was stopped."
+    finally:
+        if _running is process:
+            _running = None
     return process.returncode or 0, out.decode("utf-8", "replace")
 
 
@@ -83,7 +90,7 @@ async def doctor() -> str:
 async def run_task(task: str) -> str:
     code, output = await _run(
         # "--prompt=TEXT" so a task that starts with "-" is never read as an option.
-        ["run", f"--prompt={task}", "--text-only", "--headless"], RUN_TIMEOUT_SECS
+        ["run", "--text-only", f"--prompt={task}"], RUN_TIMEOUT_SECS
     )
     text = output.strip()
     if len(text) > 3000:
@@ -91,6 +98,18 @@ async def run_task(task: str) -> str:
     return text or ("DeskDive finished." if code == 0 else f"DeskDive stopped (exit code {code}).")
 
 
+def running() -> bool:
+    return _running is not None and _running.returncode is None
+
+
 async def stop() -> str:
-    _code, output = await _run(["session", "stop", "--json"], 20)
-    return output.strip()[:500] or "Stop sent."
+    """End the DeskDive run this bot started (DeskDive has no stop command)."""
+    process = _running
+    if process is None or process.returncode is not None:
+        return "DeskDive isn't running a task from here."
+    process.terminate()
+    try:
+        await asyncio.wait_for(process.wait(), 10)
+    except asyncio.TimeoutError:
+        process.kill()
+    return "DeskDive stopped."

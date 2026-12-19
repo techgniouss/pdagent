@@ -48,6 +48,14 @@ def resolve(name: str) -> Optional[AppSpec]:
     return APPS.get(ALIASES.get(key, key))
 
 
+def any_app(name: str) -> Optional[AppSpec]:
+    """Any other app by its agent-desktop name: its single text field is used."""
+    name = (name or "").strip()
+    if not name or len(name) > 60 or name.startswith("-"):
+        return None
+    return AppSpec(name.lower(), name, name, ())
+
+
 def find_chat_box(spec: AppSpec):
     """The app's message box: a known name first, else the only text field."""
     from pocket_desk_agent import agent_desktop

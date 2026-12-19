@@ -1035,3 +1035,58 @@ def test_menu_buttons_only_name_current_commands() -> None:
     current = {name for name, _h, _d in COMMAND_REGISTRY}
     stale = {item.command for area in menu.AREAS for item in area.items} - current
     assert not stale, stale
+
+
+# ── DeskDive and setup ─────────────────────────────────────────────────
+def test_deskdive_runs_with_documented_flags_and_stop_ends_our_run(monkeypatch, tmp_path) -> None:
+    from pocket_desk_agent.integrations import deskdive
+
+    script = tmp_path / "fake_deskdive.py"
+    script.write_text("import sys, time\nprint(' '.join(sys.argv[1:]), flush=True)\ntime.sleep(30)\n")
+    monkeypatch.setattr(tools, "which", lambda name: sys.executable)
+    monkeypatch.setattr(tools, "checked_argv", lambda exe, args: [sys.executable, str(script), *args])
+
+    async def scenario():
+        running = asyncio.create_task(deskdive.run_task("-rf everything"))
+        for _ in range(100):
+            if deskdive.running():
+                break
+            await asyncio.sleep(0.02)
+        assert deskdive.running()
+        assert await deskdive.stop() == "DeskDive stopped."
+        output = await asyncio.wait_for(running, 10)
+        assert not deskdive.running()
+        return output
+
+    output = asyncio.run(scenario())
+    assert "run --text-only --prompt=-rf everything" in output  # the task can't become an option
+    assert "--headless" not in output
+    assert asyncio.run(deskdive.stop()) == "DeskDive isn't running a task from here."
+
+
+def test_appsend_accepts_any_app_name() -> None:
+    from pocket_desk_agent.integrations import app_chat
+
+    spec = app_chat.any_app("Notepad")
+    assert spec.app == "Notepad" and spec.box_names == ()
+    assert app_chat.any_app("--help") is None and app_chat.any_app("") is None
+
+
+def test_setup_reports_agents_and_installs_nothing_without_a_yes(monkeypatch, capsys) -> None:
+    from pocket_desk_agent import cli
+
+    monkeypatch.setattr(tools, "desktop_apps", lambda: {"claude": True, "codex": True, "antigravity": True})
+    monkeypatch.setattr(tools, "find_codex", lambda: r"C:\Users\me\AppData\Local\OpenAI\Codex\bin\abc\codex.exe")
+    monkeypatch.setattr(tools, "claude_sdk_available", lambda: False)
+    monkeypatch.setattr(tools, "find_claude_cli", lambda: None)
+    monkeypatch.setattr(tools, "find_agy", lambda: None)
+    monkeypatch.setattr(tools, "which", lambda name: None)
+    ran = []
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: ran.append(a))
+    cli._ensure_coding_agents(interactive=False)
+    out = capsys.readouterr().out
+    assert "Codex desktop app: found" in out and r"bin\abc\codex.exe" in out
+    assert "Claude Code (Agent SDK): not installed" in out
+    assert "--force-renderer-accessibility" in out
+    assert "DeskDive" in out and "doesn't install it" in out
+    assert ran == []

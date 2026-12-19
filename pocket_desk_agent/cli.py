@@ -392,10 +392,71 @@ def _startup_configure() -> int:
     return manager.configure_interactive()
 
 
+def _ask_yes(question: str, interactive: bool, default_yes: bool = False) -> bool:
+    if not interactive:
+        return False
+    suffix = "[Y/n]" if default_yes else "[y/N]"
+    answer = input(f"{question} {suffix}: ").strip().lower()
+    return answer in (("", "y", "yes") if default_yes else ("y", "yes"))
+
+
+def _ensure_coding_agents(interactive: bool = True) -> None:
+    """Report what works with Claude, Codex and Antigravity; offer the optional installs.
+
+    Nothing is installed without a yes typed here. The desktop apps alone are
+    enough for /appsend, /appread and /watchperm (with agent-desktop); the
+    command line tools add the routes where every approval names its exact
+    command.
+    """
+    from pocket_desk_agent.integrations import tools
+
+    tools.reset_cache()
+    apps = tools.desktop_apps()
+    print("\nCoding agents (all optional):")
+    for key, title in (("claude", "Claude"), ("codex", "Codex"), ("antigravity", "Antigravity")):
+        print(f"  {title} desktop app: {'found' if apps.get(key) else 'not found'}")
+
+    codex = tools.find_codex()
+    if codex:
+        print(f"  Codex command line: {codex}")
+    else:
+        print("  Codex command line: not found (it comes with the Codex app, or: npm install -g @openai/codex)")
+        npm = shutil.which("npm")
+        if npm and _ask_yes("  Install the Codex command line now (npm install -g @openai/codex)?", interactive):
+            subprocess.run([npm, "install", "-g", "@openai/codex"], check=False)
+            tools.reset_cache()
+            print("  Codex: " + (tools.find_codex() or "still not found; open a new terminal and run: pdagent setup"))
+            print("  Sign in once with: codex")
+
+    if tools.claude_sdk_available():
+        print("  Claude Code (Agent SDK): installed")
+    else:
+        print("  Claude Code (Agent SDK): not installed; /claudecode needs it (approvals for every tool use)")
+        if _ask_yes(f"  Install it into this Python now ({sys.executable} -m pip install claude-agent-sdk)?", interactive):
+            subprocess.run([sys.executable, "-m", "pip", "install", "claude-agent-sdk"], check=False)
+            print("  Sign in once with: claude   (or use the Claude desktop app's Claude Code sign-in)")
+
+    claude_cli = tools.find_claude_cli()
+    print(f"  Claude Code command line (for /claudecode remote): {claude_cli or 'not found'}")
+    agy = tools.find_agy()
+    print(f"  Antigravity command line (agy, for /agy): {agy or 'not found; install it from antigravity.google'}")
+    if apps.get("antigravity"):
+        print("  Antigravity's window is only readable when it starts with --force-renderer-accessibility;")
+        print("  /openantigravity starts it that way when agent-desktop is installed.")
+
+    print("\n  DeskDive (screen control, last resort): " + ("found" if tools.which("deskdive") else "not installed"))
+    if not tools.which("deskdive"):
+        print("  It's a separate project (github.com/lymvista/DeskDive, MIT/Apache-2.0) tested mainly on Linux;")
+        print("  it needs your own model API key or a local model. To try it on Windows, download")
+        print("  deskdive-x86_64-pc-windows-msvc.zip from its GitHub Releases, put deskdive.exe on PATH,")
+        print("  then run: deskdive doctor. Pocket Desk Agent doesn't install it for you.")
+
+
 def _setup() -> int:
-    """Check and install system dependencies (Tesseract OCR, optional agent-desktop)."""
+    """Check and install system dependencies (Tesseract OCR, optional agent-desktop and agents)."""
     _ensure_tesseract()
     _ensure_agent_desktop()
+    _ensure_coding_agents()
     return 0
 
 
@@ -435,7 +496,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status", help="Check whether the bot is running")
     sub.add_parser("restart", help="Restart the bot in the background")
     sub.add_parser("configure", help="Run the interactive configuration wizard")
-    sub.add_parser("setup", help="Check and install system dependencies (Tesseract OCR, optional agent-desktop)")
+    sub.add_parser("setup", help="Check and install dependencies (Tesseract OCR; optional agent-desktop and coding agents)")
     startup = sub.add_parser(
         "startup",
         help="Manage automatic startup after Windows login",

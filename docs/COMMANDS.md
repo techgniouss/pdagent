@@ -267,7 +267,7 @@ Talk to coding agents on your PC from Telegram through their official interfaces
 | `/agy <message>` | Talk to Antigravity through `agy acp` (Agent Client Protocol), which asks for approvals live. `new`, `stop`. | `/agy explain this repo` |
 | `/watchperm <claude\|antigravity\|codex> every <interval> for <duration>` | Watch the Claude desktop, Antigravity or Codex app window for approval prompts and send each one here with Approve / Decline buttons (needs agent-desktop). `mode=auto` clicks by itself instead (not for codex). | `/watchperm claude every 30s for 1h` |
 | `/appread <app>` | The latest text an app shows, e.g. Claude's last reply (needs agent-desktop). | `/appread Claude` |
-| `/deskdive <task>` | Optional DeskDive screen control, a last resort for apps nothing else reaches. Asks Approve / Decline first; risky steps wait for Confirm on the PC. `status`, `stop`. | `/deskdive open Notepad and type hello` |
+| `/deskdive <task>` | Optional DeskDive screen control, a last resort for apps nothing else reaches (install it yourself from its GitHub release; needs your own model key). Asks Approve / Decline first; steps DeskDive thinks are destructive wait for Confirm on the PC. `status` runs its check, `stop` ends the task. | `/deskdive open Notepad and type hello` |
 | `/t3 <message>` | Message a T3 Code thread if its `t3` command is installed. `list`, `new`, `use <id>`. | `/t3 summarize the open PRs` |
 
 ---
