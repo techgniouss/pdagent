@@ -401,3 +401,392 @@ def test_watcher_ask_mode_without_agent_desktop_clicks_nothing(monkeypatch) -> N
     for _ in range(2):
         asyncio.run(scheduling._permission_ask_via_telegram(task, bot, "claude", ["Allow"]))
     assert len(bot.sent) == 1 and "Nothing will be clicked" in bot.sent[0]["text"]
+
+
+# ── Review fixes: edge cases ───────────────────────────────────────────
+def test_two_open_approvals_are_answered_separately() -> None:
+    bot = _Bot()
+
+    async def scenario():
+        first = asyncio.create_task(approvals.ask(bot, user_id=1, chat_id=1, app="Codex", summary="one"))
+        second = asyncio.create_task(approvals.ask(bot, user_id=1, chat_id=1, app="Codex", summary="two"))
+        await asyncio.sleep(0.01)
+        one_yes, _ = _buttons(bot.sent[0])
+        _, two_no = _buttons(bot.sent[1])
+        await approvals.handle_approval_callback(_tap(bot, two_no), SimpleNamespace(bot=bot))
+        await approvals.handle_approval_callback(_tap(bot, one_yes), SimpleNamespace(bot=bot))
+        return await first, await second
+
+    assert asyncio.run(scenario()) == (approvals.APPROVE, approvals.DECLINE)
+
+
+def test_another_users_tap_leaves_the_request_untouched() -> None:
+    bot = _Bot()
+
+    async def scenario():
+        waiting = asyncio.create_task(approvals.ask(bot, user_id=1, chat_id=1, app="Codex", summary="x", timeout=0.2))
+        await asyncio.sleep(0.01)
+        approve, _ = _buttons(bot.sent[-1])
+        await approvals.handle_approval_callback(_tap(bot, approve, user_id=99), SimpleNamespace(bot=bot))
+        assert bot.edits == []  # no edit, no answer
+        return await waiting
+
+    assert asyncio.run(scenario()) is None
+
+
+def test_failed_send_never_approves() -> None:
+    class _Offline(_Bot):
+        async def send_message(self, chat_id, text, **kwargs):
+            raise OSError("network down")
+
+    assert asyncio.run(approvals.ask(_Offline(), user_id=1, chat_id=1, app="X", summary="y")) is None
+    assert approvals.pending_count() == 0
+
+
+def test_turn_end_withdraws_its_open_approvals_and_shutdown_closes_the_rest() -> None:
+    bot = _Bot()
+
+    async def scenario():
+        mine = asyncio.create_task(approvals.ask(bot, user_id=1, chat_id=1, app="Codex", summary="a", group="g1"))
+        other = asyncio.create_task(approvals.ask(bot, user_id=1, chat_id=1, app="Codex", summary="b", group="g2"))
+        await asyncio.sleep(0.01)
+        assert approvals.withdraw_group("g1", bot, "The turn ended.") == 1
+        assert await mine is None and not other.done()
+        await approvals.close_all(bot)
+        assert await other is None
+        await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+    texts = [e["text"] for e in bot.edits]
+    assert any(t.endswith("The turn ended.") for t in texts)
+    assert any("bot stopped" in t for t in texts)
+    assert approvals.pending_count() == 0
+
+
+def test_expired_offer_is_marked_when_the_next_one_is_sent() -> None:
+    bot = _Bot()
+
+    async def noop(_choice):
+        return ""
+
+    async def scenario():
+        await approvals.offer(bot, user_id=1, chat_id=1, app="Claude", summary="old", on_choice=noop, ttl=0.01)
+        await asyncio.sleep(0.05)
+        await approvals.offer(bot, user_id=1, chat_id=1, app="Claude", summary="new", on_choice=noop)
+        await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+    assert any("No answer in time" in e["text"] for e in bot.edits)
+    assert approvals.pending_count() == 1
+    approvals._pending.clear()
+
+
+def test_approval_taps_are_never_rate_limited(monkeypatch) -> None:
+    from pocket_desk_agent.handlers import _shared
+    from pocket_desk_agent.rate_limiter import rate_limiter
+
+    monkeypatch.setattr(_shared, "is_user_allowed", lambda update: True)
+    monkeypatch.setattr(rate_limiter, "check", lambda user_id, key: False)  # everything else is over the limit
+    handled = []
+
+    async def button_callback(update, context):
+        handled.append(update.callback_query.data)
+
+    wrapped = _shared.safe_command(button_callback)
+    bot = _Bot()
+    for data in ("apv:abc:accept", "menu:main"):
+        update = SimpleNamespace(
+            callback_query=SimpleNamespace(data=data), message=None,
+            effective_user=SimpleNamespace(id=1), effective_chat=SimpleNamespace(id=1, type="private"),
+        )
+        asyncio.run(wrapped(update, SimpleNamespace(bot=bot)))
+    assert handled == ["apv:abc:accept"]
+
+
+def test_codex_crash_mid_turn_ends_the_turn_at_once(monkeypatch) -> None:
+    from pocket_desk_agent.integrations.codex import CodexBackend
+
+    _fake_launcher(monkeypatch, "fake_codex_app_server.py")
+
+    async def noop(*_a):
+        return False
+
+    async def scenario():
+        backend = CodexBackend()
+        try:
+            return await asyncio.wait_for(
+                backend.run("crash", cwd=".", session_id=None, on_text=noop, approve=noop), 10
+            )
+        finally:
+            await backend.close()
+
+    result = asyncio.run(scenario())
+    assert result.status == "failed"
+    assert any("stopped unexpectedly" in note for note in result.notes)
+
+
+def test_codex_stop_with_two_approvals_open_ends_the_turn(monkeypatch) -> None:
+    from pocket_desk_agent.handlers import agents
+    from pocket_desk_agent.integrations.codex import CodexBackend
+
+    _fake_launcher(monkeypatch, "fake_codex_app_server.py")
+    bot = _Bot()
+
+    async def on_text(_text):
+        return None
+
+    async def scenario():
+        backend = CodexBackend()
+        group = "cdx:1:test"
+        approve = agents._make_approve(bot, 1, 1, "Codex", group)
+        try:
+            running = asyncio.create_task(
+                backend.run("ask twice and wait", cwd=".", session_id=None, on_text=on_text, approve=approve)
+            )
+            for _ in range(200):
+                if len(bot.sent) == 2:
+                    break
+                await asyncio.sleep(0.02)
+            assert len(bot.sent) == 2, "both approvals arrive while the first is still open"
+            assert await backend.stop_running()
+            result = await asyncio.wait_for(running, 10)
+            approvals.withdraw_group(group, bot, "The turn ended before an answer, so nothing was done.")
+            await asyncio.sleep(0.01)
+            return result
+        finally:
+            await backend.close()
+
+    result = asyncio.run(scenario())
+    assert result.status == "interrupted"
+    assert approvals.pending_count() == 0
+    assert sum("turn ended" in e["text"] for e in bot.edits) == 2
+
+
+def test_codex_refuses_a_second_message_to_a_busy_thread() -> None:
+    from pocket_desk_agent.integrations.codex import CodexBackend, _Turn
+    from pocket_desk_agent.integrations.rpc import RpcError
+
+    async def noop(*_a):
+        return None
+
+    async def scenario():
+        backend = CodexBackend()
+
+        async def ensure():
+            return None
+
+        backend._ensure = ensure
+        backend._turns["thr_a"] = _Turn("thr_a", noop, noop)
+        with pytest.raises(RpcError):
+            await backend.run("hi", cwd=".", session_id="thr_a", on_text=noop, approve=noop)
+
+    asyncio.run(scenario())
+
+
+def test_antigravity_continues_without_restarting_for_another_folder(monkeypatch, tmp_path) -> None:
+    from pocket_desk_agent.integrations.antigravity_acp import AntigravityBackend
+
+    _fake_launcher(monkeypatch, "fake_agy_acp.py")
+
+    async def approve(_summary):
+        return True
+
+    async def on_text(_text):
+        return None
+
+    async def scenario():
+        backend = AntigravityBackend()
+        try:
+            first = await backend.run("clean the build", cwd=".", session_id=None, on_text=on_text, approve=approve)
+            rpc = backend.rpc
+            await backend.run("clean the build", cwd=str(tmp_path), session_id=None, on_text=on_text, approve=approve)
+            assert backend.rpc is rpc, "a second folder reuses the same agy process"
+            # After agy restarts, an old conversation id can't be continued blindly.
+            await backend.close()
+            again = await backend.run("clean the build", cwd=".", session_id=first.session_id, on_text=on_text, approve=approve)
+            return again
+        finally:
+            await backend.close()
+
+    again = asyncio.run(scenario())
+    assert again.status in {"completed", "interrupted", "failed"}
+    assert again.notes, "the user is told when the earlier conversation couldn't be reopened"
+
+
+def test_conversation_ids_survive_a_restart(monkeypatch, tmp_path) -> None:
+    from pocket_desk_agent import app_paths
+    from pocket_desk_agent.handlers import agents
+
+    monkeypatch.setattr(app_paths, "app_path", lambda *parts, **kw: tmp_path.joinpath(*parts))
+    monkeypatch.setattr(agents, "_saved_sessions", None)
+    agents._state.clear()
+    agents._set_session(7, agents.CODEX, "thr_saved")
+    # A restart forgets everything in memory…
+    agents._state.clear()
+    monkeypatch.setattr(agents, "_saved_sessions", None)
+    # …but the next message continues the same thread.
+    assert agents._get(7, agents.CODEX).session_id == "thr_saved"
+    agents._set_session(7, agents.CODEX, None)
+    agents._state.clear()
+    monkeypatch.setattr(agents, "_saved_sessions", None)
+    assert agents._get(7, agents.CODEX).session_id is None
+    agents._state.clear()
+
+
+def test_claude_code_runs_with_claude_codes_own_prompt_and_settings(monkeypatch) -> None:
+    from pocket_desk_agent.integrations.claude_code import ClaudeCodeBackend
+
+    client = _fake_claude_sdk(monkeypatch, "Bash", {"command": "ls"})
+
+    async def yes(*_a):
+        return True
+
+    from pocket_desk_agent.integrations import claude_code
+
+    monkeypatch.setattr(claude_code, "folder_trusted", lambda cwd: True)
+    asyncio.run(ClaudeCodeBackend().run("hi", cwd=".", session_id=None, on_text=yes, approve=yes, choose=yes, user_id=1))
+    assert client.last_options.system_prompt == {"type": "preset", "preset": "claude_code"}
+    assert client.last_options.setting_sources == ["user", "project", "local"]
+    # A folder never trusted in Claude Code doesn't get its project settings (they can run hooks).
+    monkeypatch.setattr(claude_code, "folder_trusted", lambda cwd: False)
+    result = asyncio.run(ClaudeCodeBackend().run("hi", cwd=".", session_id=None, on_text=yes, approve=yes, choose=yes, user_id=1))
+    assert client.last_options.setting_sources == ["user"]
+    assert result.notes == [claude_code.UNTRUSTED_NOTE]
+
+
+def test_folder_trust_is_read_from_claude_codes_own_config(tmp_path) -> None:
+    import json as _json
+
+    from pocket_desk_agent.integrations.claude_code import folder_trusted
+
+    project = tmp_path / "work" / "app"
+    project.mkdir(parents=True)
+    config = tmp_path / ".claude.json"
+    config.write_text(_json.dumps({"projects": {str(tmp_path / "work"): {"hasTrustDialogAccepted": True}}}))
+    assert folder_trusted(str(project), config)  # a trusted parent folder counts
+    config.write_text(_json.dumps({"projects": {str(project): {"hasTrustDialogAccepted": False}}}))
+    assert not folder_trusted(str(project), config)
+    assert not folder_trusted(str(project), tmp_path / "missing.json")
+
+
+def test_t3_never_takes_an_error_line_for_a_thread_id() -> None:
+    from pocket_desk_agent.integrations import t3code
+
+    assert t3code.thread_id("thr_123\n") == "thr_123"
+    assert t3code.thread_id("Error: not signed in") is None
+    assert t3code.thread_id('{"threadId": "abc"}') == "abc"
+
+
+def test_remote_control_name_is_safe_for_a_cmd_launcher() -> None:
+    from pocket_desk_agent.handlers import agents
+
+    name = agents._remote_name("C:/Users/me/My App & Co!")
+    assert name.startswith("pdagent-") and not set(name) & set('"%!^&|<> ')
+
+
+def _screen_watch(monkeypatch, screen, context):
+    from pocket_desk_agent import agent_desktop
+    from pocket_desk_agent.handlers import scheduling
+
+    clicked = []
+
+    def find(app, role=None, name=None, limit=20):
+        return [e for e in screen if (role is None or e.role == role) and (name is None or name.lower() in e.name.lower())]
+
+    monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
+    monkeypatch.setattr(agent_desktop, "find_elements", find)
+    monkeypatch.setattr(agent_desktop, "last_text", lambda app, max_chars=700: context[0])
+    monkeypatch.setattr(agent_desktop, "click", lambda ref, headed=False: (clicked.append(ref) or True, ""))
+    scheduling._asked_permission_prompts.clear()
+    return scheduling, clicked
+
+
+def test_old_window_prompt_buttons_never_click_a_newer_prompt(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop
+
+    screen = [agent_desktop.DesktopElement("@s:e1", "Allow once", "button"),
+              agent_desktop.DesktopElement("@s:e3", "Deny", "button")]
+    context = ["Claude wants to run: npm install"]
+    scheduling, clicked = _screen_watch(monkeypatch, screen, context)
+    bot = _Bot()
+    task = SimpleNamespace(id="watch_claude_2", user_id=1)
+
+    async def scenario():
+        await scheduling._permission_ask_via_telegram(task, bot, "claude", ["Allow"])
+        old_approve = _buttons(bot.sent[0])[0]
+        context[0] = "Claude wants to run: rm -rf dist"  # a different prompt now
+        await scheduling._permission_ask_via_telegram(task, bot, "claude", ["Allow"])
+        assert len(bot.sent) == 2
+        await asyncio.sleep(0.01)
+        assert any("newer prompt replaced" in e["text"] for e in bot.edits)
+        await approvals.handle_approval_callback(_tap(bot, old_approve), SimpleNamespace(bot=bot))
+        assert clicked == []
+        # Even the current message checks the prompt again right before clicking.
+        new_approve = _buttons(bot.sent[1])[0]
+        context[0] = "Claude wants to run: something else"
+        await approvals.handle_approval_callback(_tap(bot, new_approve), SimpleNamespace(bot=bot))
+
+    asyncio.run(scenario())
+    assert clicked == []
+    assert "has changed since this message" in bot.edits[-1]["text"]
+
+
+def test_leave_it_is_not_asked_again_for_the_same_prompt(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop
+
+    screen = [agent_desktop.DesktopElement("@s:e1", "Run", "button")]  # no Deny button
+    context = ["Antigravity wants to run: make"]
+    scheduling, clicked = _screen_watch(monkeypatch, screen, context)
+    bot = _Bot()
+    task = SimpleNamespace(id="watch_agy", user_id=1)
+
+    async def scenario():
+        await scheduling._permission_ask_via_telegram(task, bot, "antigravity", ["Run"])
+        _, leave = _buttons(bot.sent[0])
+        await approvals.handle_approval_callback(_tap(bot, leave), SimpleNamespace(bot=bot))
+        for _ in range(3):
+            await scheduling._permission_ask_via_telegram(task, bot, "antigravity", ["Run"])
+
+    asyncio.run(scenario())
+    assert len(bot.sent) == 1 and clicked == []
+
+
+def test_claude_prompt_with_only_more_allow_options_uses_allow_once(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop
+
+    screen = [agent_desktop.DesktopElement("@s:e2", "Always allow", "button"),
+              agent_desktop.DesktopElement("@s:e3", "Deny", "button"),
+              agent_desktop.DesktopElement("@s:e5", "More allow options", "button")]
+    context = ["Claude wants to edit app.py"]
+    scheduling, clicked = _screen_watch(monkeypatch, screen, context)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    real_click = agent_desktop.click
+
+    def click(ref, headed=False):
+        result = real_click(ref)
+        if ref == "@s:e5":  # the menu opens
+            screen.append(agent_desktop.DesktopElement("@s:e6", "Allow once", "menuitem"))
+            screen.append(agent_desktop.DesktopElement("@s:e7", "Always allow for this project", "menuitem"))
+        return result
+
+    monkeypatch.setattr(agent_desktop, "click", click)
+    bot = _Bot()
+    task = SimpleNamespace(id="watch_claude_3", user_id=1)
+
+    async def scenario():
+        await scheduling._permission_ask_via_telegram(task, bot, "claude", ["Allow"])
+        message = bot.sent[0]
+        labels = [b.text for row in message["reply_markup"].inline_keyboard for b in row]
+        assert labels == ["✅ Allow once", "❌ Deny"]
+        await approvals.handle_approval_callback(_tap(bot, _buttons(message)[0]), SimpleNamespace(bot=bot))
+
+    asyncio.run(scenario())
+    assert clicked == ["@s:e5", "@s:e6"]
+    assert "Clicked 'Allow once'" in bot.edits[-1]["text"]
+
+
+def test_codex_window_can_only_be_watched_in_ask_mode() -> None:
+    from pocket_desk_agent.handlers import scheduling
+
+    assert "codex" in scheduling.ASK_ONLY_TARGETS
+    assert scheduling._AGENT_DESKTOP_APP_NAMES["codex"] == "Codex"

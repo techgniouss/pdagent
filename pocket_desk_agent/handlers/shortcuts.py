@@ -67,7 +67,7 @@ async def watch_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "/watch — show active watchers\n"
             "/watch screen <text> every <interval> press <hotkey>\n"
             "/watch notify <text> every <interval>\n"
-            "/watch perm <claude|antigravity> every <interval> for <duration>\n"
+            "/watch perm <claude|antigravity|codex> every <interval> for <duration>\n"
             "/watch stop [task id]"
         )
         return

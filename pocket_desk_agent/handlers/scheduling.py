@@ -600,7 +600,7 @@ async def repeatschedule_command(
 
 
 async def watchperm_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /watchperm <claude|antigravity> every <interval> for <duration>."""
+    """Handle /watchperm <claude|antigravity|codex> every <interval> for <duration>."""
     if not update.message:
         return
 
@@ -610,15 +610,15 @@ async def watchperm_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     if len(context.args) < 5:
         await update.message.reply_text(
-            "Usage: /watchperm <claude|antigravity> every <interval> for <duration> [labels=Allow,Run] [mode=ask|auto]\n"
+            "Usage: /watchperm <claude|antigravity|codex> every <interval> for <duration> [labels=Allow,Run] [mode=ask|auto]\n"
             "Example: /watchperm claude every 1m for 15m"
         )
         return
 
     target = context.args[0].strip().lower()
-    if target not in {"claude", "antigravity"}:
+    if target not in _AGENT_DESKTOP_APP_NAMES:
         await update.message.reply_text(
-            "Target must be either 'claude' or 'antigravity'."
+            "Target must be 'claude', 'antigravity' or 'codex'."
         )
         return
 
@@ -635,6 +635,12 @@ async def watchperm_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 return
         else:
             repeat_tokens.append(arg)
+
+    if target in ASK_ONLY_TARGETS and mode != "ask":
+        await update.message.reply_text(
+            f"{target.title()} can only be watched in ask mode, so nothing is clicked without your tap."
+        )
+        return
 
     parsed = parse_repeat_expression(repeat_tokens)
     if not parsed:
@@ -1273,7 +1279,11 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
     return True, None
 
 
-_AGENT_DESKTOP_APP_NAMES = {"claude": "Claude", "antigravity": "Antigravity"}
+_AGENT_DESKTOP_APP_NAMES = {"claude": "Claude", "antigravity": "Antigravity", "codex": "Codex"}
+# The Codex app's buttons haven't been checked on a real PC yet, so it is
+# watched in ask mode only: nothing there is ever clicked without a tap.
+ASK_ONLY_TARGETS = {"codex"}
+_ANSWERED = "answered"
 _PERMISSION_FIND_LIMIT = 50
 
 
@@ -1375,6 +1385,52 @@ def _find_permission_buttons(target: str, labels: list[str]) -> tuple[list, list
     return list(approve.values()), list(decline.values())
 
 
+_MORE_ALLOW_PREFIX = "more allow options"
+_ALLOW_ONCE = "allow once"
+
+
+def _find_more_allow_button(target: str):
+    """Claude Code's prompt hides one-time Allow behind a "More allow options" menu."""
+    from pocket_desk_agent import agent_desktop
+
+    app = _AGENT_DESKTOP_APP_NAMES.get(target)
+    if not app:
+        return None
+    found = [
+        e for e in agent_desktop.find_elements(app, role="button", name="More allow options", limit=_PERMISSION_FIND_LIMIT)
+        if e.name.strip().lower().startswith(_MORE_ALLOW_PREFIX)
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _click_allow_once_from_menu(target: str) -> str:
+    """Open "More allow options" and click "Allow once" in it, nothing else."""
+    import time as _time
+
+    from pocket_desk_agent import agent_desktop
+
+    app = _AGENT_DESKTOP_APP_NAMES.get(target, target)
+    more = _find_more_allow_button(target)
+    if more is None:
+        return "The prompt has changed or closed on the PC, so nothing was clicked."
+    ok, error = agent_desktop.click(more.ref)
+    if not ok:
+        return f"Couldn't open the allow options: {error}"
+    for _ in range(6):
+        _time.sleep(0.25)
+        matches = [
+            e for e in agent_desktop.find_elements(app, name="Allow once", limit=_PERMISSION_FIND_LIMIT)
+            if e.name.strip().lower() == _ALLOW_ONCE
+        ]
+        if len(matches) == 1:
+            ok, error = agent_desktop.click(matches[0].ref)
+            return f"Clicked 'Allow once' in {target.title()}." if ok else f"The click failed: {error}"
+    return (
+        "I opened the allow options but couldn't find a single 'Allow once' entry, so nothing was allowed. "
+        "The prompt is still open on the PC."
+    )
+
+
 def _click_permission_button(target: str, labels, exact_name: str) -> str:
     """Find the button named ``exact_name`` again and click it. Returns a result line."""
     from pocket_desk_agent import agent_desktop
@@ -1405,9 +1461,14 @@ async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, la
         return True, None
 
     approve, decline = await asyncio.to_thread(_find_permission_buttons, target, labels)
+    via_menu = False
+    if not approve and len(decline) == 1:
+        more = await asyncio.to_thread(_find_more_allow_button, target)
+        if more is not None:
+            approve, via_menu = [more], True
     if not approve:
         previous = _asked_permission_prompts.pop(target, None)
-        if previous:
+        if previous and previous[1] != _ANSWERED:
             approvals.withdraw(previous[1], bot, "The prompt closed on the PC.")
         return True, None
     if len(approve) != 1:
@@ -1420,18 +1481,30 @@ async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, la
     context_text = await asyncio.to_thread(agent_desktop.last_text, app_name, max_chars=700)
     signature = (approve_button.name, decline_button.name if decline_button else "", context_text[-300:])
     previous = _asked_permission_prompts.get(target)
-    if previous and previous[0] == signature and approvals.is_open(previous[1]):
-        return True, None  # already waiting for an answer to this prompt
+    if previous and previous[0] == signature and (previous[1] == _ANSWERED or approvals.is_open(previous[1])):
+        return True, None  # already asked (or answered) about this very prompt
+    if previous and previous[1] != _ANSWERED:
+        # A different prompt is showing now: the old buttons must not click it.
+        approvals.withdraw(previous[1], bot, "A newer prompt replaced this one, so nothing was clicked.")
+
+    async def still_same_prompt() -> bool:
+        now_text = await asyncio.to_thread(agent_desktop.last_text, app_name, max_chars=700)
+        return now_text[-300:] == signature[2]
 
     async def on_choice(choice: str) -> str:
-        _asked_permission_prompts.pop(target, None)
-        if choice == approvals.APPROVE:
-            return await asyncio.to_thread(_click_permission_button, target, labels, approve_button.name)
-        if decline_button is None:
+        # Don't ask again about this prompt, whatever the answer.
+        _asked_permission_prompts[target] = (signature, _ANSWERED)
+        if choice != approvals.APPROVE and decline_button is None:
             return "There's no Deny button to press, so nothing was clicked. The prompt is still open on the PC."
-        return await asyncio.to_thread(_click_permission_button, target, labels, decline_button.name)
+        if not await still_same_prompt():
+            return "The prompt on the PC has changed since this message, so nothing was clicked."
+        if choice == approvals.APPROVE and via_menu:
+            return await asyncio.to_thread(_click_allow_once_from_menu, target)
+        button = approve_button if choice == approvals.APPROVE else decline_button
+        return await asyncio.to_thread(_click_permission_button, target, labels, button.name)
 
-    options = [(approvals.APPROVE, f"✅ {approve_button.name}"[:40])]
+    approve_label = "Allow once" if via_menu else approve_button.name
+    options = [(approvals.APPROVE, f"✅ {approve_label}"[:40])]
     options.append((approvals.DECLINE, f"❌ {decline_button.name}"[:40] if decline_button else "❌ Leave it"))
     summary = (context_text.strip() or "A prompt is waiting in the window.")
     request_id = await approvals.offer(
@@ -1457,8 +1530,8 @@ async def _execute_permission_watch(
     metadata = task.metadata or {}
     target = str(metadata.get("target", "")).lower()
     labels = _normalize_permission_labels(metadata.get("labels"))
-    if target not in {"claude", "antigravity"}:
-        return False, "Permission watcher target must be 'claude' or 'antigravity'."
+    if target not in _AGENT_DESKTOP_APP_NAMES:
+        return False, "Permission watcher target must be 'claude', 'antigravity' or 'codex'."
 
     try:
         import pyautogui
@@ -1467,7 +1540,7 @@ async def _execute_permission_watch(
         return False, f"Missing dependency: {exc}"
 
     # Tasks saved before ask mode existed keep clicking by themselves.
-    if str(metadata.get("mode", "auto")).lower() == "ask":
+    if str(metadata.get("mode", "auto")).lower() == "ask" or target in ASK_ONLY_TARGETS:
         return await _permission_ask_via_telegram(task, bot, target, labels)
 
     window = await asyncio.to_thread(_find_permission_target_window, target)

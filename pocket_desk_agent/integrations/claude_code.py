@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+from pathlib import Path
 from typing import Any, Optional
 
 from pocket_desk_agent.integrations import tools
@@ -44,11 +46,44 @@ def describe_tool(tool_name: str, input_data: dict) -> str:
     return f"Use {tool_name}?\n\n{detail}"
 
 
+def _norm(path) -> str:
+    return os.path.normcase(str(path)).replace("\\", "/").rstrip("/") or "/"
+
+
+def folder_trusted(cwd: str, config_path: Optional[Path] = None) -> bool:
+    """Whether the user already trusted ``cwd`` (or a folder above it) in Claude Code.
+
+    Project settings can run hooks, so they are only loaded for folders the
+    user said yes to in Claude Code's own trust prompt on the PC.
+    """
+    path = config_path or (Path.home() / ".claude.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    projects = data.get("projects") if isinstance(data, dict) else None
+    if not isinstance(projects, dict):
+        return False
+    trusted = {
+        _norm(Path(p).absolute()) for p, v in projects.items() if isinstance(v, dict) and v.get("hasTrustDialogAccepted")
+    }
+    here = Path(cwd).absolute()
+    return any(_norm(folder) in trusted for folder in (here, *here.parents))
+
+
+UNTRUSTED_NOTE = (
+    "This folder isn't trusted in Claude Code yet, so its project settings and CLAUDE.md weren't loaded. "
+    "Open the folder once in Claude Code on the PC and say yes to trust it."
+)
+
+
 class ClaudeCodeBackend:
     name = "Claude Code"
 
     def __init__(self) -> None:
         self._clients: dict[int, Any] = {}
+        self._running: set[int] = set()
+        self._stop_requested: set[int] = set()
 
     @staticmethod
     def available() -> bool:
@@ -100,8 +135,15 @@ class ClaudeCodeBackend:
             # Needed by the SDK so can_use_tool is consulted in streaming mode.
             return {"continue_": True}
 
+        trusted = folder_trusted(cwd)
         options = ClaudeAgentOptions(
             cwd=cwd,
+            # Behave like Claude Code on the PC: its own system prompt and tools,
+            # and the user's settings and CLAUDE.md files (project ones only in
+            # folders already trusted there). Anything those settings don't
+            # already allow comes to Telegram.
+            system_prompt={"type": "preset", "preset": "claude_code"},
+            setting_sources=["user", "project", "local"] if trusted else ["user"],
             permission_mode="default",
             can_use_tool=can_use_tool,
             resume=session_id or None,
@@ -109,13 +151,15 @@ class ClaudeCodeBackend:
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keep_stream_open])]},
         )
         text_parts: list[str] = []
-        result = TurnResult(session_id=session_id, text="")
+        result = TurnResult(session_id=session_id, text="", notes=[] if trusted else [UNTRUSTED_NOTE])
 
         async def drive() -> None:
             async with ClaudeSDKClient(options=options) as client:
                 self._clients[user_id] = client
                 try:
                     await client.query(prompt)
+                    if user_id in self._stop_requested:
+                        await client.interrupt()
                     async for message in client.receive_response():
                         if isinstance(message, AssistantMessage):
                             for block in message.content:
@@ -132,17 +176,36 @@ class ClaudeCodeBackend:
                 finally:
                     self._clients.pop(user_id, None)
 
+        self._running.add(user_id)
+        self._stop_requested.discard(user_id)
         try:
             await asyncio.wait_for(drive(), TURN_TIMEOUT_SECS)
         except asyncio.TimeoutError:
             result.status = "interrupted"
+        except Exception as exc:
+            if type(exc).__name__ == "CLINotFoundError":
+                raise RuntimeError(
+                    "Claude Code itself isn't installed on this PC. Install it and sign in once with: claude"
+                ) from exc
+            raise
+        finally:
+            self._running.discard(user_id)
+            if user_id in self._stop_requested:
+                self._stop_requested.discard(user_id)
+                if result.status == "completed":
+                    result.status = "interrupted"
         result.text = "\n\n".join(text_parts)
         return result
 
     async def stop(self, user_id: int) -> bool:
         client = self._clients.get(user_id)
         if client is None:
+            if user_id in self._running:
+                # Still connecting: stop as soon as the session is up.
+                self._stop_requested.add(user_id)
+                return True
             return False
+        self._stop_requested.add(user_id)
         try:
             await client.interrupt()
         except Exception as exc:

@@ -40,6 +40,7 @@ class StdioJsonRpc:
         with_jsonrpc_field: bool = True,
         on_notification: Optional[NotificationHandler] = None,
         on_request: Optional[RequestHandler] = None,
+        on_exit: Optional[Callable[[str], None]] = None,
         name: str = "agent",
     ) -> None:
         self.argv = argv
@@ -47,6 +48,7 @@ class StdioJsonRpc:
         self.with_jsonrpc_field = with_jsonrpc_field
         self.on_notification = on_notification
         self.on_request = on_request
+        self.on_exit = on_exit
         self.name = name
         self.proc: Optional[asyncio.subprocess.Process] = None
         self._next_id = 1
@@ -54,6 +56,7 @@ class StdioJsonRpc:
         self._reader: Optional[asyncio.Task] = None
         self._stderr_reader: Optional[asyncio.Task] = None
         self._write_lock = asyncio.Lock()
+        self._tasks: set[asyncio.Task] = set()
         self.stderr_tail: list[str] = []
 
     @property
@@ -150,9 +153,13 @@ class StdioJsonRpc:
     def dispatch(self, message: dict) -> None:
         """Route one decoded message (public for tests)."""
         if "method" in message and "id" in message:
-            asyncio.get_running_loop().create_task(
+            # Answered in its own task: an approval can wait minutes for a tap,
+            # and other messages (text, the interrupt reply) must keep flowing.
+            task = asyncio.get_running_loop().create_task(
                 self._respond(message["id"], str(message["method"]), message.get("params") or {})
             )
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
         elif "method" in message:
             if self.on_notification is not None:
                 try:
@@ -189,7 +196,13 @@ class StdioJsonRpc:
             logger.warning("%s: reader stopped: %s", self.name, exc)
         finally:
             tail = " | ".join(self.stderr_tail[-3:])
-            self._fail_pending(RpcError(f"{self.name} exited" + (f": {tail}" if tail else "")))
+            reason = f"{self.name} exited" + (f": {tail}" if tail else "")
+            self._fail_pending(RpcError(reason))
+            if self.on_exit is not None:
+                try:
+                    self.on_exit(reason)
+                except Exception:
+                    logger.exception("%s: exit handler failed", self.name)
 
     async def _read_stderr(self) -> None:
         assert self.proc is not None and self.proc.stderr is not None

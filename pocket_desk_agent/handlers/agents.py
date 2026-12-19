@@ -24,7 +24,10 @@ at a time and the approval taps must still get through while an agent works.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
+import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,10 +62,55 @@ class _UserAgent:
 
 _state: dict[tuple[int, str], _UserAgent] = {}
 _t3_threads: dict[int, str] = {}
+_SESSIONS_FILE = "agent_sessions.json"
+_saved_sessions: Optional[dict[str, str]] = None
+
+
+def _sessions_path():
+    from pocket_desk_agent.app_paths import app_path
+
+    return app_path(_SESSIONS_FILE)
+
+
+def _load_saved() -> dict[str, str]:
+    """Conversation ids kept across restarts (an /update restarts the bot)."""
+    global _saved_sessions
+    if _saved_sessions is None:
+        try:
+            data = json.loads(_sessions_path().read_text(encoding="utf-8"))
+            _saved_sessions = {str(k): str(v) for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            _saved_sessions = {}
+    return _saved_sessions
+
+
+def _remember(user_id: int, key: str, session_id: Optional[str]) -> None:
+    saved = _load_saved()
+    slot = f"{user_id}:{key}"
+    if session_id:
+        saved[slot] = session_id
+    else:
+        saved.pop(slot, None)
+    try:
+        path = _sessions_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(saved, indent=1), encoding="utf-8")
+    except OSError as exc:
+        logger.debug("Couldn't save agent conversation ids: %s", exc)
 
 
 def _get(user_id: int, key: str) -> _UserAgent:
-    return _state.setdefault((user_id, key), _UserAgent())
+    state = _state.get((user_id, key))
+    if state is None:
+        state = _UserAgent(session_id=_load_saved().get(f"{user_id}:{key}"))
+        _state[(user_id, key)] = state
+    return state
+
+
+def _set_session(user_id: int, key: str, session_id: Optional[str], continue_last: bool = False) -> None:
+    state = _get(user_id, key)
+    state.session_id, state.continue_last = session_id, continue_last
+    _remember(user_id, key, session_id)
 
 
 def _cwd(user_id: int) -> str:
@@ -144,20 +192,20 @@ class LiveMessage:
             await self.bot.send_message(chat_id=self.chat_id, text=chunk)
 
 
-def _make_approve(bot, user_id: int, chat_id: int, app: str):
+def _make_approve(bot, user_id: int, chat_id: int, app: str, group: Optional[str] = None):
     async def approve(summary: str) -> bool:
-        choice = await approvals.ask(bot, user_id=user_id, chat_id=chat_id, app=app, summary=summary)
+        choice = await approvals.ask(bot, user_id=user_id, chat_id=chat_id, app=app, summary=summary, group=group)
         return choice == approvals.APPROVE
 
     return approve
 
 
-def _make_choose(bot, user_id: int, chat_id: int, app: str):
+def _make_choose(bot, user_id: int, chat_id: int, app: str, group: Optional[str] = None):
     async def choose(question: str, options: list[str]) -> Optional[str]:
         keyed = [(f"o{i}", label[:40]) for i, label in enumerate(options[:4])]
         choice = await approvals.ask(
             bot, user_id=user_id, chat_id=chat_id, app=app,
-            summary=f"{app} asks: {question}", options=keyed,
+            summary=f"{app} asks: {question}", options=keyed, group=group,
         )
         if choice is None:
             return None
@@ -171,9 +219,12 @@ async def _run_turn(bot, key: str, user_id: int, chat_id: int, prompt: str) -> N
     backend = _backend(key)
     name = NAMES[key]
     live = LiveMessage(bot, chat_id, name)
-    await live.open()
-    approve = _make_approve(bot, user_id, chat_id, name)
+    # Approvals from this turn share a group, so any still open when the turn
+    # ends (stopped, crashed, timed out) are withdrawn instead of left live.
+    group = f"{key}:{user_id}:{secrets.token_hex(4)}"
+    approve = _make_approve(bot, user_id, chat_id, name, group)
     try:
+        await live.open()
         if key == CLAUDE:
             result = await backend.run(
                 prompt,
@@ -182,13 +233,15 @@ async def _run_turn(bot, key: str, user_id: int, chat_id: int, prompt: str) -> N
                 continue_last=state.continue_last,
                 on_text=live.update,
                 approve=approve,
-                choose=_make_choose(bot, user_id, chat_id, name),
+                choose=_make_choose(bot, user_id, chat_id, name, group),
                 user_id=user_id,
             )
         else:
             result = await backend.run(
                 prompt, cwd=_cwd(user_id), session_id=state.session_id, on_text=live.update, approve=approve
             )
+        if result.session_id and result.session_id != state.session_id:
+            _remember(user_id, key, result.session_id)
         state.session_id = result.session_id or state.session_id
         state.continue_last = False
         await live.finish(result)
@@ -199,6 +252,7 @@ async def _run_turn(bot, key: str, user_id: int, chat_id: int, prompt: str) -> N
         await live.finish(TurnResult(session_id=state.session_id, text=f"{type(exc).__name__}: {exc}", status="failed"))
     finally:
         state.task = None
+        approvals.withdraw_group(group, bot, "The turn ended before an answer, so nothing was done.")
 
 
 def _available(key: str) -> bool:
@@ -279,16 +333,15 @@ async def _agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE, key
     if not _available(key):
         await update.message.reply_text(_INSTALL[key])
         return
-    state = _get(update.effective_user.id, key)
     if not args:
         await _show_sessions(update, key)
     elif sub == "stop" and len(args) == 1:
         await _stop(update, key)
     elif sub == "new" and len(args) == 1:
-        state.session_id, state.continue_last = None, False
+        _set_session(update.effective_user.id, key, None)
         await update.message.reply_text(f"Your next /{COMMANDS[key]} message starts a new conversation in {_cwd(update.effective_user.id)}.")
     elif key == CLAUDE and sub == "continue" and len(args) == 1:
-        state.session_id, state.continue_last = None, True
+        _set_session(update.effective_user.id, key, None, continue_last=True)
         await update.message.reply_text("Your next /claudecode message continues your latest Claude Code session in this folder.")
     else:
         prompt = _raw_args(update, COMMANDS[key]) or " ".join(args)
@@ -333,7 +386,10 @@ async def _claude_remote(update: Update, stop: bool, message=None) -> None:
         return
     folder = _cwd(user_id)
     await target.reply_text(f"Starting Claude Code Remote Control in {folder}…")
-    ok, detail = await claude_remote.start(user_id, folder, name=f"pdagent-{Path(folder).name or 'home'}")
+    try:
+        ok, detail = await claude_remote.start(user_id, folder, name=_remote_name(folder))
+    except (OSError, tools.UnsafeArgument) as exc:
+        ok, detail = False, f"Remote Control didn't start: {exc}"
     if ok:
         await target.reply_text(
             f"Open this in the Claude app to continue there (approvals happen in the app):\n{detail}\n\n"
@@ -341,6 +397,12 @@ async def _claude_remote(update: Update, stop: bool, message=None) -> None:
         )
     else:
         await target.reply_text(detail)
+
+
+def _remote_name(folder: str) -> str:
+    """A session name safe to pass to a .cmd launcher: letters, digits, - and _."""
+    base = re.sub(r"[^A-Za-z0-9_-]+", "-", Path(folder).name or "home").strip("-") or "home"
+    return f"pdagent-{base[:40]}"
 
 
 def is_agent_callback(data: Optional[str]) -> bool:
@@ -358,10 +420,10 @@ async def handle_agent_callback(update: Update, context: ContextTypes.DEFAULT_TY
     user_id = update.effective_user.id
     state = _get(user_id, key)
     if action == "new":
-        state.session_id, state.continue_last = None, False
+        _set_session(user_id, key, None)
         await query.edit_message_text(f"Your next /{COMMANDS[key]} message starts a new conversation in {_cwd(user_id)}.")
     elif action == "last" and key == CLAUDE:
-        state.session_id, state.continue_last = None, True
+        _set_session(user_id, key, None, continue_last=True)
         await query.edit_message_text("Your next /claudecode message continues your latest Claude Code session in this folder.")
     elif action == "remote" and key == CLAUDE:
         await _claude_remote(update, stop=False, message=query.message)
@@ -371,7 +433,7 @@ async def handle_agent_callback(update: Update, context: ContextTypes.DEFAULT_TY
         except (IndexError, ValueError):
             await query.edit_message_text("This list is out of date. Send /codex again.")
             return True
-        state.session_id, state.continue_last = picked.id, False
+        _set_session(user_id, key, picked.id)
         await query.edit_message_text(f"Continuing: {picked.title}\n\nSend /{COMMANDS[key]} <message>.")
     return True
 
@@ -404,7 +466,10 @@ async def deskdive_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             return "Nothing was done."
 
         async def run() -> None:
-            result = await deskdive.run_task(task)
+            try:
+                result = await deskdive.run_task(task)
+            except Exception as exc:  # launcher refused the text, program vanished…
+                result = f"couldn't run: {exc}"
             for chunk in split_message(f"DeskDive: {result}"):
                 await bot.send_message(chat_id=chat_id, text=chunk)
 
@@ -418,6 +483,8 @@ async def deskdive_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 # ── T3 Code ────────────────────────────────────────────────────────────
+_T3_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+
 async def t3_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     from pocket_desk_agent.integrations import t3code
 
@@ -441,6 +508,9 @@ async def t3_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await update.message.reply_text("Your next /t3 message starts a new T3 Code thread in this folder.")
         return
     if sub == "use" and len(args) == 2:
+        if not _T3_ID_RE.fullmatch(args[1]):
+            await update.message.reply_text("That doesn't look like a T3 Code thread id. Send /t3 list to see them.")
+            return
         _t3_threads[user_id] = args[1]
         await update.message.reply_text(f"Your /t3 messages now go to thread {args[1]}.")
         return
@@ -465,6 +535,9 @@ async def t3_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                 await bot.send_message(chat_id=chat_id, text=chunk)
         except tools.UnsafeArgument as exc:
             await bot.send_message(chat_id=chat_id, text=str(exc))
+        except Exception as exc:
+            logger.exception("T3 Code request failed")
+            await bot.send_message(chat_id=chat_id, text=f"T3 Code request failed: {exc}")
 
     await update.message.reply_text("⏳ Sent to T3 Code…")
     spawn_background_task(run())
@@ -483,3 +556,23 @@ async def agents_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "For prompts in the Claude or Antigravity windows, start /watchperm."
     )
     await update.message.reply_text("\n".join(lines))
+
+
+# ── Shutdown ───────────────────────────────────────────────────────────
+async def shutdown(bot) -> None:
+    """On bot exit: mark open approvals, and stop the agent processes we started.
+
+    Agents waiting on an approval get a decline. Conversations stay on disk
+    (Codex threads, Claude Code sessions), and their ids are saved, so after a
+    restart the next message continues them.
+    """
+    await approvals.close_all(bot)
+    from pocket_desk_agent.integrations import claude_remote
+    from pocket_desk_agent.integrations.antigravity_acp import backend as agy_backend
+    from pocket_desk_agent.integrations.codex import backend as codex_backend
+
+    for close in (codex_backend.close, agy_backend.close, claude_remote.stop_all):
+        try:
+            await asyncio.wait_for(close(), 10)
+        except Exception as exc:
+            logger.debug("Agent shutdown step failed: %s", exc)

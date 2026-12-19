@@ -81,7 +81,10 @@ async def doctor() -> str:
 
 
 async def run_task(task: str) -> str:
-    code, output = await _run(["run", "--prompt", task, "--text-only", "--headless"], RUN_TIMEOUT_SECS)
+    code, output = await _run(
+        # "--prompt=TEXT" so a task that starts with "-" is never read as an option.
+        ["run", f"--prompt={task}", "--text-only", "--headless"], RUN_TIMEOUT_SECS
+    )
     text = output.strip()
     if len(text) > 3000:
         text = "…" + text[-3000:]

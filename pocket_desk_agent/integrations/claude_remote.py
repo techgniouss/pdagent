@@ -131,3 +131,8 @@ async def stop(user_id: int) -> bool:
         return False
     await _stop_process(session.process)
     return True
+
+
+async def stop_all() -> None:
+    for user_id in list(_sessions):
+        await stop(user_id)

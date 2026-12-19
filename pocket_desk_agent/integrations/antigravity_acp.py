@@ -57,6 +57,7 @@ class AntigravityBackend:
         self._start_lock = asyncio.Lock()
         self._prompts: dict[str, _Prompt] = {}
         self._active: set[str] = set()
+        self._tasks: set[asyncio.Task] = set()
         self.can_load = False
 
     @staticmethod
@@ -65,10 +66,15 @@ class AntigravityBackend:
 
     async def _ensure(self, cwd: str) -> StdioJsonRpc:
         async with self._start_lock:
-            if self.rpc is not None and self.rpc.running and self.cwd == cwd:
+            # One agy process serves every folder: each session names its own
+            # cwd, so a second folder must not restart (and cut off) a running one.
+            if self.rpc is not None and self.rpc.running:
                 return self.rpc
             if self.rpc is not None:
                 await self.rpc.close()
+            # Sessions belonged to the old process.
+            self._prompts.clear()
+            self._active.clear()
             exe = tools.which("agy")
             if not exe:
                 raise RpcError("The Antigravity CLI (agy) isn't installed on this PC.")
@@ -109,11 +115,18 @@ class AntigravityBackend:
     ) -> TurnResult:
         rpc = await self._ensure(cwd)
         notes: list[str] = []
-        if session_id and session_id not in self._prompts and self.can_load:
-            try:
-                await rpc.request("session/load", {"sessionId": session_id, "cwd": cwd, "mcpServers": []}, timeout=60)
-            except RpcError as exc:
-                notes.append(f"Couldn't reopen the earlier conversation ({exc}); started a new one.")
+        if session_id and session_id in self._active:
+            raise RpcError("That Antigravity conversation is already working on a message. Wait for it, or stop it first.")
+        if session_id and session_id not in self._prompts:
+            # Started by an earlier agy process (the bot or agy restarted).
+            if self.can_load:
+                try:
+                    await rpc.request("session/load", {"sessionId": session_id, "cwd": cwd, "mcpServers": []}, timeout=60)
+                except RpcError as exc:
+                    notes.append(f"Couldn't reopen the earlier conversation ({exc}); started a new one.")
+                    session_id = None
+            else:
+                notes.append("Antigravity restarted and can't reopen the earlier conversation, so this is a new one.")
                 session_id = None
         if not session_id:
             try:
@@ -176,7 +189,9 @@ class AntigravityBackend:
             content = update.get("content") or {}
             if content.get("type") == "text":
                 state.text += str(content.get("text") or "")
-                asyncio.get_running_loop().create_task(state.on_text(state.text))
+                task = asyncio.get_running_loop().create_task(state.on_text(state.text))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
         elif kind in {"tool_call", "tool_call_update"} and update.get("toolCallId") and update.get("title"):
             state.tool_titles[str(update["toolCallId"])] = str(update["title"])
 

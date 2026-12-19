@@ -34,7 +34,18 @@ class _Turn:
         self.parts: dict[str, str] = {}  # agent message item id -> text
         self.order: list[str] = []
         self.files: dict[str, list[str]] = {}  # file change item id -> paths
+        self.stop_requested = False
+        self.failure = ""
         self.done = asyncio.get_running_loop().create_future()
+        self._tasks: set[asyncio.Task] = set()
+
+    def spawn(self, coro) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def show(self) -> None:
+        self.spawn(self.on_text(self.text()))
 
     def text(self) -> str:
         return "\n\n".join(self.parts[i] for i in self.order if self.parts.get(i))
@@ -67,6 +78,7 @@ class CodexBackend:
                 with_jsonrpc_field=False,
                 on_notification=self._on_notification,
                 on_request=self._on_request,
+                on_exit=self._on_exit,
                 name="codex app-server",
             )
             self._loaded.clear()
@@ -134,6 +146,8 @@ class CodexBackend:
         approve: Approve,
     ) -> TurnResult:
         rpc = await self._ensure()
+        if session_id and session_id in self._turns:
+            raise RpcError("That Codex thread is already working on a message. Wait for it, or stop it first.")
         thread_id = session_id or await self._start_thread(cwd)
         await self._resume(thread_id)
         turn = _Turn(thread_id, on_text, approve)
@@ -144,23 +158,37 @@ class CodexBackend:
                 {"threadId": thread_id, "input": [{"type": "text", "text": prompt}]},
             )
             turn.turn_id = str(((result or {}).get("turn") or {}).get("id") or "") or turn.turn_id
+            if turn.stop_requested:
+                await self._interrupt(turn)
             status = await asyncio.wait_for(turn.done, TURN_TIMEOUT_SECS)
         except asyncio.TimeoutError:
             await self.stop(thread_id)
             status = "interrupted"
         finally:
             self._turns.pop(thread_id, None)
-        return TurnResult(session_id=thread_id, text=turn.text(), status=status)
+        notes = []
+        if status == "failed" and turn.failure:
+            notes.append(turn.failure)
+        return TurnResult(session_id=thread_id, text=turn.text(), status=status, notes=notes)
+
+    async def _interrupt(self, turn: _Turn) -> bool:
+        if self.rpc is None or not turn.turn_id:
+            return False
+        try:
+            await self.rpc.request("turn/interrupt", {"threadId": turn.thread_id, "turnId": turn.turn_id}, timeout=15)
+        except (RpcError, asyncio.TimeoutError):
+            return False
+        return True
 
     async def stop(self, thread_id: str) -> bool:
         turn = self._turns.get(thread_id)
-        if turn is None or self.rpc is None or not turn.turn_id:
+        if turn is None:
             return False
-        try:
-            await self.rpc.request("turn/interrupt", {"threadId": thread_id, "turnId": turn.turn_id}, timeout=15)
-        except RpcError:
-            return False
-        return True
+        if not turn.turn_id:
+            # The turn is starting and has no id yet: interrupt it as soon as it has one.
+            turn.stop_requested = True
+            return True
+        return await self._interrupt(turn)
 
     async def stop_running(self) -> bool:
         stopped = False
@@ -169,19 +197,29 @@ class CodexBackend:
         return stopped
 
     # ── events from app-server ──────────────────────────────────────────
+    def _on_exit(self, reason: str) -> None:
+        """app-server stopped (crash, sign-out…): end every running turn now."""
+        self._loaded.clear()
+        for turn in list(self._turns.values()):
+            if not turn.done.done():
+                turn.failure = f"Codex stopped unexpectedly ({reason})."
+                turn.done.set_result("failed")
+
     def _on_notification(self, method: str, params: dict) -> None:
         turn = self._turns.get(str(params.get("threadId") or ""))
         if turn is None:
             return
         if method == "turn/started":
             turn.turn_id = str((params.get("turn") or {}).get("id") or turn.turn_id or "")
+            if turn.stop_requested and turn.turn_id:
+                turn.spawn(self._interrupt(turn))
         elif method == "item/agentMessage/delta":
             item_id = str(params.get("itemId") or "")
             if item_id not in turn.parts:
                 turn.parts[item_id] = ""
                 turn.order.append(item_id)
             turn.parts[item_id] += str(params.get("delta") or "")
-            asyncio.get_running_loop().create_task(turn.on_text(turn.text()))
+            turn.show()
         elif method in {"item/started", "item/completed"}:
             item = params.get("item") or {}
             item_type = item.get("type")
@@ -190,7 +228,7 @@ class CodexBackend:
                 if item_id not in turn.parts:
                     turn.order.append(item_id)
                 turn.parts[item_id] = str(item.get("text") or turn.parts.get(item_id, ""))
-                asyncio.get_running_loop().create_task(turn.on_text(turn.text()))
+                turn.show()
             elif item_type == "fileChange":
                 paths = [str(c.get("path")) for c in item.get("changes") or [] if isinstance(c, dict) and c.get("path")]
                 if paths:

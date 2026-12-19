@@ -90,6 +90,11 @@ Do `/agents` first: it shows which tools the PC has. Skip a step whose tool is m
 8. **DeskDive (only if installed):** `/deskdive status`, then `/deskdive open Notepad` → Approve → it acts; `/deskdive stop` stops it.
 9. **T3 Code (only if installed):** `/t3 list`, `/t3 hello` starts a thread.
 10. **Busy and timeouts:** send a second `/codex` message while one runs: it says it's still working. Leave an approval unanswered 15 minutes: it shows "declined".
+11. **Claude's More allow options:** in the Claude desktop app, trigger a Claude Code prompt that shows Deny, Always allow and More allow options. With `/watchperm claude …` running, the message offers "✅ Allow once"; Approve opens the menu and clicks Allow once only.
+12. **Codex app window:** start a task in the Codex app itself that needs approval, then `/watchperm codex every 30s for 30m`. Note the button names the message shows; Decline and Approve each click the right one. `mode=auto` is refused for codex.
+13. **Restart:** start `/codex` and `/claudecode` conversations, leave one approval open, then `/restart`. The open approval message says the bot stopped and nothing was done. After the restart, `/codex <message>` and `/claudecode <message>` continue the same conversations.
+14. **Stop with an approval open:** while an approval waits, `/codex stop`: the turn ends and the approval message says nothing was done.
+15. **Trusted folders:** `/claudecode` in a folder you trusted in Claude Code follows its CLAUDE.md; in a new folder the reply notes that project settings weren't loaded.
 
 ## 7. Security spot checks
 

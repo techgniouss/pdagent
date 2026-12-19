@@ -254,11 +254,17 @@ async def post_init(application: Application):
 
 
 async def post_shutdown(application: Application):
-    """Tear down any active remote-desktop sessions cleanly on bot exit."""
+    """Tear down remote-desktop sessions and coding agents cleanly on bot exit."""
     try:
         await teardown_all_sessions(application.bot)
     except Exception as exc:
         logger.warning(f"[remote] shutdown teardown raised: {exc}")
+    try:
+        from pocket_desk_agent.handlers.agents import shutdown as shutdown_agents
+
+        await shutdown_agents(application.bot)
+    except Exception as exc:
+        logger.warning(f"[agents] shutdown raised: {exc}")
 
 
 def start_reloader():

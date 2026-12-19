@@ -196,7 +196,13 @@ def safe_command(func):
         # raw function name so they still get the default limit.
         user_id = update.effective_user.id if update and update.effective_user else 0
         cmd_key = func.__name__.replace("_command", "")
-        if not rate_limiter.check(user_id, cmd_key):
+        # An Approve / Decline tap answers a request the bot itself sent, and
+        # an agent may send many in a minute; limiting them would leave the
+        # agent waiting until the request expires.
+        query = getattr(update, "callback_query", None)
+        query_data = getattr(query, "data", None) if query is not None else None
+        is_approval_tap = isinstance(query_data, str) and query_data.startswith("apv:")
+        if not is_approval_tap and not rate_limiter.check(user_id, cmd_key):
             chat_id = None
             try:
                 if update and update.effective_chat:

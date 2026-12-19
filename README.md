@@ -333,6 +333,7 @@ GOOGLE_OAUTH_CLIENT_SECRET="your_client_secret"
 | `CLAUDE_DEFAULT_REPO_PATH` | `~/Documents` | Default repo root for Claude CLI integration. **Also automatically added to the file-system sandbox at runtime**, so the bot can always access this path even if it is not listed in `APPROVED_DIRECTORIES`. |
 | `SYSTEM_PROMPT` | — | Custom Gemini system prompt |
 | `DROPBOX_ACCESS_TOKEN` | — | Dropbox token for optional large-file uploads (see [docs/dropbox-setup.md](docs/dropbox-setup.md)) |
+| `APPROVAL_TIMEOUT_MINUTES` | `15` | How long an agent approval waits for your tap before it counts as Decline (1–720) |
 | `REMOTE_ENABLED` | `true` | Enable the `/remote` live desktop feature |
 | `REMOTE_AI_TOOLS_ENABLED` | `true` | Allow Gemini to start/stop remote sessions via tool-calling |
 | `REMOTE_BIND_HOST` | `127.0.0.1` | Local host the aiohttp WebSocket server binds to |
@@ -520,7 +521,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/schedule <HH:MM>` | Start recording a scheduled automation sequence |
 | `/scheduleshutdown <HH:MM>` | Schedule a one-shot shutdown (confirm when scheduling, no prompt at trigger time) |
 | `/repeatschedule every <interval> for <duration>` | Record an automation sequence that repeats for a limited time |
-| `/watchperm <claude\|antigravity> every <interval> for <duration>` | Repeatedly scan Claude or Antigravity for approval buttons and click them when safe |
+| `/watchperm <claude\|antigravity\|codex> every <interval> for <duration>` | Send each approval prompt in the Claude, Antigravity or Codex app window to Telegram as Approve / Decline buttons, and click only after your tap |
 | `/watchscreen <text> every <interval> press <hotkey>` | Repeatedly scan the full screen or a target app for text and send a hotkey until stopped |
 | `/watchnotify <text> every <interval>` | Repeatedly scan the full screen or a target app for text and notify via Telegram when found |
 | `/watchstatus` | Show active watcher tasks with quick task IDs |

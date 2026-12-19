@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 from typing import Any, Optional
 
@@ -19,6 +20,7 @@ from pocket_desk_agent.integrations import tools
 
 WAIT_TIMEOUT_SECS = 30 * 60
 EXIT_NEEDS_INPUT = 2
+_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 
 
 def available() -> bool:
@@ -73,8 +75,9 @@ def thread_id(output: str) -> Optional[str]:
         for key in ("threadId", "thread_id", "id"):
             if data.get(key):
                 return str(data[key])
-    first = output.strip().splitlines()[0] if output.strip() else ""
-    return first.strip() or None
+    first = output.strip().splitlines()[0].strip() if output.strip() else ""
+    # Plain output: only a bare id counts, never a sentence such as an error.
+    return first if _ID_RE.fullmatch(first) else None
 
 
 async def list_threads() -> str:
