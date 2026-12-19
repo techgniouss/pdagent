@@ -197,3 +197,6 @@ from pocket_desk_agent.handlers.workflow_recipes import (  # noqa: F401
     recipedelete_command,
     reciperun_command,
 )
+
+# ── Button menu ─────────────────────────────────────────────────────────────
+from pocket_desk_agent.handlers.menu import menu_command  # noqa: F401,E402

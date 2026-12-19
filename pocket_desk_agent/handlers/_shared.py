@@ -213,6 +213,15 @@ def safe_command(func):
                     pass
             return
 
+        # Typing another slash command abandons a menu prompt that was waiting
+        # for input, so a later message isn't taken as that input by surprise.
+        message = getattr(update, "message", None)
+        text = getattr(message, "text", None) if message is not None else None
+        if isinstance(text, str) and text.startswith("/") and func.__name__ != "handle_message":
+            from pocket_desk_agent.handlers.menu import pending_menu_input
+
+            pending_menu_input.pop(user_id, None)
+
         try:
             await func(update, context)
         except Exception as exc:

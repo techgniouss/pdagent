@@ -400,6 +400,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | Command | Description |
 | :--- | :--- |
 | `/start` | Initialize the bot |
+| `/menu` | Show the button menu (also shown by `/start`) |
 | `/help` | Show the help menu |
 | `/status` | Check Gemini API and session status |
 | `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`) |

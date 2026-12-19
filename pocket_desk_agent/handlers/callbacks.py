@@ -68,6 +68,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await handle_gemini_confirmation_callback(update, context):
         return
 
+    from pocket_desk_agent.handlers.menu import handle_menu_callback
+
+    if await handle_menu_callback(update, context):
+        return
+
     if query.data.startswith("appselect_"):
         user_id = update.effective_user.id
         request_id, action, selection = _parse_app_selection_callback_data(query.data)
@@ -145,7 +150,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if is_confirm_callback(query.data):
         action, approved, error = parse_confirm_callback(query.data, update.effective_user.id)
         if action is None:
-            await query.answer(error, show_alert=True)
+            # The query was already answered above, so say it in the message.
+            await query.edit_message_text(error)
             return
         if not approved:
             cancelled = {
@@ -168,7 +174,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         query_data = f"confirm_{action}"
     elif query.data in {"confirm_stopbot", "confirm_shutdown"}:
         # Buttons from before one-time confirmations: never act on them.
-        await query.answer("This confirmation expired. Run the command again.", show_alert=True)
+        await query.edit_message_text("This confirmation expired. Run the command again.")
         return
     else:
         query_data = query.data

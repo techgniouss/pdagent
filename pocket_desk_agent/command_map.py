@@ -6,6 +6,7 @@ from pocket_desk_agent import handlers
 COMMAND_REGISTRY = [
     # Core Bot Commands
     ("start", handlers.start_command, "Initialize the bot"),
+    ("menu", handlers.menu_command, "Show the button menu"),
     ("help", handlers.help_command, "Show help menu"),
     ("status", handlers.status_command, "Check session status"),
     ("aiprovider", handlers.aiprovider_command, "View or set AI provider fallback order"),

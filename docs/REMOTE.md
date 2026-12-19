@@ -107,6 +107,7 @@ All variables live in `~/.pdagent/config` (INI) or as environment variables.
 | `REMOTE_AI_TOOLS_ENABLED` | `true` | bool | When `false`, Gemini's natural-language shortcuts for starting/stopping remote are disabled. `/remote` still works. |
 | `REMOTE_BIND_HOST` | `127.0.0.1` | host | Local bind for the aiohttp server. Leave as `127.0.0.1`; cloudflared is the only ingress. |
 | `REMOTE_IDLE_TIMEOUT_SECS` | `900` | ≥ 60 | Auto-end after this many seconds of no input. |
+| `REMOTE_MAX_SESSION_SECS` | `14400` | ≥ 600 | Auto-end after this many seconds in total, even while the viewer is open. |
 | `REMOTE_DEFAULT_FPS` | `10` | 2..20 | Initial capture rate. |
 | `REMOTE_JPEG_QUALITY` | `60` | 30..85 | Initial JPEG quality. |
 | `REMOTE_MAX_WIDTH` | `1280` | 640..1920 | Downscale wider screens to this width before JPEG encode. |
@@ -121,7 +122,7 @@ Changes take effect on next bot start.
 | Layer | What it does |
 | :--- | :--- |
 | Telegram allowlist | Only `AUTHORIZED_USER_IDS` can even call `/remote`. `safe_command` enforces this before anything else runs. |
-| Random token | `secrets.token_urlsafe(32)` — 256-bit — appears only in `?t=` on the initial HTML hit and in the httpOnly `pdremote` cookie the server sets. |
+| One-time link + cookie | Two separate 256-bit secrets. The `?t=` link code works for one browser load (link-preview crawlers don't use it up) and is swapped for the httpOnly `pdremote` cookie, whose value never appears in a URL. Sending `/remote` again issues a fresh link for the same session. The bot sends links with previews turned off. |
 | Cookie binding | `/ws/video` and `/ws/input` require the cookie to equal the session token. The query token only works once; sharing the URL **after** it has been opened does not share the session. |
 | Fingerprint | On first hit, `(User-Agent, sha256(remote IP))` is recorded. Later WS upgrades must match — a different phone or a second browser is rejected with 401. |
 | Input rate limit | The server caps mouse/key events at 200/sec per session. Overflow is dropped. |

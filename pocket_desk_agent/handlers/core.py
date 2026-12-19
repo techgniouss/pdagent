@@ -39,7 +39,9 @@ def _get_gemini_auth_context(user_id: int) -> tuple[str, Any | None]:
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle /start command."""
+    """Handle /start command: greeting plus the button menu."""
+    from pocket_desk_agent.handlers.menu import main_menu_markup
+
     if not update.effective_user or not update.message:
         return
 
@@ -62,9 +64,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"• 🎯 Custom command sequences\n"
             f"• 💻 Claude desktop control\n"
             f"• 🔨 Build & APK management\n\n"
-            f"Commands:\n"
-            f"/help - Show all commands\n"
-            f"/status - Check your session status"
+            f"Tap a button below, or use /help for all commands.",
+            reply_markup=main_menu_markup(),
         )
     else:
         await update.message.reply_text(
@@ -79,10 +80,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"• 🔨 Build & APK management\n\n"
             f"To enable AI chat:\n"
             f"Use /login to authenticate with Gemini, or /setnvidiakey <key> for the NVIDIA fallback\n\n"
-            f"Commands:\n"
-            f"/help - Show all commands\n"
-            f"/login - Authenticate for Gemini AI\n"
-            f"/setnvidiakey - Set an NVIDIA NIM key instead"
+            f"Tap a button below, or use /help for all commands.",
+            reply_markup=main_menu_markup(),
         )
 
 
@@ -428,6 +427,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     user_id = update.effective_user.id
+
+    # A menu button asked for input (e.g. the keys for Hotkey): run it now.
+    from pocket_desk_agent.handlers.menu import consume_menu_input
+
+    if await consume_menu_input(update, context):
+        return
 
     # Deferred imports to avoid circular dependencies between handler modules.
     from pocket_desk_agent.handlers.build import (
