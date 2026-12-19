@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pocket-desk-agent"
-version = "3.8.0"
-description = "Pocket Desk Agent - a secure Telegram bot that gives you full remote control of your Windows PC, powered by Google Gemini AI."
+version = "3.9.0"
+description = "Self-hosted Telegram bot to control your Windows PC and its AI coding agents (Claude Code, Codex, Antigravity) with approvals as buttons, plus remote desktop, app control and automation."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -33,6 +33,12 @@ keywords = [
     "pyautogui",
     "tesseract",
     "pc-control",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "coding-agent",
+    "agent-approvals",
+    "ui-automation",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -43,6 +49,9 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Systems Administration",
     "Topic :: Communications :: Chat",
     "Topic :: Desktop Environment",
     "Topic :: Office/Business",
@@ -77,6 +86,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Lets /claudecode drive Claude Code through Anthropic's Agent SDK.
+claude = [
+    "claude-agent-sdk>=0.1.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
@@ -93,7 +106,10 @@ dev = [
 Homepage = "https://github.com/techgniouss/pdagent"
 Repository = "https://github.com/techgniouss/pdagent"
 Issues = "https://github.com/techgniouss/pdagent/issues"
-Changelog = "https://github.com/techgniouss/pdagent/releases"
+Documentation = "https://github.com/techgniouss/pdagent/blob/main/docs/COMMANDS.md"
+Changelog = "https://github.com/techgniouss/pdagent/blob/main/CHANGELOG.md"
+Releases = "https://github.com/techgniouss/pdagent/releases"
+"Security Policy" = "https://github.com/techgniouss/pdagent/blob/main/SECURITY.md"
 
 [project.scripts]
 pdagent = "pocket_desk_agent.cli:main"

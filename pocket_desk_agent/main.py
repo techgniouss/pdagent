@@ -254,11 +254,17 @@ async def post_init(application: Application):
 
 
 async def post_shutdown(application: Application):
-    """Tear down any active remote-desktop sessions cleanly on bot exit."""
+    """Tear down remote-desktop sessions and coding agents cleanly on bot exit."""
     try:
         await teardown_all_sessions(application.bot)
     except Exception as exc:
         logger.warning(f"[remote] shutdown teardown raised: {exc}")
+    try:
+        from pocket_desk_agent.handlers.agents import shutdown as shutdown_agents
+
+        await shutdown_agents(application.bot)
+    except Exception as exc:
+        logger.warning(f"[agents] shutdown raised: {exc}")
 
 
 def start_reloader():
@@ -506,6 +512,14 @@ def main():
     # is caught, logged, and reported back to the user — the bot never crashes silently.
     for command_name, handler_func, _ in COMMAND_REGISTRY:
         application.add_handler(CommandHandler(command_name, safe_command(handler_func)))
+    # Retired names keep working for one release, with a note on what replaced them.
+    from pocket_desk_agent.command_map import RETIRED_COMMANDS
+    from pocket_desk_agent.handlers.shortcuts import retired
+
+    for command_name, handler_func, replacement in RETIRED_COMMANDS:
+        application.add_handler(
+            CommandHandler(command_name, safe_command(retired(command_name, replacement, handler_func)))
+        )
     
     # Callback queries (inline buttons) — also protected
     application.add_handler(CallbackQueryHandler(safe_command(button_callback)))

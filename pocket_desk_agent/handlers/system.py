@@ -970,6 +970,10 @@ async def pasteimage_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
             "3. Keep your target app textbox focused on PC"
         )
         return
+    if getattr(replied, "media_group_id", None):
+        # A reply to one picture of an album pastes the whole album.
+        await pasteimages_command(update, context)
+        return
 
     media = None
     media_label = "photo"

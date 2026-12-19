@@ -32,12 +32,15 @@ Key capabilities: AI chat (Gemini), file system browsing, desktop screenshots, k
 ```
 pocket-desk-agent/
 ├── pocket_desk_agent/          # Main Python package
+│   ├── integrations/           # Optional agent backends (Codex app-server, Claude Agent SDK,
+│   │                           #   agy acp, Remote Control, DeskDive, T3) + Telegram approvals
 │   ├── handlers/               # Bot command handlers (14 modules)
 │   │   ├── _shared.py          # Singleton clients, safe_command decorator, global state
 │   │   ├── auth.py             # /login, /authcode, /checkauth, /logout
 │   │   ├── core.py             # /start, /help, /status, /new, /enhance, /sync, etc.
 │   │   ├── filesystem.py       # /pwd, /cd, /ls, /cat, /find, /info
 │   │   ├── system.py           # /screenshot, /hotkey, /clipboard, /battery, /shutdown, etc.
+│   │   ├── agents.py           # /codex, /claudecode, /agy, /deskdive, /t3, /agents
 │   │   ├── automation.py       # /clicktext, /findtext, /smartclick, etc.
 │   │   ├── custom_commands.py  # /savecommand, /done, /listcommands, /deletecommand
 │   │   ├── claude.py           # /openclaude, /claudescreen + Claude composer helpers
@@ -210,6 +213,7 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `LOG_LEVEL` | No | `INFO` | Logging verbosity |
 | `MAX_TOKENS_PER_REQUEST` | No | `8000` | Gemini token limit |
 | `SYSTEM_PROMPT` | No | — | Custom Gemini system prompt |
+| `APPROVAL_TIMEOUT_MINUTES` | No | `15` | Minutes an agent approval waits for a tap before it counts as Decline (1–720) |
 | `REMOTE_ENABLED` | No | `true` | Enable the `/remote` live desktop feature |
 | `REMOTE_AI_TOOLS_ENABLED` | No | `true` | Allow Gemini to start/stop remote sessions via tool-calling |
 | `REMOTE_BIND_HOST` | No | `127.0.0.1` | Local host the aiohttp WebSocket server binds to |

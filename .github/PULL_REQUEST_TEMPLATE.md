@@ -1,6 +1,6 @@
 ## Summary
 
-<!-- What does this PR do? Why? -->
+<!-- What does this PR change, and why? -->
 
 ## Type of change
 
@@ -12,19 +12,20 @@
 
 ## Checklist
 
-- [ ] Ran `make format` (black)
-- [ ] Ran `make lint` (flake8 + mypy)
-- [ ] New handler uses `@safe_command` decorator
-- [ ] New command added to `command_map.py`
-- [ ] New command documented in `docs/COMMANDS.md`
+- [ ] `make test` passes (CI runs it on Windows and Linux)
+- [ ] Ran `make format` and `make lint`
+- [ ] New command registered in `command_map.py` and exported from `handlers/__init__.py` (no `@safe_command` decorator; it's applied at registration)
+- [ ] New command reachable from `/menu` and documented in `docs/COMMANDS.md`
+- [ ] File access goes through `FileManager._is_safe_path()`
+- [ ] Anything that acts on the PC for an agent asks first with Approve / Decline buttons, and never picks "Always allow"
 - [ ] No secrets or credentials committed
-- [ ] Windows-only imports guarded with `if platform.system() == "Windows":`
-- [ ] Heavy imports are inside the handler function (not module-level)
+- [ ] Windows-only and heavy imports are inside the function that needs them
+- [ ] `CHANGELOG.md` updated under the next version
 
 ## Testing
 
-<!-- How did you test this? What commands/scenarios did you verify? -->
+<!-- How did you test it? On Windows? Which commands or buttons? -->
 
 ## Related issues
 
-<!-- Closes #xxx -->
+<!-- Closes #… -->

@@ -48,15 +48,29 @@ Pocket Desk Agent has access to:
 | Who can send commands | `AUTHORIZED_USER_IDS` — only these Telegram user IDs are accepted |
 | Which files can be read/written | `APPROVED_DIRECTORIES` — enforced with `Path.relative_to()`, not string matching |
 | Which shell commands Gemini can run | None — Gemini has no shell access. All automation goes through typed UI interactions |
-| Rate of commands | Per-user token-bucket rate limiter on every command |
+| Rate of commands | Per-user token-bucket rate limiter on every command (approval taps excepted, so an agent is never left waiting) |
+| What coding agents may do | Every approval Codex, Claude Code, Antigravity or an app window asks for goes to the requesting user as Approve / Decline; nothing is approved without a tap, and "Always allow" is never chosen |
 
 ### What leaves your machine
 
-- **Telegram**: all commands and replies pass through Telegram's servers (end-to-end encrypted in Transit). Bot tokens and message content are visible to Telegram.
+- **Telegram**: all commands and replies pass through Telegram's servers (encrypted in transit; bot chats are not end-to-end encrypted). Bot tokens and message content are visible to Telegram.
 - **Google Gemini API** (optional): message text and attached images are sent to Google's API when you use AI chat or `/enhance`. No other data is sent.
 - **TempFile.org / Dropbox** (optional): APK files are uploaded only when you explicitly choose these delivery options after a build.
 
+- **Coding agents** (optional): prompts you send with `/codex`, `/claudecode`, `/agy` or `/appsend` go to that agent's provider (OpenAI, Anthropic, Google) through the agent's own sign-in on your PC, exactly as if you typed them on the PC.
+- **cloudflared** (optional): `/remote` streams the screen through a Cloudflare quick tunnel to the one browser that opens the link.
+
 Nothing else leaves the machine.
+
+---
+
+## Coding agents and approvals
+
+- Approval requests are tied to the Telegram user who started the agent; another user's tap does nothing, and each request is answered once.
+- An unanswered request counts as Decline after `APPROVAL_TIMEOUT_MINUTES` (default 15). Requests still open when a turn ends or the bot stops are withdrawn and say nothing was done.
+- "Always allow" and "allow for the session" options are never chosen, in protocols or in app windows. A window prompt is re-read just before the click, and nothing is clicked if it changed.
+- Codex threads started from Telegram use `approvalPolicy: on-request` and `sandbox: workspace-write`. Claude Code runs in its `default` permission mode and loads a folder's project settings (which can run hooks) only if you already trusted that folder in Claude Code.
+- Arguments typed in Telegram are never passed through a shell; text for `.cmd` launchers is refused if it contains characters `cmd.exe` would interpret.
 
 ---
 

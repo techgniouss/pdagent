@@ -187,3 +187,58 @@ def click(ref: str, *, headed: bool = False) -> tuple[bool, str]:
         return True, ""
     error = envelope.get("error") or {}
     return False, f"{error.get('code', 'ERROR')}: {error.get('message', 'click failed')}"
+
+
+def read_texts(app: str, *, limit: int = 300) -> list[str]:
+    """The text pieces agent-desktop can see in ``app``, top to bottom.
+
+    Chat apps show each message as text elements, so the last few entries are
+    usually the latest reply. Empty strings and duplicates in a row are dropped.
+    """
+    texts: list[str] = []
+    for element in find_elements(app, role="text", limit=limit):
+        name = element.name.strip()
+        if name and (not texts or texts[-1] != name):
+            texts.append(name)
+    return texts
+
+
+def last_text(app: str, *, max_chars: int = 3500) -> str:
+    """Roughly the last ``max_chars`` characters of text shown in ``app``."""
+    pieces: list[str] = []
+    total = 0
+    for text in reversed(read_texts(app)):
+        pieces.append(text)
+        total += len(text) + 1
+        if total >= max_chars:
+            break
+    joined = "\n".join(reversed(pieces))
+    return joined[-max_chars:]
+
+
+def _result(envelope: Optional[dict[str, Any]], what: str) -> tuple[bool, str]:
+    if envelope is None:
+        return False, "agent-desktop is not available."
+    if envelope.get("ok"):
+        return True, ""
+    error = envelope.get("error") or {}
+    return False, f"{error.get('code', 'ERROR')}: {error.get('message', what + ' failed')}"
+
+
+def type_text(ref: str, text: str, *, headed: bool = False) -> tuple[bool, str]:
+    """Type ``text`` into the element ``ref`` (an app's chat box, say).
+
+    agent-desktop is started as its own .exe with an argument list, never
+    through a shell, so the text needs no escaping.
+    """
+    if not ref.startswith("@"):
+        return False, "Invalid element reference."
+    return _result(run(["type", ref, text], headed=headed), "type")
+
+
+def press(combo: str, *, app: Optional[str] = None, headed: bool = False) -> tuple[bool, str]:
+    """Press a key combo such as ``return`` or ``shift+return``, sent to ``app``'s process."""
+    args = ["press", combo]
+    if app:
+        args += ["--app", app]
+    return _result(run(args, headed=headed), "press")

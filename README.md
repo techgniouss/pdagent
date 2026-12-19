@@ -1,23 +1,23 @@
-# PDAgent (Pocket Desk Agent) - Control Your PC from Anywhere via Telegram
+# Pocket Desk Agent: control your Windows PC, and the AI coding agents on it, from Telegram
 
 <p align="center">
-  <a href="https://pypi.org/project/pocket-desk-agent/"><img src="https://img.shields.io/pypi/v/pocket-desk-agent.svg?style=for-the-badge&color=3776AB" alt="PyPI" /></a>
-  <a href="https://pepy.tech/project/pocket-desk-agent"><img src="https://static.pepy.tech/badge/pocket-desk-agent/month?style=for-the-badge" alt="Downloads/mo" /></a>
-  <a href="https://github.com/techgniouss/pdagent/actions/workflows/publish-release.yml"><img src="https://img.shields.io/github/actions/workflow/status/techgniouss/pdagent/publish-release.yml?style=for-the-badge&label=CI" alt="CI" /></a>
+  <a href="https://pypi.org/project/pocket-desk-agent/"><img src="https://img.shields.io/pypi/v/pocket-desk-agent.svg?style=for-the-badge&color=3776AB" alt="PyPI version" /></a>
+  <a href="https://pypi.org/project/pocket-desk-agent/"><img src="https://img.shields.io/pypi/pyversions/pocket-desk-agent.svg?style=for-the-badge&logo=python&logoColor=white" alt="Python versions" /></a>
+  <a href="https://github.com/techgniouss/pdagent/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/techgniouss/pdagent/tests.yml?branch=main&style=for-the-badge&label=tests" alt="Tests" /></a>
+  <a href="https://pepy.tech/project/pocket-desk-agent"><img src="https://static.pepy.tech/badge/pocket-desk-agent?style=for-the-badge" alt="Total downloads" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/techgniouss/pdagent?style=for-the-badge" alt="License: MIT" /></a>
   <a href="https://github.com/techgniouss/pdagent/stargazers"><img src="https://img.shields.io/github/stars/techgniouss/pdagent?style=for-the-badge&logo=github" alt="GitHub stars" /></a>
-  <a href="https://github.com/techgniouss/pdagent/network/members"><img src="https://img.shields.io/github/forks/techgniouss/pdagent?style=for-the-badge&logo=github" alt="GitHub forks" /></a>
-  <img src="https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
-  <img src="https://img.shields.io/badge/Gemini-2.0_Flash-4285F4?style=for-the-badge&logo=google-gemini&logoColor=white" alt="Gemini" />
-  <img src="https://img.shields.io/badge/Windows-Supported-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows" />
-  <img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge" alt="License" />
 </p>
 
-<p align="center"><strong>Your PC in your pocket — remote control, AI automation, and developer tools — all through Telegram.</strong></p>
-<p align="center"><em>If Pocket Desk Agent saves you time, a GitHub star helps more people find the project.</em></p>
+<p align="center"><strong>A self-hosted Telegram bot for your Windows PC: screen, files, apps and a live remote desktop, plus Claude Code, Codex and Antigravity with every approval as an Approve / Decline button.</strong></p>
+<p align="center"><em>If Pocket Desk Agent saves you time, a GitHub star helps more people find it.</em></p>
 
 <p align="center">
-  <a href="docs/COMMANDS.md">Commands</a> •
-  <a href="docs/LOCAL_DEVELOPMENT.md">Development</a> •
+  <a href="#quick-start">Quick start</a> •
+  <a href="docs/COMMANDS.md">All commands</a> •
+  <a href="docs/AGENTS_CONTROL.md">Coding agents</a> •
+  <a href="docs/REMOTE.md">Remote desktop</a> •
+  <a href="CHANGELOG.md">Changelog</a> •
   <a href="CONTRIBUTING.md">Contributing</a> •
   <a href="SECURITY.md">Security</a>
 </p>
@@ -36,144 +36,120 @@
   <a href="README.uk.md">Українська</a>
 </p>
 
-**Pocket Desk Agent** is a self-hosted Telegram bot that gives you full remote control of your Windows PC from any device. Unlike TeamViewer, AnyDesk, or RDP — it needs no account, no open inbound ports, no router config, and no subscription. It runs entirely on your machine; only Telegram's message relay and the optional Gemini API touch the internet.
+> The translated READMEs may lag behind this English one.
 
-## Quick start (about two minutes)
+## Why Pocket Desk Agent?
+
+You start a coding agent on your PC, walk away, and it stops to ask "may I run this command?". Pocket Desk Agent sends that question to your phone as one Telegram message with **Approve** and **Decline**, and your tap answers it on the PC. The same bot gives you the rest of the PC too: screenshots, files, apps, schedules and a live remote desktop.
+
+- **Self-hosted:** it runs on your PC and connects out to Telegram. No account, no open ports, no subscription.
+- **Only you:** only the Telegram accounts you list can use it, and file access stays inside the folders you approve.
+- **Buttons first:** `/menu` reaches every feature with buttons; slash commands still work.
+- **No Telegram Premium needed.**
+
+## What you get
+
+### Claude Code, Codex and Antigravity from your phone
+- **Approvals as buttons:** every command, file change or tool use an agent wants approved arrives as one message naming the agent and what it wants. "Always allow" is never chosen for you, and no answer within 15 minutes counts as Decline.
+- **Codex** (`/codex`) through its official app-server, using the copy that ships with the Codex app if the command line isn't installed. Pick up threads from the Codex app.
+- **Claude Code** (`/claudecode`) through Anthropic's Agent SDK, with Claude's multiple-choice questions as buttons, or a Remote Control link for the Claude app (`/claudecode remote`).
+- **Antigravity** (`/agy`) through its official `agy acp` agent.
+- **The desktop apps on their own:** `/appsend claude|codex|antigravity <message>` types into the app, streams the reply back and turns the app's approval prompts into buttons. `/watchperm` does the same for prompts in the app windows.
+- Conversations carry on after a restart. `/agents` shows what works on your PC.
+
+### Your PC, everywhere
+- **Live remote desktop** (`/remote`) in your phone's browser over a private HTTPS tunnel, with touch, keyboard, clipboard and multi-monitor controls.
+- **Desktop control:** screenshots, hotkeys, clipboard, windows, typing, scrolling, sleep, shutdown and a privacy screen.
+- **Any app's buttons and text** (`/appbuttons`, `/appread`, `/appsend <app>`) through Windows UI Automation, plus click-by-text with OCR.
+- **Files:** browse, read, search and download inside approved folders.
+
+### Automation
+- **Schedules and watchers** that survive restarts: run a saved command later or on repeat, watch the screen for text, schedule a shutdown.
+- **Macros and recipes:** record a sequence of steps once and replay it, or chain steps into a `/recipe`.
+- **Build and fetch Android APKs** from React Native and Gradle projects.
+
+### Optional extras
+- **Gemini AI chat and computer use:** chat, image analysis and natural-language PC control, with a confirmation button before anything changes.
+- **Battery care** with a Qubo smart plug, and **auto-update** with `/update`.
+
+## Screenshots
+
+> **Placeholder:** real screenshots are still to come. To add them, put the images in `assets/` and link them here, for example the button menu, an approval message, `/remote` on a phone and `/agents`.
+
+![Pocket Desk Agent demo](assets/demo.gif)
+
+## Quick start
 
 1. Create a Telegram bot with [@BotFather](https://t.me/BotFather) and copy its token (details in [Before You Start](#before-you-start)).
 2. On your Windows PC:
 
 ```bash
 pip install pocket-desk-agent
-pdagent
+pdagent setup     # Tesseract OCR, agent-desktop and the coding agents, each only after you say yes
+pdagent           # first run opens the setup wizard, then starts the bot
 ```
 
-3. Follow the setup wizard, then message your bot from your phone. Try `/screenshot`.
+3. Message your bot from your phone and send `/menu`.
 
-## Why not TeamViewer, AnyDesk or RDP?
+To drive Claude Code through the SDK, install the extra: `pip install "pocket-desk-agent[claude]"`.
+
+## Requirements
+
+| Piece | Needed for | How to get it |
+| :--- | :--- | :--- |
+| Windows 10 or 11, Python 3.11+ | Everything (files, AI chat and schedules also run on macOS and Linux) | [python.org](https://www.python.org/downloads/) |
+| A Telegram bot token and your user ID | Everything | [@BotFather](https://t.me/BotFather), [@userinfobot](https://t.me/userinfobot) |
+| Tesseract OCR | Click-by-text, screen watchers | `pdagent setup` (winget) |
+| agent-desktop (Node.js) | `/appsend`, `/appread`, `/appbuttons`, approvals from app windows | `pdagent setup` (npm) |
+| Codex app or Codex CLI | `/codex` | Codex app, or `npm install -g @openai/codex` |
+| Claude Agent SDK | `/claudecode` | `pip install "pocket-desk-agent[claude]"` |
+| Claude Code CLI | `/claudecode remote` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) |
+| Antigravity CLI (`agy`) | `/agy` | [antigravity.google](https://antigravity.google) |
+| cloudflared | `/remote` | Offered by `/remote` (winget) |
+| Gemini credentials | AI chat, `/enhance` | `/login` in Telegram, or an API key |
+| DeskDive, T3 Code | `/deskdive`, `/t3` (optional, separate projects) | See [AGENTS_CONTROL.md](docs/AGENTS_CONTROL.md) |
+
+The bot never installs anything by itself; `pdagent setup` asks first.
+
+## How Pocket Desk Agent compares
 
 | | Pocket Desk Agent | TeamViewer / AnyDesk | RDP |
 | :--- | :---: | :---: | :---: |
 | Account or subscription | None | Required | None |
 | Open inbound ports / router setup | None (outbound only) | None | Required |
 | Works from any Telegram client | ✅ | ❌ | ❌ |
+| Coding-agent approvals as buttons | ✅ | ❌ | ❌ |
 | Scheduled and repeating tasks | ✅ | ❌ | ❌ |
-| OCR click-by-text and macros | ✅ | ❌ | ❌ |
-| Natural-language PC control (Gemini) | ✅ | ❌ | ❌ |
 | Self-hosted, runs only on your PC | ✅ | ❌ | ✅ |
-
-Out of the box, with zero AI setup:
-- **Browse and read files** sandboxed to your approved directories
-- **Control your desktop** — screenshots, keyboard shortcuts, clipboard, window switching, sleep, shutdown
-- **Automate UI** with OCR-based text clicking (Tesseract) and element detection (OpenCV)
-- **Drive Claude Desktop and VS Code** remotely without touching your keyboard
-- **Record macros** and replay multi-step workflows with a single command
-- **Schedule tasks** to run while you sleep — survives restarts
-- **Build and deliver Android APKs** from React Native projects via Telegram
-
-Add **Google Gemini** credentials to unlock:
-- **Conversational AI chat** with multi-turn memory and image analysis
-- **Agentic computer use** — Gemini can browse files, take screenshots, click, type, and automate your PC from natural language, with human-in-the-loop confirmation for any destructive action
-- **Prompt enhancement** via `/enhance`
-
----
-
-## Demo
-
-![Pocket Desk Agent demo](assets/demo.gif)
-
----
-
-## Key Features
-
-Everything below works with no AI configuration required:
-
-- **File System Explorer**: Browse, read, and search local PC directories from your phone, sandboxed to approved paths.
-- **Desktop Control**: Take screenshots, send keyboard shortcuts, manage the clipboard, switch open windows, blank the display with privacy mode, check battery, and trigger sleep/shutdown.
-- **Vision & UI Automation**: OCR-based clicking via Tesseract — find and click any visible text on screen. For icons without text, use the live `/remote` viewer and tap directly.
-- **Macro Recording**: Record multi-step UI sequences and replay them with a single command.
-- **Claude Desktop Integration**: Remote control of Claude Desktop App — send prompts, switch models, manage workspaces, and automate chat flows without touching your PC.
-- **VS Code / Antigravity Integration**: Open folders, switch AI models, and drive the Antigravity VS Code extension remotely.
-- **Task Scheduler**: Schedule one-shot or repeating automation flows, Claude prompts, temporary Claude/Antigravity permission watchers, and recurring screen watchers that react to visible text. Tasks survive restarts.
-- **Build Automation**: Trigger React Native Android builds and retrieve APKs through Telegram or large-file upload links when needed.
-- **Live Remote Desktop**: Stream your desktop live to any browser over a secure HTTPS tunnel — no port forwarding, no account, no idle cost. Full mouse and keyboard control from your phone, including tap-to-click, swipe-to-move, an explicit drag mode, long-press right-click, stronger two-finger scroll, on-screen keyboard, trackpad panel, pinch-zoom levels (1×–3×), view panning, and JPEG quality control. The bot auto-installs `cloudflared` via winget if missing. See [docs/REMOTE.md](docs/REMOTE.md).
-- **Smart Plug & Auto Battery Management**: Automatically protect your laptop battery health via a Qubo Smart Plug 10A — the bot turns charging off when the battery is full and back on when it runs low, with Telegram notifications on every state change. See [docs/SMART_PLUG.md](docs/SMART_PLUG.md).
-- **Auto-Update**: The bot can check for and apply updates on demand.
-- **Lightweight**: ~55-70 MB idle RAM, <0.5% idle CPU. Heavy dependencies (OpenCV, NumPy, Dropbox) load on-demand only when their commands are used.
-
-**Optional — requires Google Gemini credentials:**
-
-- **AI Chat & Computer Use**: Google Gemini with multi-turn conversation, image analysis, and full agentic tool-calling. Send any text or photo directly to chat. Gemini acts as an autonomous agent that can natively browse your files, analyze screenshots, and use UI automation (click, type, navigate) to perform tasks on your PC in response to natural language requests. All destructive or system-altering actions require explicit human-in-the-loop confirmation via Telegram buttons.
-- **Prompt Enhancement**: Use `/enhance` to let Gemini rewrite and improve a prompt before sending it anywhere.
-
----
-
-## Use Cases
-
-- Manage a home or work PC while traveling without opening inbound network ports.
-- Run developer workflows remotely: launch builds, inspect logs, retrieve APKs, and guide Claude or VS Code from your phone.
-- Automate repetitive desktop actions that do not expose an API by combining screenshots, OCR, hotkeys, and saved macros.
-- Keep lightweight watch tasks running, such as scheduled prompts, screen watchers, and one-shot shutdowns.
-- Experiment with a private AI assistant that can inspect your local context and request confirmation before taking real-world actions.
-
-## Who Is This For?
-
-- Developers who want remote access to local projects, build tools, and AI coding assistants.
-- Automation-minded users who prefer a self-hosted Telegram workflow over heavier remote desktop tools.
-- Windows power users who want quick access to screenshots, clipboard, window switching, sleep, shutdown, and OCR automation.
-- Builders exploring practical AI agents with explicit approval gates for side-effecting actions.
-
----
 
 ## How It Works
 
-Pocket Desk Agent runs as a local process on your Windows PC and connects **outbound** to Telegram's servers via long-polling — no inbound port forwarding, router configuration, or dynamic DNS is required.
+Pocket Desk Agent runs as a local process on your Windows PC and connects **outbound** to Telegram's servers via long-polling. No inbound port forwarding, router configuration or dynamic DNS is needed.
 
 ```
-Your Phone → Telegram servers → (outbound polling) → Pocket Desk Agent (local) → PC action → Reply
+Your phone → Telegram → (outbound polling) → Pocket Desk Agent on your PC → action → reply
 ```
-
-When you send a message from your phone, Telegram holds it until the bot's polling loop picks it up (typically under 1 second). The command runs locally on your PC and the result is sent back through the same Telegram relay.
-
-**Key internal components:**
 
 | Component | Role |
 | :--- | :--- |
-| `python-telegram-bot` | Async Telegram client — receives and dispatches all commands |
-| `GeminiClient` | Manages Gemini API sessions, multi-turn history, and tool-calling |
-| `FileManager` | Sandboxed file I/O — all paths are validated against `APPROVED_DIRECTORIES` |
-| `AuthManager` | Multi-provider OAuth wrapper for Antigravity, Gemini CLI, and API key modes |
-| `SchedulerRegistry` | Persists scheduled tasks to disk and checks every 5 s; survives restarts |
-| `RateLimiter` | Per-user token-bucket rate limiter applied automatically to every command |
-| `RemoteSession` | Per-session state: MJPEG capture, cloudflared tunnel, aiohttp WebSocket server, idle watchdog |
-
-All command handlers are registered centrally in `command_map.py`. At registration time, every handler is automatically wrapped by `safe_command`, which enforces authorization, rate limiting, and error reporting in a single place — no manual auth checks are needed in individual handlers.
-
----
+| `python-telegram-bot` | Receives and dispatches every command and button tap |
+| `command_map.py` + `safe_command` | One registry; every handler gets authorization, rate limiting and error reporting |
+| `FileManager` | File access limited to `APPROVED_DIRECTORIES` |
+| `integrations/` | Codex app-server, Claude Agent SDK, `agy acp`, Remote Control, the desktop apps and the shared approval buttons |
+| `SchedulerRegistry` | Scheduled tasks and watchers, saved to disk |
+| `RemoteSession` | Screen capture, cloudflared tunnel and the browser viewer for `/remote` |
 
 ## Platform Compatibility
 
 | Feature | Windows | macOS / Linux |
 | :--- | :---: | :---: |
-| File system (browse, read, search) | ✅ | ✅ |
-| AI chat & image analysis (Gemini) | ✅ | ✅ |
-| Task scheduling | ✅ | ✅ |
-| Auto-update | ✅ | ✅ |
-| Screenshots | ✅ | ✅ |
-| Keyboard shortcuts (`/hotkey`) | ✅ | ⚠️ partial |
-| Clipboard read/write | ✅ | ⚠️ partial |
-| Battery status | ✅ | ✅ |
-| Smart plug control (`/smartplug`, `/autobattery`) | ✅ | ✅ |
-| UI automation (OCR click, find text) | ✅ | ❌ |
-| Element detection (OpenCV) | ✅ | ❌ |
-| Window management (`/windows`, `/focuswindow`) | ✅ | ❌ |
-| Claude Desktop integration | ✅ | ❌ |
-| VS Code / Antigravity integration | ✅ | ❌ |
-| React Native build automation | ✅ | ❌ |
-| Live remote desktop (`/remote`) | ✅ | ❌ |
-| Automatic startup after login | ✅ | ❌ |
-
-> macOS/Linux users can run the bot for file system access, Gemini AI chat, and scheduling. UI automation features require Windows and, for OCR commands, Tesseract.
+| File system, AI chat, scheduling, auto-update | ✅ | ✅ |
+| Screenshots, battery, smart plug | ✅ | ✅ |
+| Hotkeys, clipboard | ✅ | ⚠️ partial |
+| UI automation, window management, app control | ✅ | ❌ |
+| Coding agents (`/codex`, `/claudecode`, `/agy`) | ✅ | ⚠️ not tested |
+| Desktop apps (`/appsend`, `/watchperm`) | ✅ | ❌ |
+| Live remote desktop, automatic startup, build automation | ✅ | ❌ |
 
 ---
 
@@ -333,6 +309,7 @@ GOOGLE_OAUTH_CLIENT_SECRET="your_client_secret"
 | `CLAUDE_DEFAULT_REPO_PATH` | `~/Documents` | Default repo root for Claude CLI integration. **Also automatically added to the file-system sandbox at runtime**, so the bot can always access this path even if it is not listed in `APPROVED_DIRECTORIES`. |
 | `SYSTEM_PROMPT` | — | Custom Gemini system prompt |
 | `DROPBOX_ACCESS_TOKEN` | — | Dropbox token for optional large-file uploads (see [docs/dropbox-setup.md](docs/dropbox-setup.md)) |
+| `APPROVAL_TIMEOUT_MINUTES` | `15` | How long an agent approval waits for your tap before it counts as Decline (1–720) |
 | `REMOTE_ENABLED` | `true` | Enable the `/remote` live desktop feature |
 | `REMOTE_AI_TOOLS_ENABLED` | `true` | Allow Gemini to start/stop remote sessions via tool-calling |
 | `REMOTE_BIND_HOST` | `127.0.0.1` | Local host the aiohttp WebSocket server binds to |
@@ -378,7 +355,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `pdagent restart` | Restart the daemon |
 | `pdagent status` | Check if the daemon is running |
 | `pdagent configure` | Run the interactive setup wizard |
-| `pdagent setup` | Check and install system dependencies (e.g. Tesseract OCR) |
+| `pdagent setup` | Check and offer to install Tesseract OCR, agent-desktop and the coding agents |
 | `pdagent startup enable` | Enable automatic startup after Windows login |
 | `pdagent startup disable` | Disable automatic startup after Windows login |
 | `pdagent startup status` | Show automatic startup status |
@@ -402,8 +379,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/start` | Initialize the bot |
 | `/menu` | Show the button menu (also shown by `/start`) |
 | `/restart` | Restart the bot |
-| `/appbuttons <app>` | Tap a desktop app's buttons from Telegram (needs agent-desktop) |
-| `/scroll up\|down [amount]` | Scroll the active window (same as `/scrollup` / `/scrolldown`) |
+| `/scroll up\|down [amount]` | Scroll the active window |
 | `/watch [screen\|notify\|perm\|stop]` | One entry point for the screen, notification and permission watchers |
 | `/schedules` | Scheduled tasks and watchers together |
 | `/help` | Show the help menu |
@@ -420,6 +396,21 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/sync` | Force-sync the command list with Telegram's bot menu |
 | `/selftest` | Run non-GUI functional checks for command wiring |
 | *(any text/photo)* | Chat with Gemini |
+
+### Coding agents and desktop apps
+
+| Command | Description |
+| :--- | :--- |
+| `/agents` | App by app, what works with Claude, Codex and Antigravity on this PC |
+| `/codex <message>` | Talk to Codex; each command and file change comes as Approve / Decline. `/codex` lists threads, `new`, `stop` |
+| `/claudecode <message>` | Talk to Claude Code; tool uses and Claude's questions come as buttons. `continue`, `new`, `stop`, `remote` |
+| `/agy <message>` | Talk to Antigravity through `agy acp`; approvals come as buttons. `new`, `stop` |
+| `/appsend <claude\|codex\|antigravity> <message>` | Message the desktop app itself; the reply and its approval prompts come back here. `/appsend <any app> <text>` types into that app |
+| `/appread <app>` | Read the latest text an app shows |
+| `/appbuttons <app>` | Tap a desktop app's buttons |
+| `/watchperm <claude\|antigravity\|codex> every <interval> for <duration>` | Send each approval prompt in the app window to Telegram as buttons |
+| `/deskdive <task>` | Optional DeskDive screen control, after you approve |
+| `/t3 <message>` | Message a T3 Code thread |
 
 ### File System
 
@@ -445,8 +436,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/windows` | List open application windows and let you switch by number |
 | `/focuswindow <number>` | Activate a window from the most recent `/windows` list |
 | `/clipboard <text>` | Set the clipboard |
-| `/pasteimage` | Reply to a Telegram photo to paste it into the focused desktop app |
-| `/pasteimages` | Reply to a Telegram album to paste all images one-by-one |
+| `/pasteimage` | Reply to a Telegram photo to paste it into the focused desktop app (reply to an album picture to paste the whole album) |
 | `/viewclipboard` | Read the clipboard |
 | `/battery` | Battery status |
 | `/autobattery <on\|off\|status>` | Auto-manage charging via smart plug (Qubo Smart Plug 10A) |
@@ -468,7 +458,6 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/clicktext <x> <y>` | Click at specific coordinates |
 | `/typeenter <text>` | Type text and press Enter |
 | `/pasteenter` | Paste the current clipboard contents and press Enter |
-| `/scrollup` / `/scrolldown` | Scroll the active window |
 
 `/windows` and `/focuswindow` switch top-level application windows. They do not switch browser tabs inside a single app.
 
@@ -513,13 +502,13 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/schedule <HH:MM>` | Start recording a scheduled automation sequence |
 | `/scheduleshutdown <HH:MM>` | Schedule a one-shot shutdown (confirm when scheduling, no prompt at trigger time) |
 | `/repeatschedule every <interval> for <duration>` | Record an automation sequence that repeats for a limited time |
-| `/watchperm <claude\|antigravity> every <interval> for <duration>` | Repeatedly scan Claude or Antigravity for approval buttons and click them when safe |
-| `/watchscreen <text> every <interval> press <hotkey>` | Repeatedly scan the full screen or a target app for text and send a hotkey until stopped |
-| `/watchnotify <text> every <interval>` | Repeatedly scan the full screen or a target app for text and notify via Telegram when found |
-| `/watchstatus` | Show active watcher tasks with quick task IDs |
-| `/stopscreenwatch [task_id\|all]` | Stop one or all active screen watchers |
+| `/watchperm <claude\|antigravity\|codex> every <interval> for <duration>` | Send each approval prompt in the Claude, Antigravity or Codex app window to Telegram as Approve / Decline buttons, and click only after your tap |
+| `/watch screen <text> every <interval> press <hotkey>` | Repeatedly scan the full screen or a target app for text and send a hotkey until stopped |
+| `/watch notify <text> every <interval>` | Repeatedly scan the full screen or a target app for text and notify via Telegram when found |
+| `/watch` | Show active watcher tasks with quick task IDs |
+| `/watch stop [task_id\|all]` | Stop one or all active screen watchers |
 | `/claudeschedule <HH:MM> <text>` | Schedule a Claude prompt |
-| `/listschedules` | View all pending scheduled tasks |
+| `/schedules` | View all pending scheduled tasks |
 | `/cancelschedule <id>` | Cancel a scheduled task |
 
 ### Workflow Recipes
@@ -528,16 +517,16 @@ Build reusable multi-step workflows with optional template variables (`{repo}`, 
 
 | Command | Description |
 | :--- | :--- |
-| `/recipecreate <name>` | Create an empty recipe |
-| `/recipeaddcommand <recipe> <saved_macro>` | Append a saved macro as a recipe step |
-| `/recipeaddclaude <recipe> <prompt template>` | Append a Claude prompt step (supports `{variables}`) |
-| `/recipeaddwait <recipe> <duration>` | Append a fixed wait step (`10s`, `2m`, `1h`) |
-| `/recipeaddwaittext <recipe> <text> \| timeout=...` | Append an OCR polling wait until text appears on screen |
-| `/recipeaddnotify <recipe> <message>` | Append a Telegram notification step |
-| `/recipelist` | List all recipes with step counts and usage stats |
-| `/recipeshow <recipe>` | Show all steps in a recipe |
-| `/reciperun <recipe> [key=value ...]` | Run a recipe with optional template variables |
-| `/recipedelete <recipe>` | Delete a recipe permanently |
+| `/recipe create <name>` | Create an empty recipe |
+| `/recipe add command <recipe> <saved_macro>` | Append a saved macro as a recipe step |
+| `/recipe add claude <recipe> <prompt template>` | Append a Claude prompt step (supports `{variables}`) |
+| `/recipe add wait <recipe> <duration>` | Append a fixed wait step (`10s`, `2m`, `1h`) |
+| `/recipe add waittext <recipe> <text> \| timeout=...` | Append an OCR polling wait until text appears on screen |
+| `/recipe add notify <recipe> <message>` | Append a Telegram notification step |
+| `/recipe list` | List all recipes with step counts and usage stats |
+| `/recipe show <recipe>` | Show all steps in a recipe |
+| `/recipe run <recipe> [key=value ...]` | Run a recipe with optional template variables |
+| `/recipe delete <recipe>` | Delete a recipe permanently |
 
 ### Build Automation
 
@@ -554,8 +543,8 @@ Build reusable multi-step workflows with optional template variables (`{repo}`, 
 | Command | Description |
 | :--- | :--- |
 | `/remote` | Start a live browser-based remote desktop session — returns an HTTPS URL and QR code |
-| `/remoteinfo` | Show active session URL and runtime stats (FPS, quality, idle time) |
-| `/stopremote` | Stop the active remote desktop session |
+| `/remote status` | Show active session URL and runtime stats (FPS, quality, idle time) |
+| `/remote stop` | Stop the active remote desktop session |
 
 ### Smart Plug & Auto Battery
 
@@ -583,7 +572,8 @@ Pocket Desk Agent runs **entirely on your local machine** — no data is sent to
 2. **Directory sandboxing**: File operations are restricted to `APPROVED_DIRECTORIES` using `Path.relative_to()` validation. Path traversal attacks (`../`) are blocked at the framework level.
 3. **Rate limiting**: All commands are rate-limited per user. Sensitive or expensive operations have stricter limits than routine commands.
 4. **Secret isolation**: Config, credentials, logs, and default runtime state live in `~/.pdagent/`, and legacy `~/.pd-agent/` files are still read for compatibility. Never commit `.env` files, OAuth token files, or credential files.
-5. **AI safety**: Gemini AI cannot execute shell commands directly. System automation tool access is tightly controlled, and any side-effecting UI interaction (keyboard, mouse, file modification, app launching, scheduling) triggers an inline confirmation prompt requiring explicit human-in-the-loop approval before execution.
+5. **Agent approvals**: every approval a coding agent asks for comes to the one Telegram user it belongs to, as Approve / Decline buttons, and is answered once. "Always allow" and "allow for the session" options are never chosen by the bot; an unanswered request counts as Decline. Codex threads started from Telegram write only inside their folder, and Claude Code loads a folder's project settings only if you already trusted it in Claude Code.
+6. **AI safety**: Gemini AI cannot execute shell commands directly. System automation tool access is tightly controlled, and any side-effecting UI interaction (keyboard, mouse, file modification, app launching, scheduling) triggers an inline confirmation prompt requiring explicit human-in-the-loop approval before execution.
 
 ---
 
@@ -621,7 +611,7 @@ Pocket Desk Agent runs **entirely on your local machine** — no data is sent to
 
 **Scheduled tasks don't fire**
 - The bot must be running when the scheduled time arrives -- tasks do not fire if the bot is stopped
-- Run `/listschedules` to confirm the task is still pending and the time format is correct (`HH:MM` in 24-hour time)
+- Run `/schedules` to confirm the task is still pending and the time format is correct (`HH:MM` in 24-hour time)
 - Check `LOG_LEVEL=DEBUG` output for scheduler errors
 
 **Bot is running but commands respond very slowly**
@@ -633,6 +623,37 @@ Pocket Desk Agent runs **entirely on your local machine** — no data is sent to
 - Ensure `CLAUDE_DEFAULT_REPO_PATH` points to a project root containing `android/` (React Native) or `app/` with a Gradle file (native Kotlin)
 - Use `/cd <path>` to switch the bot's working directory to your project, then retry
 - Check build logs in the Telegram chat for the exact Gradle error
+
+---
+
+## FAQ
+
+**Do I need the command line tools for Claude, Codex or Antigravity?**
+No. With the desktop app and agent-desktop, `/appsend`, `/appread` and `/watchperm` work on their own, and `/codex` uses the copy that comes with the Codex app. The command line routes add one thing: each approval names its exact command or file.
+
+**Will it ever approve something for me?**
+No. Agent approvals wait for your tap and count as Decline if nobody answers in time (`APPROVAL_TIMEOUT_MINUTES`, default 15). "Always allow" is never pressed.
+
+**Does it need Telegram Premium?**
+No. It uses standard Bot API features only.
+
+**Can someone else use my bot?**
+Only the Telegram user IDs in `AUTHORIZED_USER_IDS`. Everyone else is ignored, and by default the bot only works in a private chat.
+
+**Where are my settings and logs?**
+In `~/.pdagent/` on the PC.
+
+**A command I used is gone.**
+Some commands were folded into shorter ones in 3.9.0 (for example `/recipelist` is now `/recipe list`). The old names still work for this release and say what replaced them; see [Renamed commands](docs/COMMANDS.md#renamed-commands).
+
+## Roadmap
+
+These are ideas, not promises. Open an issue to vote or help.
+
+- Check the Codex and Antigravity app button names on more PCs and versions.
+- A wider set of desktop apps with ready-made chat box and approval names.
+- Screenshots and a short video for this README.
+- Better macOS and Linux support where the platform allows it.
 
 ---
 

@@ -6,31 +6,24 @@ labels: bug
 assignees: ''
 ---
 
-**Describe the bug**
+**What happened**
 A clear description of what went wrong.
 
-**To reproduce**
-Steps to reproduce:
-1. Run command `...`
-2. Send `...` in Telegram
-3. See error
+**Steps to reproduce**
+1. Send `...` in Telegram (or tap `...` in /menu)
+2. ...
+3. See the error
 
-**Expected behavior**
-What you expected to happen.
+**What you expected**
 
-**Actual behavior**
-What actually happened. Include any error messages from the bot or terminal.
+**Versions**
+- Pocket Desk Agent: <!-- `pdagent version` -->
+- Windows version:
+- Python version:
+- For coding agents, the output of `/agents`:
 
 **Logs**
-```
-Paste relevant logs here (run with LOG_LEVEL=DEBUG if needed)
-```
+Relevant lines from `~/.pdagent/bot.log`. Remove tokens, user IDs and file paths you don't want to share.
 
-**Environment**
-- OS: Windows [version]
-- Python version: `python --version`
-- pdagent version: `pdagent version`
-- Install method: pip / git clone
-
-**Additional context**
-Any other context, screenshots, or details.
+**Screenshots**
+If they help.
