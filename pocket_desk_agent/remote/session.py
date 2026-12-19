@@ -54,17 +54,42 @@ class RemoteSession:
 
     torn_down: bool = False
 
-    # One-time code for the link sent to Telegram; consumed on first real load.
-    link_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
-    link_used: bool = False
+    # One-time codes for links sent to Telegram (the browser link and the
+    # in-Telegram Mini App button each get their own); each is consumed on its
+    # first real load. ``link_token`` is the most recently issued one.
+    link_token: str = ""
+    unused_link_tokens: list[str] = field(default_factory=list)
     # Public tunnel address without any token.
     base_url: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.link_token:
+            self.new_link_token()
 
     def new_link_token(self) -> str:
         """Issue a fresh one-time link code (e.g. when /remote is asked again)."""
         self.link_token = secrets.token_urlsafe(32)
-        self.link_used = False
+        self.unused_link_tokens.append(self.link_token)
+        # Keep only the few most recent unused codes.
+        del self.unused_link_tokens[:-4]
         return self.link_token
+
+    def consume_link_token(self, candidate: str) -> bool:
+        """True (and the code is used up) when ``candidate`` is an unused link code."""
+        import hmac
+
+        for token in list(self.unused_link_tokens):
+            if candidate and hmac.compare_digest(candidate.encode(), token.encode()):
+                self.unused_link_tokens.remove(token)
+                return True
+        return False
+
+    def is_unused_link_token(self, candidate: str) -> bool:
+        import hmac
+
+        return bool(candidate) and any(
+            hmac.compare_digest(candidate.encode(), token.encode()) for token in self.unused_link_tokens
+        )
 
     def age_seconds(self) -> float:
         return time.time() - self.started_at

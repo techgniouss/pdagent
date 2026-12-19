@@ -145,7 +145,9 @@ def _tesseract_available() -> bool:
 async def post_init(application: Application):
     """Sync commands with Telegram on startup and launch background tasks."""
     try:
-        await application.bot.set_my_commands(get_bot_commands())
+        from pocket_desk_agent.telegram_ux import sync_command_menu
+
+        await sync_command_menu(application.bot, get_bot_commands(), Config.AUTHORIZED_USER_IDS)
         logger.info("Command menu sync completed.")
     except Exception as exc:
         logger.warning(f"[post_init] Failed to sync command menu: {exc}")

@@ -138,11 +138,32 @@ def area_markup(area: MenuArea) -> InlineKeyboardMarkup:
 MAIN_MENU_TEXT = "Pick an area. Every button also has a slash command; /help lists them."
 
 
+def area_for_payload(payload: str) -> Optional[MenuArea]:
+    """Menu area for ``/menu <area>`` or a ``t.me/<bot>?start=menu_<area>`` deep link."""
+    key = (payload or "").strip().lower()
+    if key.startswith("menu_"):
+        key = key[len("menu_"):]
+    return _AREAS_BY_KEY.get(key)
+
+
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """``/menu`` — show the button menu."""
+    """``/menu [area]`` — show the button menu, or one area of it."""
     if not update.message:
         return
-    await update.message.reply_text(MAIN_MENU_TEXT, reply_markup=main_menu_markup())
+    area = area_for_payload(context.args[0]) if context.args else None
+    if area is not None:
+        await update.message.reply_text(area.label, reply_markup=area_markup(area))
+        return
+    lines = [MAIN_MENU_TEXT]
+    username = getattr(context.bot, "username", None)
+    if username:
+        from pocket_desk_agent.telegram_ux import deep_link
+
+        lines.append(
+            "\nTip: these links open an area directly (pin one, or save it in your phone's notes):\n"
+            + "\n".join(f"{a.label}: {deep_link(username, 'menu_' + a.key)}" for a in AREAS)
+        )
+    await update.message.reply_text("\n".join(lines), reply_markup=main_menu_markup())
 
 
 def is_menu_callback(data: Optional[str]) -> bool:

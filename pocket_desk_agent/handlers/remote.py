@@ -90,6 +90,27 @@ def _build_viewer_url(tunnel_url: str, token: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
+def _extract_link_token(url: str) -> str:
+    return dict(parse_qsl(urlsplit(url).query, keep_blank_values=True)).get("t", "")
+
+
+def mini_app_markup(user_id: int):
+    """Inline button that opens the viewer inside Telegram (a Mini App), or None.
+
+    Web App buttons work in private chats with any bot and need no BotFather
+    setup or Telegram Premium. The button gets its own one-time link code.
+    """
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+
+    session = get_for_user(user_id)
+    if not session or not session.base_url:
+        return None
+    url = _build_viewer_url(session.base_url, session.new_link_token())
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("🖥️ Open inside Telegram", web_app=WebAppInfo(url=url))]]
+    )
+
+
 def _has_viewer_token(url: str) -> bool:
     """Return True when ``url`` already includes a ``t`` query parameter."""
     return "t" in dict(parse_qsl(urlsplit(url).query, keep_blank_values=True))
@@ -268,7 +289,9 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
 
         session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
 
-        qr_png = await asyncio.to_thread(_build_qr_png, viewer_url)
+        # The QR code goes to another device, so it gets its own one-time code.
+        qr_url = _build_viewer_url(url, session.new_link_token())
+        qr_png = await asyncio.to_thread(_build_qr_png, qr_url)
         if qr_png is not None:
             try:
                 await bot.send_photo(
@@ -422,7 +445,9 @@ async def handle_install_cloudflared_callback(update: Update, context: ContextTy
     )
 
     success, message = await start_remote_session(user_id, chat_id, context.bot)
-    await context.bot.send_message(chat_id=chat_id, text=message)
+    await context.bot.send_message(
+        chat_id=chat_id, text=message, reply_markup=mini_app_markup(user_id) if success else None
+    )
     if not success:
         logger.info(
             "[remote] post-install /remote start failed for user %s: %s",
@@ -474,13 +499,18 @@ async def remote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     except Exception as exc:
         logger.debug("[remote] preflight re-validation raised: %s", exc)
 
-    await update.message.reply_text("Opening remote tunnel... this usually takes 5-10 seconds.")
+    progress = await update.message.reply_text("Opening remote tunnel... this usually takes 5-10 seconds.")
 
     success, message = await start_remote_session(user_id, chat_id, context.bot)
     if not success and _is_missing_cloudflared_message(message):
         await _prompt_cloudflared_install(update, user_id, chat_id)
         return
-    await update.message.reply_text(message)
+    markup = mini_app_markup(user_id) if success and update.effective_chat.type == "private" else None
+    try:
+        # Edit the "Opening..." message into the result instead of adding one.
+        await progress.edit_text(message, reply_markup=markup)
+    except Exception:
+        await update.message.reply_text(message, reply_markup=markup)
     if not success:
         logger.info("[remote] /remote start failed for user %s: %s", user_id, message.splitlines()[0])
 

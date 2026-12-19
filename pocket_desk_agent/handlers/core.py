@@ -39,8 +39,18 @@ def _get_gemini_auth_context(user_id: int) -> tuple[str, Any | None]:
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle /start command: greeting plus the button menu."""
-    from pocket_desk_agent.handlers.menu import main_menu_markup
+    """Handle /start command: greeting plus the button menu.
+
+    ``/start menu_<area>`` (from a ``t.me/<bot>?start=menu_<area>`` deep link)
+    opens that menu area directly.
+    """
+    from pocket_desk_agent.handlers.menu import area_for_payload, area_markup, main_menu_markup
+
+    if update.message and context.args:
+        area = area_for_payload(context.args[0])
+        if area is not None:
+            await update.message.reply_text(area.label, reply_markup=area_markup(area))
+            return
 
     if not update.effective_user or not update.message:
         return
@@ -861,8 +871,9 @@ async def sync_commands_command(update: Update, context: ContextTypes.DEFAULT_TY
     await update.message.reply_text("🔄 Syncing bot commands with Telegram...")
 
     try:
-        commands = get_bot_commands()
-        await context.bot.set_my_commands(commands)
+        from pocket_desk_agent.telegram_ux import sync_command_menu
+
+        await sync_command_menu(context.bot, get_bot_commands(), Config.AUTHORIZED_USER_IDS)
         await update.message.reply_text(
             "✅ Successfully synced commands with Telegram!"
         )
@@ -873,23 +884,27 @@ async def sync_commands_command(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def update_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle /update — apply an update and restart when code changed."""
+    """Handle /update — apply an update and restart when code changed.
+
+    One message is edited as the update moves on, instead of a new message
+    per step.
+    """
     if not update.message:
         return
 
-    await update.message.reply_text("🔄 Applying update…")
+    from pocket_desk_agent.telegram_ux import ProgressMessage
+
+    progress = ProgressMessage(context.bot, update.effective_chat.id)
+    await progress.update("🔄 Checking PyPI and installing the update… this can take a minute.")
 
     loop = asyncio.get_running_loop()
     success, msg = await loop.run_in_executor(None, apply_update)
 
-    try:
-        await update.message.reply_text(msg, parse_mode="Markdown")
-    except Exception:
-        await update.message.reply_text(msg)
-
     if success:
-        await update.message.reply_text("♻️ Restarting bot…")
+        await progress.update(msg + "\n\n♻️ Restarting bot… it will say here when it's back.", parse_mode="Markdown")
         spawn_background_task(restart_bot_after_delay())
+    else:
+        await progress.update(msg, parse_mode="Markdown")
 
 
 def get_bot_commands():

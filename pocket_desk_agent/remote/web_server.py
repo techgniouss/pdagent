@@ -148,7 +148,7 @@ async def _handle_root(request: Any) -> Any:
     is_preview = _is_link_preview_request(request)
 
     cookie_ok = _token_matches(cookie_token, session.token)
-    link_ok = (not session.link_used) and _token_matches(token, session.link_token)
+    link_ok = session.is_unused_link_token(token)
     if not (cookie_ok or link_ok):
         logger.info("[remote] root request rejected: bad or already-used link")
         return web.Response(
@@ -160,7 +160,7 @@ async def _handle_root(request: Any) -> Any:
         # Link-preview crawlers get no cookie and do not use up the link.
         return web.Response(text="Pocket Desk Agent remote viewer", content_type="text/plain")
     if link_ok and not cookie_ok:
-        session.link_used = True
+        session.consume_link_token(token)
 
     current_fp = _fingerprint(request)
     if session.bound_fingerprint is None:
