@@ -712,20 +712,23 @@ def _run_selftest_checks(user_id: int) -> list[tuple[str, bool, str]]:
     checks: list[tuple[str, bool, str]] = []
 
     try:
-        from pocket_desk_agent.command_map import COMMAND_REGISTRY
+        from pocket_desk_agent.command_map import COMMAND_REGISTRY, RETIRED_COMMANDS
 
         required = {
-            "remoteinfo",
-            "watchnotify",
-            "watchstatus",
+            "remote",
+            "watch",
+            "schedules",
             "pasteimage",
-            "pasteimages",
-            "recipecreate",
-            "recipeaddwaittext",
-            "reciperun",
+            "recipe",
+            "agents",
+            "appsend",
             "selftest",
+            # Retired names still answer for one release.
+            "remoteinfo",
+            "pasteimages",
+            "reciperun",
         }
-        registered = {cmd for cmd, _, _ in COMMAND_REGISTRY}
+        registered = {cmd for cmd, _, _ in COMMAND_REGISTRY} | {cmd for cmd, _, _ in RETIRED_COMMANDS}
         missing = sorted(required - registered)
         checks.append(
             (

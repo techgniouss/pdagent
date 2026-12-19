@@ -150,12 +150,11 @@ def test_each_remote_link_code_works_once() -> None:
 # ── recipe buttons ─────────────────────────────────────────────────────────
 
 def test_recipe_buttons_fit_and_map_to_commands() -> None:
-    from pocket_desk_agent.command_map import COMMAND_REGISTRY
+    from pocket_desk_agent.command_map import find_handler
     from pocket_desk_agent.handlers import recipe_buttons
 
-    registered = {name for name, _h, _d in COMMAND_REGISTRY}
     for _label, command, _prompt in recipe_buttons.STEP_TYPES:
-        assert command in registered
+        assert find_handler(command) is not None
     markups = [
         recipe_buttons.recipe_list_markup(1, ["a" * 80, "b"]),
         recipe_buttons.recipe_actions_markup(39),
@@ -190,10 +189,7 @@ def test_every_command_is_reachable_without_typing() -> None:
     # Reached through other buttons (recipe/list/login flows), the merged
     # commands, or needing a reply to a photo / a secret typed by hand.
     elsewhere = {
-        "start", "menu", "authcode", "setnvidiakey", "pasteimage", "pasteimages",
-        "listschedules", "watchstatus", "watch", "scroll",
-        "recipecreate", "recipeaddcommand", "recipeaddclaude", "recipeaddwait",
-        "recipeaddwaittext", "recipeaddnotify", "recipeshow", "recipedelete", "reciperun",
+        "start", "menu", "authcode", "setnvidiakey", "pasteimage",
     }
     missing = {name for name, _h, _d in COMMAND_REGISTRY} - in_menu - elsewhere
     assert not missing, missing

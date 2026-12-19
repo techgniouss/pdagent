@@ -215,4 +215,5 @@ from pocket_desk_agent.handlers.shortcuts import (  # noqa: F401,E402
     schedules_command,
     scroll_command,
     watch_command,
+    recipe_command,
 )

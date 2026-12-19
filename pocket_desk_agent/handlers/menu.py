@@ -50,8 +50,8 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("🪟 Windows", "windows"),
         MenuItem("🎯 Focus window #", "focuswindow", ask="Send the window number from Windows"),
         MenuItem("🌐 Remote desktop", "remote"),
-        MenuItem("ℹ️ Remote info", "remoteinfo"),
-        MenuItem("⏹ Stop remote", "stopremote"),
+        MenuItem("ℹ️ Remote info", "remote", args=("status",)),
+        MenuItem("⏹ Stop remote", "remote", args=("stop",)),
         MenuItem("⌨️ Hotkey", "hotkey", ask="Send the keys, e.g. ctrl+c or win+d"),
         MenuItem("✍️ Type + Enter", "typeenter", ask="Send the text to type"),
         MenuItem("📋 Paste + Enter", "pasteenter"),
@@ -60,8 +60,8 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("🔎 Find text on screen", "findtext", ask="Send the text to look for"),
         MenuItem("🖱 Smart click", "smartclick", ask="Send the text to click"),
         MenuItem("📍 Click at x y", "clicktext", ask="Send the x and y position, e.g. 640 400"),
-        MenuItem("⬆️ Scroll up", "scrollup"),
-        MenuItem("⬇️ Scroll down", "scrolldown"),
+        MenuItem("⬆️ Scroll up", "scroll", args=("up",)),
+        MenuItem("⬇️ Scroll down", "scroll", args=("down",)),
         MenuItem("🌅 Wake display", "wakeup"),
         MenuItem("🔒 Privacy screen", "privacy", ask="Send on, off or status"),
     )),
@@ -115,20 +115,20 @@ AREAS: tuple[MenuArea, ...] = (
     MenuArea("schedules", "⏰ Schedules", (
         MenuItem("🗓 Tasks and watchers", "schedules"),
         MenuItem("🗑 Cancel a task", "cancelschedule", ask="Send the task ID (see Tasks and watchers)"),
-        MenuItem("⏹ Stop all watchers", "stopscreenwatch"),
+        MenuItem("⏹ Stop all watchers", "watch", args=("stop",)),
         MenuItem("💬 Claude prompt later", "claudeschedule", ask="Send the time and prompt, e.g. 18:30 run the tests"),
         MenuItem("⏻ Shutdown later", "scheduleshutdown", ask="Send the time, HH:MM"),
         MenuItem("⏰ Schedule actions", "schedule", ask="Send the time, HH:MM, then the actions, then /done"),
         MenuItem("🔁 Repeat actions", "repeatschedule", ask="Send e.g. every 10m for 2h, then the actions, then /done"),
-        MenuItem("👁 Watch screen", "watchscreen", ask="Send e.g. Allow every 1m press enter in claude"),
-        MenuItem("🔔 Notify on text", "watchnotify", ask="Send e.g. Build finished every 1m"),
+        MenuItem("👁 Watch screen", "watch", args=("screen",), ask="Send e.g. Allow every 1m press enter in claude"),
+        MenuItem("🔔 Notify on text", "watch", args=("notify",), ask="Send e.g. Build finished every 1m"),
         MenuItem("✅ Approve prompts", "watchperm", ask="Send e.g. claude every 1m for 15m"),
         MenuItem("🎬 Saved commands", "listcommands"),
         MenuItem("⏺ Record command", "savecommand", ask="Send a name for the new command"),
         MenuItem("✔️ Finish recording", "done"),
         MenuItem("✖️ Cancel recording", "cancelrecord"),
         MenuItem("🗑 Delete saved command", "deletecommand", ask="Send the saved command's name"),
-        MenuItem("📜 Recipes", "recipelist"),
+        MenuItem("📜 Recipes", "recipe"),
     )),
     MenuArea("system", "⚙️ System", (
         MenuItem("ℹ️ Status", "status"),
@@ -239,12 +239,9 @@ def is_menu_callback(data: Optional[str]) -> bool:
 
 
 def _handler_for(command: str):
-    from pocket_desk_agent.command_map import COMMAND_REGISTRY
+    from pocket_desk_agent.command_map import find_handler
 
-    for name, handler, _desc in COMMAND_REGISTRY:
-        if name == command:
-            return handler
-    return None
+    return find_handler(command)
 
 
 class _MessageProxy:

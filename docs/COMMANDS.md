@@ -89,8 +89,7 @@ Direct Windows system management.
 | `/windows` | List open application windows and present numbered switch targets. | `/windows` |
 | `/focuswindow <number>` | Activate a window from the most recent `/windows` list. | `/focuswindow 3` |
 | `/clipboard <text>` | Overwrite the host clipboard with the given text. | `/clipboard https://example.com` |
-| `/pasteimage` | Reply to a Telegram photo/image and paste it into the currently focused desktop app via `Ctrl+V`. Clipboard image is auto-cleared after 2 minutes if unchanged. | `/pasteimage` |
-| `/pasteimages` | Reply to a Telegram album photo/image document and paste all images from that album one-by-one into the currently focused app. Clipboard image is auto-cleared after 2 minutes if unchanged. | `/pasteimages` |
+| `/pasteimage` | Reply to a Telegram photo/image and paste it into the currently focused desktop app via `Ctrl+V`. Reply to one picture of an album and every picture in the album is pasted one by one. Clipboard image is auto-cleared after 2 minutes if unchanged. | `/pasteimage` |
 | `/viewclipboard` | Read and return whatever is currently in the clipboard. | `/viewclipboard` |
 | `/battery` | Check battery percentage and charging status. | `/battery` |
 | `/autobattery <on\|off\|status\|high <n>\|low <n>\|interval <n>>` | Enable/disable the auto battery manager (Qubo Smart Plug 10A) or adjust charge thresholds. | `/autobattery on` |
@@ -145,8 +144,8 @@ Robotic Process Automation using OCR.
 | `/smartclick <text>` | Find visible on-screen text with OCR and let you choose which match to click. | `/smartclick Cancel` |
 | `/typeenter <text>` | Type text character-by-character and press Enter. | `/typeenter admin123` |
 | `/pasteenter` | Paste the current clipboard contents and press Enter. | `/pasteenter` |
-| `/scrollup [amount]` | Scroll up in the active window. | `/scrollup 500` |
-| `/scrolldown [amount]` | Scroll down in the active window. | `/scrolldown 1200` |
+| `/scroll up [amount]` | Scroll up in the active window. | `/scroll up 500` |
+| `/scroll down [amount]` | Scroll down in the active window. | `/scroll down 1200` |
 
 > **Note:** OCR commands (`/findtext`, `/smartclick`) require Tesseract OCR installed on the host.
 > For icons/symbols without text, use `/remote` and tap the element directly.
@@ -161,8 +160,8 @@ Stream your desktop to a mobile browser and control mouse + keyboard from anywhe
 | Command | Description | Example |
 | :--- | :--- | :--- |
 | `/remote` | Start a live remote-control session. Returns a public HTTPS URL and a QR code. The first browser that opens the link is bound to the session. | `/remote` |
-| `/remoteinfo` | Show the active remote session URL and runtime details (idle time, FPS, quality, width, start time). | `/remoteinfo` |
-| `/stopremote` | Stop the active remote session for this user. | `/stopremote` |
+| `/remote status` | Show the active remote session URL and runtime details (idle time, FPS, quality, width, start time). | `/remote status` |
+| `/remote stop` | Stop the active remote session for this user. | `/remote stop` |
 
 **Prerequisites:** `cloudflared` must be available. If it is missing, `/remote` detects this and offers to install it automatically via `winget` (Windows only) — approve with the inline button. To install manually: `winget install Cloudflare.cloudflared`. Set `CLOUDFLARED_PATH` in `~/.pdagent/config` to point to a custom binary location.
 
@@ -182,13 +181,13 @@ Stream your desktop to a mobile browser and control mouse + keyboard from anywhe
 | **zoom** button | Cycle zoom levels: 1.0× → 1.5× → 2.0× → 3.0× → 1.0× |
 | **view pan** button | When zoomed: drag the canvas to scroll the viewport (instead of dragging the remote mouse) |
 | Quality slider | Adjust JPEG stream quality (30–85); lower = faster on slow connections |
-| **end** button | Disconnect client (session stays alive until `/stopremote` or idle timeout) |
+| **end** button | Disconnect client (session stays alive until `/remote stop` or idle timeout) |
 
 **Desktop browser:** full mouse (move, left/right/middle click, drag, scroll wheel) and keyboard are supported natively.
 
 **Session security:** the viewer URL contains a one-shot token. After the first valid browser opens it, the session is bound to that browser's fingerprint (User-Agent + hashed IP). WebSocket connections are verified against the same token and fingerprint.
 
-**Auto-end conditions:** explicit `/stopremote`, 15-minute idle timeout, or bot shutdown.
+**Auto-end conditions:** explicit `/remote stop`, 15-minute idle timeout, or bot shutdown.
 
 See [docs/REMOTE.md](REMOTE.md) for the full setup, security, and troubleshooting guide.
 
@@ -198,7 +197,7 @@ See [docs/REMOTE.md](REMOTE.md) for the full setup, security, and troubleshootin
 
 Record, save, and replay multi-step automation workflows.
 
-**Recordable actions:** `/hotkey`, `/clipboard`, `/findtext`, `/smartclick`, `/clicktext`, `/pasteenter`, `/typeenter`, `/scrollup`, `/scrolldown`, `/openclaude`, and more.
+**Recordable actions:** `/hotkey`, `/clipboard`, `/findtext`, `/smartclick`, `/clicktext`, `/pasteenter`, `/typeenter`, `/scroll up`, `/scroll down`, `/openclaude`, and more.
 
 > **Non-recordable commands** (such as `/screenshot`, `/ls`, `/pasteimage`, `/pasteimages`, or Gemini chat messages) sent during recording are executed immediately as normal — they are not added to the macro sequence.
 
@@ -253,13 +252,14 @@ Bridge the bot to VS Code via the Antigravity desktop extension.
 
 ## Coding Agents: Codex, Claude Code, Antigravity
 
-Talk to coding agents on your PC from Telegram through their official interfaces. Each command works only when its tool is installed; `/agents` shows what's installed and how to add the rest. Nothing is installed by the bot. See [AGENTS_CONTROL.md](AGENTS_CONTROL.md) for how it works.
+Talk to coding agents on your PC from Telegram through their official interfaces. The desktop apps alone are enough for `/appsend`, `/appread` and `/watchperm`; `/codex` also uses the command line that comes with the Codex app. `/agents` shows what works and how to add the rest. Nothing is installed by the bot. See [AGENTS_CONTROL.md](AGENTS_CONTROL.md) for how it works.
 
 **Approvals:** every time an agent wants to run a command, change files or use a tool, you get one message naming the agent and what it wants, with **Approve** and **Decline** buttons. A tap answers it on the PC and the message is edited to show your choice. No answer within 15 minutes counts as Decline. "Always allow" options are never chosen for you.
 
 | Command | Description | Example |
 | :--- | :--- | :--- |
-| `/agents` | Which agents and tools are installed, with install hints. | `/agents` |
+| `/agents` | App by app, what works on this PC (desktop app, command line or both), with what to install for the rest. | `/agents` |
+| `/appsend <claude\|codex\|antigravity> <message>` | Type a message into the desktop app itself and stream its reply back here; approval prompts the app shows meanwhile come as buttons. Needs only the app and agent-desktop. `/appsend stop` stops waiting. | `/appsend codex fix the failing test` |
 | `/codex <message>` | Talk to Codex through `codex app-server`. Replies stream into one message. New threads start in your current folder, ask before acting, and write only inside it. | `/codex fix the failing test` |
 | `/codex` | List your Codex threads (including ones from the Codex app) as buttons to continue. `/codex new` starts fresh, `/codex stop` stops it. | `/codex` |
 | `/claudecode <message>` | Talk to Claude Code through the Claude Agent SDK (`pip install claude-agent-sdk`). Claude's multiple-choice questions come as buttons too. `continue` picks up your latest session in the folder, `new`, `stop`. | `/claudecode add a dark mode toggle` |
@@ -284,7 +284,7 @@ Talk to coding agents on your PC from Telegram through their official interfaces
 
 Schedule one-shot or repeating automations, Claude prompts, and temporary permission watchers. Tasks persist across restarts.
 
-> The scheduler checks for due tasks every **5 seconds**. The bot must be running when the scheduled time arrives. A one-shot task that was missed while the bot (or PC) was off is **skipped and reported** instead of running late — more than 10 minutes late for most tasks, more than 2 minutes late for a scheduled shutdown — so a shutdown set for last night never fires the next morning. Schedule it again if you still want it. Watcher tasks (`/watchperm`, `/watchscreen`, `/watchnotify`) run in background threads independent of the main scheduler loop.
+> The scheduler checks for due tasks every **5 seconds**. The bot must be running when the scheduled time arrives. A one-shot task that was missed while the bot (or PC) was off is **skipped and reported** instead of running late — more than 10 minutes late for most tasks, more than 2 minutes late for a scheduled shutdown — so a shutdown set for last night never fires the next morning. Schedule it again if you still want it. Watcher tasks (`/watchperm`, `/watch screen`, `/watch notify`) run in background threads independent of the main scheduler loop.
 
 | Command | Description | Example |
 | :--- | :--- | :--- |
@@ -292,12 +292,12 @@ Schedule one-shot or repeating automations, Claude prompts, and temporary permis
 | `/scheduleshutdown <HH:MM>` | Schedule a one-shot system shutdown. Confirmation is required when creating the schedule; due-time execution runs without another prompt. | `/scheduleshutdown 23:45` |
 | `/repeatschedule every <interval> for <duration>` | Record an automation sequence that starts immediately after `/done` and repeats for a limited time. | `/repeatschedule every 1m for 15m` |
 | `/watchperm <claude\|antigravity\|codex> every <interval> for <duration> [labels=...] [mode=ask\|auto]` | Repeatedly scan the Claude, Antigravity or Codex app window for approval buttons like `Allow` or `Run`. By default (`mode=ask`) each prompt is sent to Telegram with Approve / Decline buttons and clicked only after your tap (needs agent-desktop); a prompt that changes before your tap is never clicked. `mode=auto` clicks when there is exactly one strong match (not available for codex). "Always allow" is never clicked. | `/watchperm claude every 1m for 15m` |
-| `/watchscreen <text> every <interval> press <hotkey>` | Repeatedly scan the full screen or a target app for visible text and send a hotkey whenever it appears, until you stop the watcher. Optional suffixes: `in <screen\|claude\|antigravity>` and `cooldown <duration>`. | `/watchscreen Allow command every 1m press ctrl+enter in claude cooldown 30s` |
-| `/watchnotify <text> every <interval>` | Repeatedly scan the full screen or a target app for visible text and send a Telegram notification when it appears. Optional suffixes: `in <screen\|claude\|antigravity>` and `cooldown <duration>`. | `/watchnotify Usage limit reached every 30s in claude cooldown 2m` |
-| `/watchstatus` | Show only active watcher tasks (`/watchperm`, `/watchscreen`, `/watchnotify`) with quick task IDs for stop/cancel actions. | `/watchstatus` |
-| `/stopscreenwatch [task_id\|all]` | Stop one active screen watcher by task ID or stop all active screen watchers for your account. | `/stopscreenwatch all` |
+| `/watch screen <text> every <interval> press <hotkey>` | Repeatedly scan the full screen or a target app for visible text and send a hotkey whenever it appears, until you stop the watcher. Optional suffixes: `in <screen\|claude\|antigravity>` and `cooldown <duration>`. | `/watch screen Allow command every 1m press ctrl+enter in claude cooldown 30s` |
+| `/watch notify <text> every <interval>` | Repeatedly scan the full screen or a target app for visible text and send a Telegram notification when it appears. Optional suffixes: `in <screen\|claude\|antigravity>` and `cooldown <duration>`. | `/watch notify Usage limit reached every 30s in claude cooldown 2m` |
+| `/watch` | Show only active watcher tasks (`/watchperm`, `/watch screen`, `/watch notify`) with quick task IDs for stop/cancel actions. | `/watch` |
+| `/watch stop [task_id\|all]` | Stop one active screen watcher by task ID or stop all active screen watchers for your account. | `/watch stop all` |
 | `/claudeschedule <HH:MM> <text>` | Schedule a prompt to be sent to Claude at a specific time. | `/claudeschedule 02:00 run tests and summarize` |
-| `/listschedules` | View all pending scheduled tasks with countdown timers. | `/listschedules` |
+| `/schedules` | View all pending scheduled tasks with countdown timers. | `/schedules` |
 | `/cancelschedule <id>` | Cancel a pending scheduled task by its ID. | `/cancelschedule claude_123` |
 
 **Time formats:**
@@ -309,26 +309,26 @@ Schedule one-shot or repeating automations, Claude prompts, and temporary permis
 - `every 30s for 10m`
 - `every 2h for 6h`
 
-`/watchperm`, `/watchscreen`, and `/watchnotify` are Windows-only and require Tesseract OCR. `/watchperm` only clicks when the target app window has a single clear OCR match among the configured labels. `/watchscreen` and `/watchnotify` can watch the whole screen or just Claude/Antigravity, and an optional cooldown can suppress repeated triggers while the same dialog stays visible.
+`/watchperm`, `/watch screen`, and `/watch notify` are Windows-only and require Tesseract OCR. `/watchperm` only clicks when the target app window has a single clear OCR match among the configured labels. `/watch screen` and `/watch notify` can watch the whole screen or just Claude/Antigravity, and an optional cooldown can suppress repeated triggers while the same dialog stays visible.
 
 ---
 
 ## Workflow Recipes
 
-Build reusable multi-step workflows and run them with optional template variables (`{repo}`, `{branch}`, etc.).
+Build reusable multi-step workflows and run them with optional template variables (`{repo}`, `{branch}`, etc.). `/recipe` alone lists them with buttons.
 
 | Command | Description | Example |
 | :--- | :--- | :--- |
-| `/recipecreate <name>` | Create an empty recipe shell. | `/recipecreate claude_fix` |
-| `/recipeaddcommand <recipe> <saved_custom_command>` | Append a saved custom command as a recipe step. | `/recipeaddcommand claude_fix collect_logs` |
-| `/recipeaddclaude <recipe> <prompt template>` | Append a Claude prompt step with optional `{variables}`. | `/recipeaddclaude claude_fix Review {repo} on branch {branch}` |
-| `/recipeaddwait <recipe> <duration>` | Append a fixed wait step (`10s`, `2m`, `1h`). | `/recipeaddwait claude_fix 20s` |
-| `/recipeaddwaittext <recipe> <text> \| timeout=... [scope=...] [interval=...]` | Append an OCR polling wait step until target text appears in `screen`, `claude`, or `antigravity`. | `/recipeaddwaittext claude_fix Build complete \| timeout=5m scope=claude interval=10s` |
-| `/recipeaddnotify <recipe> <message template>` | Append a Telegram notification step with optional `{variables}`. | `/recipeaddnotify claude_fix Finished {repo} on {branch}` |
-| `/recipelist` | List all recipes with step count and usage stats. | `/recipelist` |
-| `/recipeshow <recipe>` | Show all steps in a recipe. | `/recipeshow claude_fix` |
-| `/reciperun <recipe> [key=value ...]` | Execute recipe steps sequentially with optional template variables. The recipe runs in the background, so other commands (including `/stopbot` and `/stopremote`) stay available; only one recipe can run at a time. | `/reciperun claude_fix repo=pdagent branch=main` |
-| `/recipedelete <recipe>` | Delete a recipe permanently. | `/recipedelete claude_fix` |
+| `/recipe create <name>` | Create an empty recipe shell. | `/recipe create claude_fix` |
+| `/recipe add command <recipe> <saved_custom_command>` | Append a saved custom command as a recipe step. | `/recipe add command claude_fix collect_logs` |
+| `/recipe add claude <recipe> <prompt template>` | Append a Claude prompt step with optional `{variables}`. | `/recipe add claude claude_fix Review {repo} on branch {branch}` |
+| `/recipe add wait <recipe> <duration>` | Append a fixed wait step (`10s`, `2m`, `1h`). | `/recipe add wait claude_fix 20s` |
+| `/recipe add waittext <recipe> <text> \| timeout=... [scope=...] [interval=...]` | Append an OCR polling wait step until target text appears in `screen`, `claude`, or `antigravity`. | `/recipe add waittext claude_fix Build complete \| timeout=5m scope=claude interval=10s` |
+| `/recipe add notify <recipe> <message template>` | Append a Telegram notification step with optional `{variables}`. | `/recipe add notify claude_fix Finished {repo} on {branch}` |
+| `/recipe list` | List all recipes with step count and usage stats. | `/recipe list` |
+| `/recipe show <recipe>` | Show all steps in a recipe. | `/recipe show claude_fix` |
+| `/recipe run <recipe> [key=value ...]` | Execute recipe steps sequentially with optional template variables. The recipe runs in the background, so other commands (including `/stopbot` and `/remote stop`) stay available; only one recipe can run at a time. | `/recipe run claude_fix repo=pdagent branch=main` |
+| `/recipe delete <recipe>` | Delete a recipe permanently. | `/recipe delete claude_fix` |
 
 ---
 
@@ -360,9 +360,9 @@ See [BUILD_WORKFLOW.md](BUILD_WORKFLOW.md) for the full build guide.
 | Command | What it does | Example |
 |---|---|---|
 | `/restart` | Ask, then restart the bot process. | `/restart` |
-| `/scroll up\|down [amount]` | Same as `/scrollup` / `/scrolldown`. | `/scroll down 5` |
-| `/watch [screen\|notify\|perm\|stop] ...` | One entry point for watchers: no argument lists them, otherwise it runs `/watchscreen`, `/watchnotify`, `/watchperm` or `/stopscreenwatch` with the rest. | `/watch perm claude every 1m for 15m` |
-| `/schedules` | `/listschedules` and `/watchstatus` together. | `/schedules` |
+| `/scroll up\|down [amount]` | Scroll the active window. | `/scroll down 5` |
+| `/watch [screen\|notify\|perm\|stop] ...` | One entry point for watchers: no argument lists them, otherwise it runs `/watch screen`, `/watch notify`, `/watchperm` or `/watch stop` with the rest. | `/watch perm claude every 1m for 15m` |
+| `/schedules` | Scheduled tasks and active watchers together. | `/schedules` |
 | `/appbuttons <app>` | List the buttons of a desktop app as Telegram buttons; tapping one clicks it through UI Automation without moving the mouse. Needs [agent-desktop](https://github.com/vercel-labs/agent-desktop) (`npm install -g agent-desktop`). | `/appbuttons Claude` |
 
 When agent-desktop is installed, `/watchperm` clicks approval buttons through it without bringing the window to the front, and prompts to Claude desktop focus the composer through it. Antigravity only shows its buttons to agent-desktop when started with `--force-renderer-accessibility`; `/openantigravity` adds that switch when agent-desktop is installed, so restart Antigravity through it (an already running window keeps its old setting).
@@ -376,5 +376,21 @@ When agent-desktop is installed, `/watchperm` clicks approval buttons through it
 - **Deep links:** `https://t.me/<your_bot>?start=menu_screen` (or `menu_apps`, `menu_files`, `menu_coding`, `menu_schedules`, `menu_system`) opens that menu area. `/menu` lists the links.
 - **Live progress:** `/update` and `/remote` edit one message as they go instead of sending several.
 - **Remote viewer inside Telegram:** `/remote` adds an "Open inside Telegram" button (a Web App). The text link, the QR code and this button each carry their own one-time code.
-- **Buttons for login and recipes:** after choosing a sign-in method, `/login` shows "Open Google sign-in" and "Paste the code" buttons. `/recipelist` shows each recipe as a button with Run, Add step and Delete.
+- **Buttons for login and recipes:** after choosing a sign-in method, `/login` shows "Open Google sign-in" and "Paste the code" buttons. `/recipe list` shows each recipe as a button with Run, Add step and Delete.
 - **Separate Google logins:** each allowed Telegram user signs in with their own Google account. The bot's owner (the first ID in `AUTHORIZED_USER_IDS`) keeps the existing sign-in; other users need `/login` once after updating.
+
+---
+
+## Renamed commands
+
+These names were folded into shorter commands. The old names still work until the next release and say what replaced them; they no longer show in Telegram's command list.
+
+| Old | Now |
+| :--- | :--- |
+| `/scrollup`, `/scrolldown` | `/scroll up`, `/scroll down` |
+| `/watchscreen`, `/watchnotify` | `/watch screen`, `/watch notify` |
+| `/watchstatus`, `/stopscreenwatch` | `/watch`, `/watch stop` |
+| `/listschedules` | `/schedules` |
+| `/remoteinfo`, `/stopremote` | `/remote status`, `/remote stop` |
+| `/pasteimages` | `/pasteimage` (reply to one picture of an album) |
+| `/recipecreate`, `/recipeaddcommand`, `/recipeaddclaude`, `/recipeaddwait`, `/recipeaddwaittext`, `/recipeaddnotify`, `/recipelist`, `/recipeshow`, `/reciperun`, `/recipedelete` | `/recipe create`, `/recipe add command\|claude\|wait\|waittext\|notify`, `/recipe list`, `/recipe show`, `/recipe run`, `/recipe delete` |

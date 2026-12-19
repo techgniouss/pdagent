@@ -36,16 +36,6 @@ COMMAND_REGISTRY = [
         handlers.remote_command,
         "Start live remote desktop (returns HTTPS URL + QR)",
     ),
-    (
-        "stopremote",
-        handlers.stopremote_command,
-        "Stop the active remote desktop session",
-    ),
-    (
-        "remoteinfo",
-        handlers.remoteinfo_command,
-        "Show active remote desktop session status",
-    ),
     # System Control Commands
     ("openapp", handlers.openapp_command, "Open a safe desktop app"),
     ("closeapp", handlers.closeapp_command, "Close a desktop app"),
@@ -67,11 +57,6 @@ COMMAND_REGISTRY = [
         handlers.pasteimage_command,
         "Reply to an image and paste it into active app",
     ),
-    (
-        "pasteimages",
-        handlers.pasteimages_command,
-        "Reply to an album image and paste all images",
-    ),
     ("viewclipboard", handlers.viewclipboard_command, "View PC clipboard"),
     # UI Automation Commands
     ("clicktext", handlers.clicktext_command, "Click text on screen"),
@@ -80,8 +65,6 @@ COMMAND_REGISTRY = [
     ("pasteenter", handlers.pasteenter_command, "Paste text and press enter"),
     ("typeenter", handlers.typeenter_command, "Type text and press enter"),
     ("scroll", handlers.scroll_command, "Scroll up or down: /scroll up|down [amount]"),
-    ("scrollup", handlers.scrollup_command, "Scroll up outside text box"),
-    ("scrolldown", handlers.scrolldown_command, "Scroll down outside text box"),
     # Custom Command Recording
     ("savecommand", handlers.savecommand_command, "Start recording custom command"),
     ("done", handlers.done_command, "Finish command recording"),
@@ -146,26 +129,6 @@ COMMAND_REGISTRY = [
         handlers.watchperm_command,
         "Watch Claude or Antigravity for approval buttons",
     ),
-    (
-        "watchscreen",
-        handlers.watchscreen_command,
-        "Watch the screen for text and send a hotkey",
-    ),
-    (
-        "watchnotify",
-        handlers.watchnotify_command,
-        "Watch screen or app text and notify in Telegram",
-    ),
-    (
-        "watchstatus",
-        handlers.watchstatus_command,
-        "Show active watcher tasks only",
-    ),
-    (
-        "stopscreenwatch",
-        handlers.stopscreenwatch_command,
-        "Stop one or all active screen watchers",
-    ),
     ("claudeschedule", handlers.claudeschedule_command, "Schedule prompt to Claude"),
     (
         "scheduleshutdown",
@@ -173,36 +136,49 @@ COMMAND_REGISTRY = [
         "Schedule a one-shot system shutdown",
     ),
     (
-        "listschedules",
-        handlers.listschedules_command,
-        "View all pending scheduled tasks",
-    ),
-    (
         "cancelschedule",
         handlers.cancelschedule_command,
         "Cancel a pending scheduled task",
     ),
     # Workflow Recipe Commands
-    ("recipecreate", handlers.recipecreate_command, "Create a reusable workflow recipe"),
-    (
-        "recipeaddcommand",
-        handlers.recipeaddcommand_command,
-        "Add a saved custom command step to a recipe",
-    ),
-    (
-        "recipeaddclaude",
-        handlers.recipeaddclaude_command,
-        "Add a Claude prompt step to a recipe",
-    ),
-    ("recipeaddwait", handlers.recipeaddwait_command, "Add a wait-duration step to a recipe"),
-    (
-        "recipeaddwaittext",
-        handlers.recipeaddwaittext_command,
-        "Add a wait-until-text step to a recipe",
-    ),
-    ("recipeaddnotify", handlers.recipeaddnotify_command, "Add a Telegram notify step to a recipe"),
-    ("recipelist", handlers.recipelist_command, "List workflow recipes"),
-    ("recipeshow", handlers.recipeshow_command, "Show recipe steps"),
-    ("recipedelete", handlers.recipedelete_command, "Delete a workflow recipe"),
-    ("reciperun", handlers.reciperun_command, "Run a workflow recipe"),
+    ("recipe", handlers.recipe_command, "Workflow recipes: /recipe list|create|add|show|run|delete"),
 ]
+
+# Old names kept working for one release. They are hidden from the
+# Telegram command list and /help, say what replaced them, then run as before.
+# Buttons and the merged commands still use them internally.
+# format: (old_name, handler_func, replacement)
+RETIRED_COMMANDS = [
+    ("scrollup", handlers.scrollup_command, "/scroll up"),
+    ("scrolldown", handlers.scrolldown_command, "/scroll down"),
+    ("watchstatus", handlers.watchstatus_command, "/watch"),
+    ("stopscreenwatch", handlers.stopscreenwatch_command, "/watch stop"),
+    ("watchscreen", handlers.watchscreen_command, "/watch screen"),
+    ("watchnotify", handlers.watchnotify_command, "/watch notify"),
+    ("listschedules", handlers.listschedules_command, "/schedules"),
+    ("stopremote", handlers.stopremote_command, "/remote stop"),
+    ("remoteinfo", handlers.remoteinfo_command, "/remote status"),
+    ("pasteimages", handlers.pasteimages_command, "/pasteimage (it pastes the whole album when you reply to one)"),
+    ("recipecreate", handlers.recipecreate_command, "/recipe create"),
+    ("recipeaddcommand", handlers.recipeaddcommand_command, "/recipe add command"),
+    ("recipeaddclaude", handlers.recipeaddclaude_command, "/recipe add claude"),
+    ("recipeaddwait", handlers.recipeaddwait_command, "/recipe add wait"),
+    ("recipeaddwaittext", handlers.recipeaddwaittext_command, "/recipe add waittext"),
+    ("recipeaddnotify", handlers.recipeaddnotify_command, "/recipe add notify"),
+    ("recipelist", handlers.recipelist_command, "/recipe list"),
+    ("recipeshow", handlers.recipeshow_command, "/recipe show"),
+    ("recipedelete", handlers.recipedelete_command, "/recipe delete"),
+    ("reciperun", handlers.reciperun_command, "/recipe run"),
+]
+
+
+
+def find_handler(command: str):
+    """The handler for a current or retired command name, or None."""
+    for name, handler, _ in COMMAND_REGISTRY:
+        if name == command:
+            return handler
+    for name, handler, _ in RETIRED_COMMANDS:
+        if name == command:
+            return handler
+    return None

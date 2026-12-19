@@ -512,6 +512,14 @@ def main():
     # is caught, logged, and reported back to the user — the bot never crashes silently.
     for command_name, handler_func, _ in COMMAND_REGISTRY:
         application.add_handler(CommandHandler(command_name, safe_command(handler_func)))
+    # Retired names keep working for one release, with a note on what replaced them.
+    from pocket_desk_agent.command_map import RETIRED_COMMANDS
+    from pocket_desk_agent.handlers.shortcuts import retired
+
+    for command_name, handler_func, replacement in RETIRED_COMMANDS:
+        application.add_handler(
+            CommandHandler(command_name, safe_command(retired(command_name, replacement, handler_func)))
+        )
     
     # Callback queries (inline buttons) — also protected
     application.add_handler(CallbackQueryHandler(safe_command(button_callback)))

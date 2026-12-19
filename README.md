@@ -405,13 +405,14 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/restart` | Restart the bot |
 | `/appbuttons <app>` | Tap a desktop app's buttons from Telegram (needs agent-desktop) |
 | `/appread <app>` | Read the latest text an app shows (needs agent-desktop) |
-| `/agents` | Which coding agents and tools are installed |
+| `/agents` | App by app, what works with Claude, Codex and Antigravity on this PC |
+| `/appsend <claude\|codex\|antigravity> <message>` | Message the desktop app itself; the reply and its approval prompts come back here |
 | `/codex <message>` | Talk to Codex; approvals come as Approve / Decline buttons |
 | `/claudecode <message>` | Talk to Claude Code; `remote` gives a Remote Control link |
 | `/agy <message>` | Talk to Antigravity; approvals come as buttons |
 | `/deskdive <task>` | Optional DeskDive screen control, after you approve |
 | `/t3 <message>` | Message a T3 Code thread |
-| `/scroll up\|down [amount]` | Scroll the active window (same as `/scrollup` / `/scrolldown`) |
+| `/scroll up\|down [amount]` | Scroll the active window |
 | `/watch [screen\|notify\|perm\|stop]` | One entry point for the screen, notification and permission watchers |
 | `/schedules` | Scheduled tasks and watchers together |
 | `/help` | Show the help menu |
@@ -453,8 +454,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/windows` | List open application windows and let you switch by number |
 | `/focuswindow <number>` | Activate a window from the most recent `/windows` list |
 | `/clipboard <text>` | Set the clipboard |
-| `/pasteimage` | Reply to a Telegram photo to paste it into the focused desktop app |
-| `/pasteimages` | Reply to a Telegram album to paste all images one-by-one |
+| `/pasteimage` | Reply to a Telegram photo to paste it into the focused desktop app (reply to an album picture to paste the whole album) |
 | `/viewclipboard` | Read the clipboard |
 | `/battery` | Battery status |
 | `/autobattery <on\|off\|status>` | Auto-manage charging via smart plug (Qubo Smart Plug 10A) |
@@ -476,7 +476,6 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/clicktext <x> <y>` | Click at specific coordinates |
 | `/typeenter <text>` | Type text and press Enter |
 | `/pasteenter` | Paste the current clipboard contents and press Enter |
-| `/scrollup` / `/scrolldown` | Scroll the active window |
 
 `/windows` and `/focuswindow` switch top-level application windows. They do not switch browser tabs inside a single app.
 
@@ -522,12 +521,12 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/scheduleshutdown <HH:MM>` | Schedule a one-shot shutdown (confirm when scheduling, no prompt at trigger time) |
 | `/repeatschedule every <interval> for <duration>` | Record an automation sequence that repeats for a limited time |
 | `/watchperm <claude\|antigravity\|codex> every <interval> for <duration>` | Send each approval prompt in the Claude, Antigravity or Codex app window to Telegram as Approve / Decline buttons, and click only after your tap |
-| `/watchscreen <text> every <interval> press <hotkey>` | Repeatedly scan the full screen or a target app for text and send a hotkey until stopped |
-| `/watchnotify <text> every <interval>` | Repeatedly scan the full screen or a target app for text and notify via Telegram when found |
-| `/watchstatus` | Show active watcher tasks with quick task IDs |
-| `/stopscreenwatch [task_id\|all]` | Stop one or all active screen watchers |
+| `/watch screen <text> every <interval> press <hotkey>` | Repeatedly scan the full screen or a target app for text and send a hotkey until stopped |
+| `/watch notify <text> every <interval>` | Repeatedly scan the full screen or a target app for text and notify via Telegram when found |
+| `/watch` | Show active watcher tasks with quick task IDs |
+| `/watch stop [task_id\|all]` | Stop one or all active screen watchers |
 | `/claudeschedule <HH:MM> <text>` | Schedule a Claude prompt |
-| `/listschedules` | View all pending scheduled tasks |
+| `/schedules` | View all pending scheduled tasks |
 | `/cancelschedule <id>` | Cancel a scheduled task |
 
 ### Workflow Recipes
@@ -536,16 +535,16 @@ Build reusable multi-step workflows with optional template variables (`{repo}`, 
 
 | Command | Description |
 | :--- | :--- |
-| `/recipecreate <name>` | Create an empty recipe |
-| `/recipeaddcommand <recipe> <saved_macro>` | Append a saved macro as a recipe step |
-| `/recipeaddclaude <recipe> <prompt template>` | Append a Claude prompt step (supports `{variables}`) |
-| `/recipeaddwait <recipe> <duration>` | Append a fixed wait step (`10s`, `2m`, `1h`) |
-| `/recipeaddwaittext <recipe> <text> \| timeout=...` | Append an OCR polling wait until text appears on screen |
-| `/recipeaddnotify <recipe> <message>` | Append a Telegram notification step |
-| `/recipelist` | List all recipes with step counts and usage stats |
-| `/recipeshow <recipe>` | Show all steps in a recipe |
-| `/reciperun <recipe> [key=value ...]` | Run a recipe with optional template variables |
-| `/recipedelete <recipe>` | Delete a recipe permanently |
+| `/recipe create <name>` | Create an empty recipe |
+| `/recipe add command <recipe> <saved_macro>` | Append a saved macro as a recipe step |
+| `/recipe add claude <recipe> <prompt template>` | Append a Claude prompt step (supports `{variables}`) |
+| `/recipe add wait <recipe> <duration>` | Append a fixed wait step (`10s`, `2m`, `1h`) |
+| `/recipe add waittext <recipe> <text> \| timeout=...` | Append an OCR polling wait until text appears on screen |
+| `/recipe add notify <recipe> <message>` | Append a Telegram notification step |
+| `/recipe list` | List all recipes with step counts and usage stats |
+| `/recipe show <recipe>` | Show all steps in a recipe |
+| `/recipe run <recipe> [key=value ...]` | Run a recipe with optional template variables |
+| `/recipe delete <recipe>` | Delete a recipe permanently |
 
 ### Build Automation
 
@@ -562,8 +561,8 @@ Build reusable multi-step workflows with optional template variables (`{repo}`, 
 | Command | Description |
 | :--- | :--- |
 | `/remote` | Start a live browser-based remote desktop session — returns an HTTPS URL and QR code |
-| `/remoteinfo` | Show active session URL and runtime stats (FPS, quality, idle time) |
-| `/stopremote` | Stop the active remote desktop session |
+| `/remote status` | Show active session URL and runtime stats (FPS, quality, idle time) |
+| `/remote stop` | Stop the active remote desktop session |
 
 ### Smart Plug & Auto Battery
 
@@ -629,7 +628,7 @@ Pocket Desk Agent runs **entirely on your local machine** — no data is sent to
 
 **Scheduled tasks don't fire**
 - The bot must be running when the scheduled time arrives -- tasks do not fire if the bot is stopped
-- Run `/listschedules` to confirm the task is still pending and the time format is correct (`HH:MM` in 24-hour time)
+- Run `/schedules` to confirm the task is still pending and the time format is correct (`HH:MM` in 24-hour time)
 - Check `LOG_LEVEL=DEBUG` output for scheduler errors
 
 **Bot is running but commands respond very slowly**

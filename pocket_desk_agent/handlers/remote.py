@@ -462,8 +462,18 @@ async def handle_install_cloudflared_callback(update: Update, context: ContextTy
 
 
 async def remote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """``/remote`` — start a live remote-desktop session and return the URL."""
+    """``/remote`` — start a live remote-desktop session and return the URL.
+
+    ``/remote status`` shows the session, ``/remote stop`` ends it.
+    """
     if not update.message or not update.effective_user or not update.effective_chat:
+        return
+    sub = (context.args[0].lower() if context.args else "")
+    if sub in {"stop", "end"}:
+        await stopremote_command(update, context)
+        return
+    if sub in {"status", "info"}:
+        await remoteinfo_command(update, context)
         return
 
     if not Config.REMOTE_ENABLED:

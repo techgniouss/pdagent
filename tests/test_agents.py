@@ -939,3 +939,99 @@ def test_codex_without_its_command_line_points_to_the_app(monkeypatch) -> None:
     assert "/appsend codex" in message and "isn't installed" not in message
     monkeypatch.setattr(tools, "desktop_apps", lambda: {"codex": False, "claude": False, "antigravity": False})
     assert agents._missing_message(agents.CODEX) == agents._INSTALL[agents.CODEX]
+
+
+# ── Command audit ──────────────────────────────────────────────────────
+def test_retired_commands_are_hidden_but_still_answer() -> None:
+    from pocket_desk_agent.command_map import COMMAND_REGISTRY, RETIRED_COMMANDS, find_handler
+    from pocket_desk_agent.handlers.core import get_bot_commands
+
+    current = [name for name, _h, _d in COMMAND_REGISTRY]
+    assert len(current) == len(set(current)) <= 100, "every command fits Telegram's list, once"
+    shown = {c.command for c in get_bot_commands()}
+    for name, handler, replacement in RETIRED_COMMANDS:
+        assert name not in shown and name not in current
+        assert find_handler(name) is handler
+        assert replacement.startswith("/")
+        assert find_handler(replacement.split()[0].lstrip("/")) is not None, f"{replacement} must exist"
+
+
+def test_a_retired_name_says_what_replaced_it_then_runs() -> None:
+    from pocket_desk_agent.handlers.shortcuts import retired
+
+    ran, said = [], []
+
+    async def old_handler(update, context):
+        ran.append(True)
+
+    async def reply_text(text, **kw):
+        said.append(text)
+
+    update = SimpleNamespace(message=SimpleNamespace(reply_text=reply_text))
+    asyncio.run(retired("listschedules", "/schedules", old_handler)(update, SimpleNamespace(args=[])))
+    assert ran == [True] and "/listschedules is now /schedules" in said[0]
+
+
+@pytest.mark.parametrize("args,expected", [
+    ([], ("recipelist", [])),
+    (["create", "morning"], ("recipecreate", ["morning"])),
+    (["add", "wait", "morning", "15s"], ("recipeaddwait", ["morning", "15s"])),
+    (["add", "waittext", "morning", "Done"], ("recipeaddwaittext", ["morning", "Done"])),
+    (["run", "morning"], ("reciperun", ["morning"])),
+    (["delete", "morning"], ("recipedelete", ["morning"])),
+])
+def test_recipe_command_routes_every_step(monkeypatch, args, expected) -> None:
+    from pocket_desk_agent.handlers import shortcuts
+
+    routed = []
+
+    async def fake_route(update, context, command, rest):
+        routed.append((command, rest))
+
+    monkeypatch.setattr(shortcuts, "_route", fake_route)
+    update = SimpleNamespace(message=SimpleNamespace())
+    asyncio.run(shortcuts.recipe_command(update, SimpleNamespace(args=args)))
+    assert routed == [expected]
+
+
+def test_remote_stop_and_status_are_subcommands(monkeypatch) -> None:
+    from pocket_desk_agent.handlers import remote
+
+    called = []
+
+    async def stop(update, context):
+        called.append("stop")
+
+    async def info(update, context):
+        called.append("status")
+
+    monkeypatch.setattr(remote, "stopremote_command", stop)
+    monkeypatch.setattr(remote, "remoteinfo_command", info)
+    update = SimpleNamespace(message=SimpleNamespace(), effective_user=SimpleNamespace(id=1), effective_chat=SimpleNamespace(id=1))
+    asyncio.run(remote.remote_command(update, SimpleNamespace(args=["stop"])))
+    asyncio.run(remote.remote_command(update, SimpleNamespace(args=["status"])))
+    assert called == ["stop", "status"]
+
+
+def test_pasteimage_on_an_album_pastes_the_album(monkeypatch) -> None:
+    from pocket_desk_agent.handlers import system
+
+    monkeypatch.setattr(system.platform, "system", lambda: "Windows")
+    called = []
+
+    async def album(update, context):
+        called.append("album")
+
+    monkeypatch.setattr(system, "pasteimages_command", album)
+    message = SimpleNamespace(reply_to_message=SimpleNamespace(media_group_id="g1"))
+    asyncio.run(system.pasteimage_command(SimpleNamespace(message=message, effective_user=SimpleNamespace(id=1)), SimpleNamespace(args=[])))
+    assert called == ["album"]
+
+
+def test_menu_buttons_only_name_current_commands() -> None:
+    from pocket_desk_agent.command_map import COMMAND_REGISTRY
+    from pocket_desk_agent.handlers import menu
+
+    current = {name for name, _h, _d in COMMAND_REGISTRY}
+    stale = {item.command for area in menu.AREAS for item in area.items} - current
+    assert not stale, stale
