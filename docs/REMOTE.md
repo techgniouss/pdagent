@@ -18,13 +18,21 @@ Telegram  ──/remote──▶  pdagent
                          └── returns https://<random>.trycloudflare.com + QR
 
 Phone browser ──https──▶ cloudflared ──ws──▶ aiohttp
-                                             ├── frames   ─▶  mss/PIL/JPEG  (2–20 fps)
+                                             ├── frames   ─▶  mss/PIL/JPEG  (2–30 fps)
                                              └── input    ─▶  pyautogui     (mouse/keys)
 ```
 
 - MJPEG-over-WebSocket video, separate WebSocket for input.
-- xxhash thumbnail frame-diff — idle CPU drops to ~1 % when the screen is static.
-- Adaptive quality via the in-viewer slider; adaptive FPS is clamped 2..20.
+- Exact frame-diff: the raw screen bytes are hashed (xxhash, under 1 ms for
+  1080p), so unchanged frames cost no encoding and even a one-character change
+  is sent at once. A keyframe goes out every 5 s.
+- Automatic quality: when the connection backs up, JPEG quality steps down
+  (to 35 at the lowest) so the picture stays current, then climbs back to the
+  quality you chose once frames flow freely.
+- The stream pauses while the viewer page is hidden (phone locked or another
+  app open) and resumes the moment you come back.
+- Multi-monitor: switch screens from the viewer; clicks land on the screen
+  you see.
 
 ---
 
@@ -79,21 +87,48 @@ approval button — it never starts the session directly.
 
 ## Mobile UX guide
 
-| Gesture / Control | Action |
-| :--- | :--- |
-| Single tap | Left click |
-| Single-finger swipe | Move cursor without dragging/selecting |
-| Long-press (500 ms) + release | Right click at release point |
-| `drag` button | Toggle intentional left-button drag mode for selections/resizing |
-| `↗ right` button + tap | One-shot right click (explicit) |
-| Two-finger vertical swipe | Mouse wheel scroll with larger, smoother steps |
-| Two-finger pinch in / out | Digital zoom of the viewer (1.0×–3.0×) around the pinch midpoint; gesture auto-distinguishes pinch from scroll |
-| `⌨︎ keys` button | Focus hidden input — type normally; Backspace/Enter/Tab/Esc/arrows supported |
-| Quality slider | JPEG quality 30..85 (debounced 250 ms) |
-| `✕ end` button | Close the viewer (the Telegram session keeps running until `/stopremote`) |
+Touching the picture (default):
 
-Desktop browsers also work — mouse move/click/scroll and keyboard events are
-forwarded the same way.
+| Gesture | Action |
+| :--- | :--- |
+| Tap | Left click where you tap (a ring shows where it landed) |
+| Two quick taps | Double-click (the second tap reuses the first tap's spot, so Windows counts it) |
+| Long-press, then release | Right click (the phone buzzes when the press is held long enough) |
+| Long-press, then move | Drag: select text, move windows, resize |
+| Swipe | Move the pointer without clicking |
+| Two-finger swipe | Scroll, up/down and sideways |
+| Two-finger tap | Right click |
+| Pinch | Zoom the view 1×–3× around your fingers |
+
+Toolbar buttons (each at least 44 px, with screen-reader labels):
+
+| Button | Action |
+| :--- | :--- |
+| `⌨ Keys` | Opens the phone keyboard and a row of special keys: sticky Ctrl, Alt, Shift and Win (tap one, then a key or letter), Esc, Tab, Enter, Backspace, Delete, arrows, Home/End, PgUp/PgDn, F5, F11, and shortcuts for Copy, Paste, Cut, Undo, Select all, Save, Alt+Tab, Show desktop and Start |
+| `Touchpad` | The whole screen becomes a laptop touchpad: move with one finger, tap to click, long-press to right-click, long-press then move to drag, two fingers to scroll, two-finger tap to right-click |
+| `Right-click` | Next tap right-clicks |
+| `Drag` | Every swipe drags (no long-press needed) |
+| `1.0x` / `Pan` | Step through zoom levels; Pan lets one finger move the zoomed view |
+| `Paste to PC` | Sends your phone's clipboard to the PC and pastes it (Ctrl+V). If the browser blocks clipboard access, a box opens to type or paste into |
+| `Copy from PC` | Copies the PC's clipboard (up to 10,000 characters) to your phone, or shows it in a box to copy |
+| `Screen 1/2` | Shown only with more than one monitor: switches which screen you see and control |
+| `⚙` | Max quality, frame rate (5–30 fps) and sharpness (960–1920 px wide). Remembered on this phone |
+| `End` | Asks once, then ends the whole session (tunnel and server), not just the page |
+
+The bar at the top shows the round-trip time to the PC, frames per second,
+frame size and the current JPEG quality.
+
+Typing: words typed with predictive keyboards (Gboard, SwiftKey, iOS) reach
+the PC when the keyboard commits them, usually at the space or when you tap a
+suggestion. Backspace works even when the phone keyboard reports keys as
+"Unidentified".
+
+Inside Telegram ("Open inside Telegram"), the viewer opens full height, a
+downward drag no longer closes it, Telegram asks before closing it, and taps
+give haptic feedback. The phone screen stays on while the viewer is open.
+
+Desktop browsers also work: mouse move, click and wheel (Ctrl+wheel zooms),
+and keyboard shortcuts with Ctrl/Alt/Win are forwarded.
 
 ---
 
@@ -108,7 +143,7 @@ All variables live in `~/.pdagent/config` (INI) or as environment variables.
 | `REMOTE_BIND_HOST` | `127.0.0.1` | host | Local bind for the aiohttp server. Leave as `127.0.0.1`; cloudflared is the only ingress. |
 | `REMOTE_IDLE_TIMEOUT_SECS` | `900` | ≥ 60 | Auto-end after this many seconds of no input. |
 | `REMOTE_MAX_SESSION_SECS` | `14400` | ≥ 600 | Auto-end after this many seconds in total, even while the viewer is open. |
-| `REMOTE_DEFAULT_FPS` | `10` | 2..20 | Initial capture rate. |
+| `REMOTE_DEFAULT_FPS` | `10` | 2..30 | Initial capture rate. |
 | `REMOTE_JPEG_QUALITY` | `60` | 30..85 | Initial JPEG quality. |
 | `REMOTE_MAX_WIDTH` | `1280` | 640..1920 | Downscale wider screens to this width before JPEG encode. |
 | `CLOUDFLARED_PATH` | `""` | path | Override PATH lookup when the binary is not on `PATH`. |
@@ -184,7 +219,7 @@ Tuning knobs when resources are tight:
 **High CPU**
 - Drop FPS / max width / quality as described above.
 - Confirm the frame-diff skip is working: leave the desktop static — CPU
-  should fall to ~1 % within 2–3 seconds.
+  should fall to ~1 % within a second or two.
 
 **Sharing the URL with someone else doesn't work**
 - That is by design. The session binds to the first browser that opens it.
@@ -196,8 +231,8 @@ Tuning knobs when resources are tight:
 
 - Audio is not streamed.
 - File drag-and-drop between phone and PC is not supported.
-- Clipboard sync between phone and PC is not automatic (use `/clipboard` /
-  `/viewclipboard`).
+- Clipboard is copied on request with the Paste to PC / Copy from PC
+  buttons (text only), not synced automatically.
 - UAC prompts and the Windows login screen will not receive clicks (OS
   security boundary).
 - Games with anti-cheat may refuse synthetic input.

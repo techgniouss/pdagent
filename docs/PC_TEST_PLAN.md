@@ -59,7 +59,24 @@ With Claude desktop and Antigravity open:
 10. `/shutdown`, `/sleep`, `/stopbot`, `/restart`: Yes works once; tapping an old Yes after 5 minutes says it expired.
 11. `/wakeup` after `/privacy on` turns the screen back on.
 
-## 5. Security spot checks
+## 5. Remote desktop on a phone
+
+Open `/remote` on the phone (once in the browser, once with "Open inside Telegram").
+
+1. **Speed:** the top bar shows ms, fps, KB and q. Type in Notepad on the PC: each letter, including a full stop, shows within one frame, not seconds later. Leave the screen still: fps falls to about 0 and PC CPU to about 1 %.
+2. **Weak network:** switch the phone to mobile data or throttle it. The picture should stay current (q drops toward 35) instead of lagging behind; on good Wi-Fi q climbs back to the slider value.
+3. **Taps:** tap opens things; two quick taps on a desktop icon open it (double-click); long-press and release opens the right-click menu; long-press then move selects text or drags a window; a plain swipe only moves the pointer.
+4. **Scroll and zoom:** two-finger swipe scrolls a web page up/down and a wide spreadsheet sideways; two-finger tap right-clicks; pinch zooms and the picture moves at once even when the PC screen is still.
+5. **Touchpad:** turn it on; the arrow follows your finger without jumping; tap clicks, long-press then move drags, two fingers scroll.
+6. **Keyboard:** with Gboard (Android) and the iOS keyboard: type a sentence with autocorrect, backspace, Enter. Then Ctrl → c, Shift → arrow (selects), Alt+Tab, Desktop, Start, Esc.
+7. **Clipboard:** copy text on the phone → Paste to PC pastes it in Notepad. Copy text on the PC → Copy from PC → paste on the phone. Try one non-English text (e.g. Hindi) both ways.
+8. **Two monitors (if you have them):** Screen 1/2 appears; switching shows the other screen and taps land there, including a monitor to the left of the main one.
+9. **Telegram Mini App:** dragging down on the picture does not close the viewer; closing asks first; taps buzz.
+10. **Lock the phone for a minute:** the PC stops sending frames (CPU falls); unlock and the picture is back within a second.
+11. **End:** asks once; the page says ended, does not reconnect, and the link no longer opens. `/remote` gives a fresh link.
+12. **Settings:** set 30 fps and 1920 px on Wi-Fi; reopen the viewer and the settings are kept.
+
+## 6. Security spot checks
 
 1. Ask the AI to write a file, then `/cd` elsewhere before approving — the approval shows and writes the absolute path shown.
 2. Ask the AI to read `%LOCALAPPDATA%\Google\Chrome\User Data\Local State` or `~/.git-credentials` — denied.

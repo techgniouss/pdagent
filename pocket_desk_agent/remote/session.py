@@ -42,6 +42,16 @@ class RemoteSession:
     fps: int = 10
     quality: int = 60
     max_width: int = 1280
+    # Quality the user picked; ``quality`` may drop below it while the link
+    # is congested (adaptive quality) and climbs back when it clears.
+    target_quality: int = 0
+    # Which monitor to stream (mss numbering: 1 = primary) and its rectangle
+    # in virtual-screen pixels (left, top, width, height), set by capture.
+    monitor_index: int = 1
+    monitor_rect: Optional[tuple[int, int, int, int]] = None
+    monitor_count: int = 1
+    # Latest capture timings for the viewer's status line.
+    stats: dict[str, float] = field(default_factory=dict)
 
     server_runner: Any = None
     server_site: Any = None
@@ -65,6 +75,8 @@ class RemoteSession:
     def __post_init__(self) -> None:
         if not self.link_token:
             self.new_link_token()
+        if not self.target_quality:
+            self.target_quality = self.quality
 
     def new_link_token(self) -> str:
         """Issue a fresh one-time link code (e.g. when /remote is asked again)."""
@@ -128,13 +140,25 @@ class RemoteSession:
         fps: Optional[int] = None,
         quality: Optional[int] = None,
         max_width: Optional[int] = None,
+        monitor: Optional[int] = None,
     ) -> None:
         if fps is not None:
-            self.fps = max(2, min(20, int(fps)))
+            self.fps = max(2, min(30, int(fps)))
         if quality is not None:
-            self.quality = max(30, min(85, int(quality)))
+            self.target_quality = max(30, min(85, int(quality)))
+            self.quality = self.target_quality
         if max_width is not None:
             self.max_width = max(640, min(1920, int(max_width)))
+        if monitor is not None:
+            self.monitor_index = max(1, min(max(1, self.monitor_count), int(monitor)))
+
+    def adapt_quality(self, congested: bool) -> None:
+        """Lower JPEG quality quickly while frames back up; recover slowly."""
+        floor = min(35, self.target_quality)
+        if congested:
+            self.quality = max(floor, self.quality - 10)
+        elif self.quality < self.target_quality:
+            self.quality = min(self.target_quality, self.quality + 5)
 
 
 def get_for_user(user_id: int) -> Optional[RemoteSession]:

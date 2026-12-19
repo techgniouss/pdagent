@@ -32,6 +32,10 @@ logger = logging.getLogger(__name__)
 
 COOKIE_NAME = "pdremote"
 _BACKPRESSURE_BYTES = 512 * 1024
+# After this many frames sent without backpressure, step quality back up.
+_QUALITY_RECOVERY_FRAMES = 15
+# Tasks started by the viewer's "end" button; kept so they aren't collected.
+_END_TASKS: set = set()
 _PREVIEW_UA_MARKERS = (
     "telegrambot",
     "twitterbot",
@@ -236,6 +240,7 @@ async def _handle_ws_video(request: Any) -> Any:
     from pocket_desk_agent.remote.capture import frame_iter
 
     sent_frames = 0
+    smooth_frames = 0
     reader = asyncio.create_task(_discard_incoming(ws))
     try:
         async for jpeg in frame_iter(session):
@@ -250,6 +255,11 @@ async def _handle_ws_video(request: Any) -> Any:
             if transport is not None:
                 try:
                     if transport.get_write_buffer_size() > _BACKPRESSURE_BYTES:
+                        # The link can't keep up: drop this frame and make the
+                        # next ones smaller, so the picture stays current
+                        # instead of lagging seconds behind.
+                        session.adapt_quality(congested=True)
+                        smooth_frames = 0
                         continue
                 except Exception:
                     pass
@@ -257,6 +267,10 @@ async def _handle_ws_video(request: Any) -> Any:
             try:
                 await ws.send_bytes(jpeg)
                 sent_frames += 1
+                smooth_frames += 1
+                if smooth_frames >= _QUALITY_RECOVERY_FRAMES:
+                    smooth_frames = 0
+                    session.adapt_quality(congested=False)
                 # Keep the session alive while someone is actively viewing.
                 session.touch()
             except ConnectionResetError:
@@ -312,14 +326,34 @@ async def _handle_ws_input(request: Any) -> Any:
                     event = json.loads(msg.data)
                 except Exception:
                     continue
-                status = dispatcher.apply(event)
+                etype = str(event.get("type", "")).lower() if isinstance(event, dict) else ""
+                if etype == "end":
+                    # The viewer's end button: tear the whole session down
+                    # (tunnel and server too), not just this browser tab.
+                    logger.info("[remote] viewer ended the session for user %s", session.user_id)
+                    from pocket_desk_agent.remote.session import teardown
+
+                    task = asyncio.create_task(teardown(session))
+                    _END_TASKS.add(task)
+                    task.add_done_callback(_END_TASKS.discard)
+                    break
+                # pyautogui and the clipboard block; run them off the event
+                # loop (which the Telegram bot shares). Awaiting each event
+                # in turn keeps their order.
+                status = await asyncio.to_thread(dispatcher.apply, event)
+                if isinstance(status, dict):
+                    try:
+                        await ws.send_json(status)
+                    except Exception:
+                        pass
+                    continue
                 if status == "failsafe" and dispatcher.last_failsafe_at > last_failsafe_reported:
                     last_failsafe_reported = dispatcher.last_failsafe_at
                     try:
                         await ws.send_json({"type": "status", "message": "failsafe"})
                     except Exception:
                         pass
-                if isinstance(event, dict) and str(event.get("type", "")).lower() in cursor_echo_types:
+                if etype in cursor_echo_types:
                     now = time.monotonic()
                     if now - last_cursor_sent >= 0.02:
                         last_cursor_sent = now
@@ -375,832 +409,1022 @@ _VIEWER_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<meta name="theme-color" content="#000000" />
 <title>Pocket Desk Remote</title>
 <style>
-  :root { color-scheme: dark; }
-  html, body { margin:0; padding:0; height:100%; background:#000; overflow:hidden; }
+  :root { color-scheme: dark; --bar-bg: rgba(18,18,18,.88); --btn-bg: rgba(40,40,40,.92); --btn-on: #2563eb; --text: #f5f5f5; --muted: #a3a3a3; }
+  html, body { margin:0; padding:0; height:100%; background:#000; overflow:hidden; color:var(--text); font:15px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-tap-highlight-color:transparent; }
   #stage { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; }
   canvas { max-width:100vw; max-height:100vh; background:#000; display:block; touch-action:none; }
-  #hud { position:fixed; top:env(safe-area-inset-top,0); left:0; right:0; z-index:10; display:flex; justify-content:space-between; align-items:center; padding:6px 10px; pointer-events:none; font:12px/1.2 system-ui, -apple-system, sans-serif; color:#bbb; }
-  #hud .pill { background:rgba(0,0,0,.55); border:1px solid #333; border-radius:999px; padding:4px 10px; pointer-events:auto; }
-  #toolbar { position:fixed; bottom:calc(env(safe-area-inset-bottom,0) + 8px); left:0; right:0; z-index:10; display:flex; align-items:center; gap:8px; padding:0 10px; overflow-x:auto; overflow-y:hidden; white-space:nowrap; pointer-events:auto; -webkit-overflow-scrolling:touch; }
-  #toolbar::-webkit-scrollbar { height:4px; }
-  #toolbar::-webkit-scrollbar-thumb { background:#3f3f3f; border-radius:999px; }
-  #toolbar button { flex:0 0 auto; background:rgba(0,0,0,.65); color:#fff; border:1px solid #555; border-radius:999px; padding:8px 14px; font:14px system-ui; }
-  #toolbar button:active { background:#222; }
-  #ime { position:fixed; bottom:-40px; left:0; width:100%; opacity:0.01; font-size:16px; padding:4px; border:none; }
-  #status { position:fixed; left:0; right:0; bottom:56px; z-index:9; text-align:center; color:#fbbf24; font:13px system-ui; pointer-events:none; text-shadow:0 1px 3px #000; }
+  #hud { position:fixed; top:env(safe-area-inset-top,0); left:0; right:0; z-index:10; display:flex; justify-content:space-between; align-items:center; gap:6px; padding:6px 10px; pointer-events:none; font-size:12px; }
+  .pill { background:rgba(0,0,0,.6); border:1px solid #333; border-radius:999px; padding:4px 10px; color:#d4d4d4; }
+  #conn.live { color:#4ade80; } #conn.bad { color:#f87171; }
+  #bottom { position:fixed; left:0; right:0; bottom:0; z-index:10; padding-bottom:env(safe-area-inset-bottom,0); }
+  .bar { display:flex; align-items:center; gap:6px; padding:6px 8px; overflow-x:auto; overflow-y:hidden; white-space:nowrap; -webkit-overflow-scrolling:touch; scrollbar-width:none; }
+  .bar::-webkit-scrollbar { display:none; }
+  #toolbar { background:var(--bar-bg); }
+  #keyrow, #settings { background:rgba(10,10,10,.92); border-top:1px solid #262626; display:none; }
+  #keyrow.show, #settings.show { display:flex; }
+  .bar button, .bar select { flex:0 0 auto; min-height:44px; min-width:44px; background:var(--btn-bg); color:var(--text); border:1px solid #4b5563; border-radius:12px; padding:0 12px; font:inherit; font-size:15px; }
+  .bar button[aria-pressed="true"] { background:var(--btn-on); border-color:#60a5fa; }
+  .bar button:active { filter:brightness(1.4); }
+  .bar button:focus-visible, .bar select:focus-visible { outline:3px solid #fbbf24; outline-offset:1px; }
+  .bar .sep { flex:0 0 1px; align-self:stretch; background:#404040; margin:4px 2px; }
+  .bar label { flex:0 0 auto; color:var(--muted); font-size:13px; display:flex; align-items:center; gap:6px; }
+  #endBtn { border-color:#b91c1c; color:#fecaca; }
   #slider { width:120px; }
-  #fpsSel { background:rgba(0,0,0,.65); color:#fff; border:1px solid #555; border-radius:6px; padding:6px 8px; font:13px system-ui; }
+  #ime { position:fixed; bottom:0; left:0; width:1px; height:1px; opacity:0.01; font-size:16px; border:none; padding:0; z-index:-1; }
+  #status { position:fixed; left:0; right:0; top:calc(env(safe-area-inset-top,0) + 40px); z-index:11; text-align:center; pointer-events:none; }
+  #status span { display:inline-block; background:rgba(0,0,0,.75); color:#fde68a; border-radius:10px; padding:6px 12px; font-size:14px; }
+  #status span:empty { display:none; }
   #padSurface { position:fixed; inset:0; z-index:5; display:none; background:transparent; touch-action:none; }
   #padSurface.show { display:block; }
-  #cursor { position:fixed; left:0; top:0; width:15px; height:15px; margin-left:-1px; margin-top:-1px; display:none; pointer-events:none; z-index:8; will-change:transform; filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.9)); }
+  #cursor { position:fixed; left:0; top:0; width:18px; height:18px; margin-left:-1px; margin-top:-1px; display:none; pointer-events:none; z-index:8; will-change:transform; filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.9)); }
   #cursor.show { display:block; }
+  #tapDot { position:fixed; left:0; top:0; width:28px; height:28px; margin:-14px 0 0 -14px; border-radius:50%; border:2px solid rgba(96,165,250,.95); pointer-events:none; z-index:9; opacity:0; }
+  #tapDot.go { animation:tap .35s ease-out; }
+  #tapDot.hold { opacity:1; border-color:#fbbf24; transform:scale(1.3); }
+  @keyframes tap { from { opacity:1; transform:scale(.6); } to { opacity:0; transform:scale(1.6); } }
+  #clipPanel { position:fixed; left:10px; right:10px; top:calc(env(safe-area-inset-top,0) + 48px); z-index:12; display:none; background:#171717; border:1px solid #404040; border-radius:14px; padding:10px; }
+  #clipPanel.show { display:block; }
+  #clipPanel textarea { width:100%; box-sizing:border-box; min-height:90px; background:#0a0a0a; color:var(--text); border:1px solid #404040; border-radius:10px; font:15px system-ui; padding:8px; }
+  #clipPanel .row { display:flex; gap:8px; justify-content:flex-end; margin-top:8px; }
+  #clipPanel button { min-height:44px; padding:0 14px; border-radius:12px; border:1px solid #4b5563; background:var(--btn-bg); color:var(--text); font:inherit; }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
 </style>
 </head>
 <body>
-  <div id="stage"><canvas id="view"></canvas></div>
-  <div id="hud">
+  <div id="stage"><canvas id="view" role="img" aria-label="Live view of your PC screen. Tap to click, long-press to right-click, long-press then move to drag, two fingers to scroll, pinch to zoom."></canvas></div>
+  <div id="hud" aria-hidden="true">
     <span id="conn" class="pill">connecting...</span>
-    <span id="fps" class="pill">-- fps</span>
+    <span id="meter" class="pill">--</span>
   </div>
-  <div id="status"></div>
-  <div id="padSurface"></div>
-  <div id="toolbar">
-    <button id="kbBtn" title="Open keyboard input">keys</button>
-    <button id="rcBtn" title="Use right click on next tap">right click</button>
-    <button id="dragBtn" title="Toggle click-and-drag mode">drag off</button>
-    <button id="mouseBtn" title="Toggle mouse pad mode">mouse pad off</button>
-    <button id="zoomBtn">zoom 1.0x</button>
-    <button id="modeBtn" title="When zoomed, drag to move viewport">view pan off</button>
-    <input id="slider" type="range" min="30" max="85" value="60" title="JPEG quality" />
-    <select id="fpsSel" title="Frame rate — lower it on a slow connection to cut lag">
-      <option value="4">4 fps</option>
-      <option value="6">6 fps</option>
-      <option value="10" selected>10 fps</option>
-      <option value="15">15 fps</option>
-      <option value="20">20 fps</option>
-    </select>
-    <button id="stopBtn">end</button>
+  <div id="status" role="status" aria-live="polite"><span id="statusText"></span></div>
+  <div id="padSurface" aria-hidden="true"></div>
+  <div id="clipPanel" role="dialog" aria-label="Clipboard">
+    <label for="clipText" class="sr">Clipboard text</label>
+    <textarea id="clipText"></textarea>
+    <div class="row">
+      <button id="clipCopyBtn" type="button">Copy to phone</button>
+      <button id="clipSendBtn" type="button">Paste on PC</button>
+      <button id="clipCloseBtn" type="button">Close</button>
+    </div>
   </div>
+  <div id="bottom">
+    <div id="settings" class="bar" role="group" aria-label="Stream settings">
+      <label>Max quality <input id="slider" type="range" min="30" max="85" value="60" aria-label="Maximum picture quality" /></label>
+      <label>Frame rate
+        <select id="fpsSel" aria-label="Frame rate">
+          <option value="5">5 fps</option>
+          <option value="10" selected>10 fps</option>
+          <option value="15">15 fps</option>
+          <option value="20">20 fps</option>
+          <option value="30">30 fps</option>
+        </select>
+      </label>
+      <label>Sharpness
+        <select id="widthSel" aria-label="Stream width in pixels">
+          <option value="960">960 px</option>
+          <option value="1280" selected>1280 px</option>
+          <option value="1600">1600 px</option>
+          <option value="1920">1920 px</option>
+        </select>
+      </label>
+    </div>
+    <div id="keyrow" class="bar" role="toolbar" aria-label="Special keys">
+      <button type="button" data-mod="ctrl" aria-pressed="false">Ctrl</button>
+      <button type="button" data-mod="alt" aria-pressed="false">Alt</button>
+      <button type="button" data-mod="shift" aria-pressed="false">Shift</button>
+      <button type="button" data-mod="win" aria-pressed="false">Win</button>
+      <span class="sep"></span>
+      <button type="button" data-key="esc">Esc</button>
+      <button type="button" data-key="tab">Tab</button>
+      <button type="button" data-key="enter" aria-label="Enter">Enter</button>
+      <button type="button" data-key="backspace" aria-label="Backspace">&#9003;</button>
+      <button type="button" data-key="delete">Del</button>
+      <button type="button" data-key="left" aria-label="Left arrow">&larr;</button>
+      <button type="button" data-key="up" aria-label="Up arrow">&uarr;</button>
+      <button type="button" data-key="down" aria-label="Down arrow">&darr;</button>
+      <button type="button" data-key="right" aria-label="Right arrow">&rarr;</button>
+      <button type="button" data-key="home">Home</button>
+      <button type="button" data-key="end">End</button>
+      <button type="button" data-key="pageup">PgUp</button>
+      <button type="button" data-key="pagedown">PgDn</button>
+      <span class="sep"></span>
+      <button type="button" data-combo="ctrl+c" aria-label="Copy, Ctrl C">Copy</button>
+      <button type="button" data-combo="ctrl+v" aria-label="Paste, Ctrl V">Paste</button>
+      <button type="button" data-combo="ctrl+x" aria-label="Cut, Ctrl X">Cut</button>
+      <button type="button" data-combo="ctrl+z" aria-label="Undo, Ctrl Z">Undo</button>
+      <button type="button" data-combo="ctrl+a" aria-label="Select all, Ctrl A">All</button>
+      <button type="button" data-combo="ctrl+s" aria-label="Save, Ctrl S">Save</button>
+      <button type="button" data-combo="alt+tab" aria-label="Switch window, Alt Tab">Alt+Tab</button>
+      <button type="button" data-combo="win+d" aria-label="Show desktop, Win D">Desktop</button>
+      <button type="button" data-key="win" aria-label="Start menu">Start</button>
+      <span class="sep"></span>
+      <button type="button" data-key="f5">F5</button>
+      <button type="button" data-key="f11">F11</button>
+    </div>
+    <div id="toolbar" class="bar" role="toolbar" aria-label="Remote controls">
+      <button id="kbBtn" type="button" aria-pressed="false" aria-label="Keyboard and special keys">&#9000; Keys</button>
+      <button id="mouseBtn" type="button" aria-pressed="false" aria-label="Touchpad mode">Touchpad</button>
+      <button id="rcBtn" type="button" aria-pressed="false" aria-label="Right-click on next tap">Right-click</button>
+      <button id="dragBtn" type="button" aria-pressed="false" aria-label="Drag mode">Drag</button>
+      <button id="zoomBtn" type="button" aria-label="Zoom">1.0x</button>
+      <button id="modeBtn" type="button" aria-pressed="false" aria-label="Move the zoomed view">Pan</button>
+      <button id="pasteBtn" type="button" aria-label="Paste phone clipboard on PC">Paste to PC</button>
+      <button id="copyBtn" type="button" aria-label="Copy PC clipboard to phone">Copy from PC</button>
+      <button id="monBtn" type="button" aria-label="Switch monitor" hidden>Screen 1/1</button>
+      <button id="setBtn" type="button" aria-pressed="false" aria-label="Stream settings">&#9881;</button>
+      <button id="endBtn" type="button" aria-label="End remote session">End</button>
+    </div>
+  </div>
+  <div id="tapDot" aria-hidden="true"></div>
   <svg id="cursor" viewBox="0 0 24 24" aria-hidden="true">
     <path d="M4 2 L4 19 L9 14 L12.5 21.5 L15 20.5 L11.5 13 L18.5 13 Z" fill="#fff" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/>
   </svg>
-  <input id="ime" autocomplete="off" autocapitalize="off" spellcheck="false" />
+  <input id="ime" aria-label="Type on the PC" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="enter" />
 <script>
 (function(){
-  var stage = document.getElementById('stage');
-  var canvas = document.getElementById('view');
+  'use strict';
+  function $(id) { return document.getElementById(id); }
+  var canvas = $('view');
   var ctx = canvas.getContext('2d');
-  var connEl = document.getElementById('conn');
-  var fpsEl = document.getElementById('fps');
-  var statusEl = document.getElementById('status');
-  var slider = document.getElementById('slider');
-  var fpsSel = document.getElementById('fpsSel');
-  var kbBtn = document.getElementById('kbBtn');
-  var rcBtn = document.getElementById('rcBtn');
-  var dragBtn = document.getElementById('dragBtn');
-  var mouseBtn = document.getElementById('mouseBtn');
-  var zoomBtn = document.getElementById('zoomBtn');
-  var modeBtn = document.getElementById('modeBtn');
-  var cursorEl = document.getElementById('cursor');
-  var padSurface = document.getElementById('padSurface');
-  var stopBtn = document.getElementById('stopBtn');
-  var ime = document.getElementById('ime');
+  var connEl = $('conn'), meterEl = $('meter'), statusText = $('statusText');
+  var slider = $('slider'), fpsSel = $('fpsSel'), widthSel = $('widthSel');
+  var kbBtn = $('kbBtn'), rcBtn = $('rcBtn'), dragBtn = $('dragBtn'), mouseBtn = $('mouseBtn');
+  var zoomBtn = $('zoomBtn'), modeBtn = $('modeBtn'), monBtn = $('monBtn'), setBtn = $('setBtn');
+  var pasteBtn = $('pasteBtn'), copyBtn = $('copyBtn'), endBtn = $('endBtn');
+  var keyrow = $('keyrow'), settings = $('settings');
+  var cursorEl = $('cursor'), padSurface = $('padSurface'), tapDot = $('tapDot'), ime = $('ime');
+  var clipPanel = $('clipPanel'), clipText = $('clipText');
 
   var vw = 1280, vh = 720;
-  var frameCount = 0, frameWindow = Date.now();
-  var rightClickMode = false;
-  var renderBusy = false;
-  var queuedData = null;
-  var viewZoom = 1.0;
-  var viewPanX = 0;
-  var viewPanY = 0;
-  var panMode = false;
-  var panDrag = null;
+  var frameCount = 0, frameWindow = Date.now(), shownFps = 0;
+  var rttMs = null, lastStats = {};
+  var stopped = false;
+  var lastFrame = null;           // last decoded frame, kept to redraw on zoom/pan
+  var redrawQueued = false;
+  var rightClickMode = false, dragMode = false, mouseMode = false, panMode = false;
+  var renderBusy = false, queuedData = null;
+  var viewZoom = 1.0, viewPanX = 0, viewPanY = 0, panDrag = null;
   var ZOOM_STEPS = [1.0, 1.5, 2.0, 3.0];
-  var dragMode = false;
-  var mouseMode = false;
+  var monitor = 1, monitorCount = 1, hostW = 0, hostH = 0;
+  var mods = {ctrl:false, alt:false, shift:false, win:false};
   var curNorm = {x:0.5, y:0.5};
-  var padTouch = null;
-  var padMouseDrag = null;
-  var padTwoFingerY = 0;
-  var padScrollCarryY = 0;
-  var padLongTimer = null;
-  var PAD_GAIN = 1.35;
-  var PAD_MAX_STEP = 60;
-  var padDeltaX = 0;
-  var padDeltaY = 0;
-  var padFlushQueued = false;
-  var TOUCH_SCROLL_THRESHOLD = 14;
-  var TOUCH_SCROLL_UNIT = 120;
+  var LONG_PRESS_MS = 450, DRAG_THRESHOLD = 8, PINCH_THRESHOLD = 18;
+  var TOUCH_SCROLL_THRESHOLD = 14, TOUCH_SCROLL_UNIT = 120;
+  var PAD_GAIN = 1.35, PAD_MAX_STEP = 60;
+  var DOUBLE_TAP_MS = 400, DOUBLE_TAP_PX = 28;
 
+  // ── Telegram Mini App ─────────────────────────────────────────────
+  // Talk to Telegram directly (no external script): keep the app full height,
+  // stop a downward drag from closing it, and confirm before closing.
+  var inTelegram = !!(window.TelegramWebviewProxy || /tgWebApp/.test(location.hash));
+  function tgPost(type, data) {
+    if (!inTelegram) return;
+    var payload = JSON.stringify(data || {});
+    try {
+      if (window.TelegramWebviewProxy && window.TelegramWebviewProxy.postEvent) {
+        window.TelegramWebviewProxy.postEvent(type, payload);
+      } else if (window.parent && window.parent !== window) {
+        window.parent.postMessage(JSON.stringify({eventType:type, eventData:data || {}}), '*');
+      }
+    } catch (e) {}
+  }
+  tgPost('web_app_ready');
+  tgPost('web_app_expand');
+  tgPost('web_app_setup_swipe_behavior', {allow_vertical_swipe:false});
+  tgPost('web_app_setup_closing_behavior', {need_confirmation:true});
+
+  function haptic(kind) {
+    if (inTelegram) {
+      if (kind === 'heavy') tgPost('web_app_trigger_haptic_feedback', {type:'impact', impact_style:'medium'});
+      else tgPost('web_app_trigger_haptic_feedback', {type:'impact', impact_style:'light'});
+    } else if (navigator.vibrate) {
+      try { navigator.vibrate(kind === 'heavy' ? 25 : 8); } catch (e) {}
+    }
+  }
+
+  // ── Keep the phone screen on while viewing ────────────────────────
+  var wakeLock = null;
+  function requestWakeLock() {
+    if (!navigator.wakeLock || wakeLock || document.hidden) return;
+    navigator.wakeLock.request('screen').then(function(lock){
+      wakeLock = lock;
+      lock.addEventListener('release', function(){ wakeLock = null; });
+    }, function(){});
+  }
+
+  // ── Saved settings ────────────────────────────────────────────────
+  function loadSetting(name, fallback) {
+    try { var v = localStorage.getItem('pda_' + name); return v === null ? fallback : v; } catch (e) { return fallback; }
+  }
+  function saveSetting(name, value) { try { localStorage.setItem('pda_' + name, String(value)); } catch (e) {} }
+  slider.value = loadSetting('quality', slider.value);
+  fpsSel.value = loadSetting('fps', fpsSel.value);
+  widthSel.value = loadSetting('width', widthSel.value);
+
+  // ── Layout ────────────────────────────────────────────────────────
   function resize() {
     var ar = vw / vh;
     var cw = window.innerWidth, ch = window.innerHeight;
-    if (cw / ch > ar) { canvas.style.height = ch + 'px'; canvas.style.width = (ch*ar) + 'px'; }
-    else { canvas.style.width = cw + 'px'; canvas.style.height = (cw/ar) + 'px'; }
+    if (cw / ch > ar) { canvas.style.height = ch + 'px'; canvas.style.width = (ch * ar) + 'px'; }
+    else { canvas.style.width = cw + 'px'; canvas.style.height = (cw / ar) + 'px'; }
   }
-  window.addEventListener('resize', resize);
+  window.addEventListener('resize', function(){ resize(); queueRedraw(); });
   resize();
 
+  var statusTimer = null;
   function showStatus(txt) {
-    statusEl.textContent = txt || '';
-    if (txt) setTimeout(function(){ if (statusEl.textContent === txt) statusEl.textContent = ''; }, 3500);
+    statusText.textContent = txt || '';
+    clearTimeout(statusTimer);
+    if (txt) statusTimer = setTimeout(function(){ statusText.textContent = ''; }, 3000);
   }
 
-  function clamp(v, lo, hi) {
-    return Math.max(lo, Math.min(hi, v));
-  }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
+  function setPressed(btn, on) { btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+
+  function flashTap(clientX, clientY, hold) {
+    tapDot.style.left = clientX + 'px';
+    tapDot.style.top = clientY + 'px';
+    tapDot.classList.remove('go', 'hold');
+    if (hold) { tapDot.classList.add('hold'); return; }
+    void tapDot.offsetWidth;  // restart the animation
+    tapDot.classList.add('go');
+  }
+  function clearHoldDot() { tapDot.classList.remove('hold'); }
+
+  // ── Viewport (zoom and pan) ───────────────────────────────────────
   function getViewport() {
-    var srcW = vw / viewZoom;
-    var srcH = vh / viewZoom;
-    var maxX = Math.max(0, vw - srcW);
-    var maxY = Math.max(0, vh - srcH);
-    viewPanX = clamp(viewPanX, 0, maxX);
-    viewPanY = clamp(viewPanY, 0, maxY);
+    var srcW = vw / viewZoom, srcH = vh / viewZoom;
+    viewPanX = clamp(viewPanX, 0, Math.max(0, vw - srcW));
+    viewPanY = clamp(viewPanY, 0, Math.max(0, vh - srcH));
     return {x:viewPanX, y:viewPanY, w:srcW, h:srcH};
   }
 
-  function setZoom(nextZoom) {
-    nextZoom = clamp(nextZoom, 1.0, 3.0);
-    var oldVp = getViewport();
-    var cx = oldVp.x + oldVp.w / 2;
-    var cy = oldVp.y + oldVp.h / 2;
-    viewZoom = nextZoom;
-    viewPanX = cx - (vw / viewZoom) / 2;
-    viewPanY = cy - (vh / viewZoom) / 2;
-    getViewport();
-    updateZoomUi();
-  }
-
-  function updateZoomUi() {
-    if (viewZoom <= 1.0001) {
-      viewZoom = 1.0;
-      panMode = false;
-      viewPanX = 0;
-      viewPanY = 0;
-    }
-    zoomBtn.textContent = 'zoom ' + viewZoom.toFixed(1) + 'x';
-    modeBtn.textContent = panMode ? 'view pan on' : 'view pan off';
-    modeBtn.disabled = viewZoom <= 1.0001;
-  }
-
-  function clearPadLong() {
-    if (padLongTimer) {
-      clearTimeout(padLongTimer);
-      padLongTimer = null;
-    }
-  }
-
-  function updateDragUi() {
-    dragBtn.textContent = dragMode ? 'drag on' : 'drag off';
-  }
-
-  function emitScroll(amount) {
-    amount = amount | 0;
-    if (!amount) return;
-    send({type:'scroll', dy: amount});
-  }
-
-  function consumeScrollCarry(deltaY, currentCarry) {
-    currentCarry += deltaY;
-    var steps = 0;
-    if (currentCarry >= TOUCH_SCROLL_THRESHOLD) {
-      steps = Math.floor(currentCarry / TOUCH_SCROLL_THRESHOLD);
-    } else if (currentCarry <= -TOUCH_SCROLL_THRESHOLD) {
-      steps = Math.ceil(currentCarry / TOUCH_SCROLL_THRESHOLD);
-    }
-    if (!steps) return {carry: currentCarry, amount: 0};
-
-    steps = clamp(steps, -6, 6);
-    currentCarry -= steps * TOUCH_SCROLL_THRESHOLD;
-    return {carry: currentCarry, amount: steps * TOUCH_SCROLL_UNIT};
-  }
-
-  function desktopWheelAmount(deltaY) {
-    if (!deltaY) return 0;
-    var steps = Math.max(1, Math.min(8, Math.round(Math.abs(deltaY) / 48)));
-    return (deltaY > 0 ? -1 : 1) * steps * TOUCH_SCROLL_UNIT;
-  }
-
-  function updateCursorOverlay() {
-    if (!mouseMode) { cursorEl.classList.remove('show'); return; }
-    // Map host-normalized cursor into the currently displayed viewport, so the
-    // overlay stays correct when the view is zoomed or panned.
-    var vp = getViewport();
-    var fx = (clamp(curNorm.x, 0, 1) * vw - vp.x) / vp.w;
-    var fy = (clamp(curNorm.y, 0, 1) * vh - vp.y) / vp.h;
-    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) {
-      cursorEl.classList.remove('show');
-      return;
-    }
-    var rect = canvas.getBoundingClientRect();
-    var x = rect.left + fx * rect.width;
-    var y = rect.top + fy * rect.height;
-    cursorEl.style.transform = 'translate(' + x + 'px,' + y + 'px)';
-    cursorEl.classList.add('show');
-  }
-
-  function updateMouseUi() {
-    mouseBtn.textContent = mouseMode ? 'mouse pad on' : 'mouse pad off';
-    if (mouseMode) {
-      // Whole viewport (incl. letterbox margins) becomes a trackpad via the
-      // overlay. Fetch the real cursor position so the arrow appears at once
-      // (relmove 0,0 makes the host echo it back).
-      padSurface.classList.add('show');
-      send({type:'relmove', dx:0, dy:0, gain:1});
-      updateCursorOverlay();
-    } else {
-      padSurface.classList.remove('show');
-      cursorEl.classList.remove('show');
-      padTouch = null;
-      padMouseDrag = null;
-      padDeltaX = 0;
-      padDeltaY = 0;
-      padScrollCarryY = 0;
-      padFlushQueued = false;
-      clearPadLong();
-    }
-  }
-
-  function queuePadMove(dx, dy) {
-    padDeltaX += dx;
-    padDeltaY += dy;
-    if (padFlushQueued) return;
-    padFlushQueued = true;
-
-    var flush = function() {
-      padFlushQueued = false;
-      var outDx = padDeltaX;
-      var outDy = padDeltaY;
-      padDeltaX = 0;
-      padDeltaY = 0;
-      if (Math.abs(outDx) < 0.05 && Math.abs(outDy) < 0.05) return;
-      outDx = clamp(outDx, -PAD_MAX_STEP, PAD_MAX_STEP);
-      outDy = clamp(outDy, -PAD_MAX_STEP, PAD_MAX_STEP);
-      send({type:'relmove', dx: outDx, dy: outDy, gain: PAD_GAIN});
-      // Predict the overlay forward so it tracks the finger without waiting
-      // for the host echo; relmove deltas are host pixels after gain.
-      if (vw > 0 && vh > 0) {
-        curNorm.x = clamp(curNorm.x + (outDx * PAD_GAIN) / vw, 0, 1);
-        curNorm.y = clamp(curNorm.y + (outDy * PAD_GAIN) / vh, 0, 1);
-        updateCursorOverlay();
-      }
-      if (Math.abs(padDeltaX) >= 0.05 || Math.abs(padDeltaY) >= 0.05) {
-        queuePadMove(0, 0);
-      }
-    };
-
-    if (window.requestAnimationFrame) window.requestAnimationFrame(flush);
-    else setTimeout(flush, 16);
-  }
-
-  // ── Mouse-pad gestures (whole canvas acts as a laptop touchpad) ──
-  // One finger drag → relative pointer move. Tap → left click. Long-press
-  // tap → right click. Two fingers → scroll. The host cursor is rendered by
-  // the synthetic overlay (#cursor) since mss frames don't include it.
-  function padGestureStart(e) {
-    clearPadLong();
-    if (e.touches.length === 1) {
-      padTouch = {x:e.touches[0].clientX, y:e.touches[0].clientY, moved:false, t:Date.now()};
-      padLongTimer = setTimeout(function(){
-        if (padTouch && !padTouch.moved) {
-          padTouch.longPressReady = true;
-          showStatus('Release for right-click');
-        }
-      }, LONG_PRESS_MS);
-    } else if (e.touches.length === 2) {
-      padTouch = null;
-      padTwoFingerY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-      padScrollCarryY = 0;
-    }
-  }
-
-  function padGestureMove(e) {
-    if (e.touches.length === 2) {
-      clearPadLong();
-      var midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-      var scroll = consumeScrollCarry(midY - padTwoFingerY, padScrollCarryY);
-      padScrollCarryY = scroll.carry;
-      emitScroll(scroll.amount);
-      padTwoFingerY = midY;
-      return;
-    }
-    if (!padTouch || e.touches.length !== 1) return;
-    var t = e.touches[0];
-    var dx = t.clientX - padTouch.x;
-    var dy2 = t.clientY - padTouch.y;
-    if (Math.abs(dx) > 0.5 || Math.abs(dy2) > 0.5) {
-      // Pointer acceleration: fast flicks travel farther, slow drags stay
-      // precise — same feel as a laptop trackpad.
-      var accel = 1 + Math.min(2.5, Math.hypot(dx, dy2) / 6);
-      queuePadMove(dx * accel, dy2 * accel);
-      padTouch.x = t.clientX;
-      padTouch.y = t.clientY;
-      if (Math.hypot(dx, dy2) > 2) {
-        padTouch.moved = true;
-        clearPadLong();
-      }
-    }
-  }
-
-  function padGestureEnd() {
-    clearPadLong();
-    if (padTouch && !padTouch.moved && (Date.now() - padTouch.t) >= LONG_PRESS_MS) {
-      send({type:'pointer_click', button:'right'});
-    } else if (padTouch && !padTouch.moved) {
-      var btn = rightClickMode ? 'right' : 'left';
-      send({type:'pointer_click', button:btn});
-      if (rightClickMode) { rightClickMode = false; rcBtn.textContent = 'right click'; }
-    }
-    padTouch = null;
-    padScrollCarryY = 0;
-  }
-
-  // The overlay is shown only in mouse-pad mode and covers the whole viewport
-  // (video + black letterbox margins), so the pointer can be driven from
-  // anywhere on screen — not just inside the streamed area.
-  padSurface.addEventListener('touchstart', function(e){ e.preventDefault(); padGestureStart(e); }, {passive:false});
-  padSurface.addEventListener('touchmove', function(e){ e.preventDefault(); padGestureMove(e); }, {passive:false});
-  padSurface.addEventListener('touchend', function(e){ e.preventDefault(); padGestureEnd(); }, {passive:false});
-  padSurface.addEventListener('touchcancel', function(e){ e.preventDefault(); clearPadLong(); padTouch = null; padScrollCarryY = 0; }, {passive:false});
-  padSurface.addEventListener('contextmenu', function(e){ e.preventDefault(); });
-  padSurface.addEventListener('mousedown', function(e){ e.preventDefault(); padMouseDrag = {x:e.clientX, y:e.clientY, moved:false}; });
-  padSurface.addEventListener('mousemove', function(e){
-    if (!padMouseDrag) return;
-    var dx = e.clientX - padMouseDrag.x;
-    var dy = e.clientY - padMouseDrag.y;
-    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
-      var accel = 1 + Math.min(2.5, Math.hypot(dx, dy) / 6);
-      queuePadMove(dx * accel, dy * accel);
-      padMouseDrag.x = e.clientX;
-      padMouseDrag.y = e.clientY;
-      padMouseDrag.moved = true;
-    }
-  });
-  padSurface.addEventListener('mouseup', function(e){
-    if (!padMouseDrag) return;
-    if (!padMouseDrag.moved) {
-      var b = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
-      send({type:'pointer_click', button:b});
-    }
-    padMouseDrag = null;
-  });
-  padSurface.addEventListener('mouseleave', function(){ padMouseDrag = null; });
-  padSurface.addEventListener('wheel', function(e){ e.preventDefault(); emitScroll(desktopWheelAmount(e.deltaY)); }, {passive:false});
-
-  // ── Video WebSocket ──────────────────────────────────────────────
-  function drawFrameImage(image) {
-    vw = image.naturalWidth || image.width || vw;
-    vh = image.naturalHeight || image.height || vh;
-    if (canvas.width !== vw || canvas.height !== vh) {
-      canvas.width = vw;
-      canvas.height = vh;
-    }
-    var vp = getViewport();
-    resize();
-    ctx.drawImage(image, vp.x, vp.y, vp.w, vp.h, 0, 0, vw, vh);
-    if (mouseMode) updateCursorOverlay();
-    frameCount++;
-    var now = Date.now();
-    if (now - frameWindow >= 1000) {
-      fpsEl.textContent = frameCount + ' fps';
-      frameCount = 0; frameWindow = now;
-    }
-  }
-
-  function drawFrameBlob(blob, done) {
-    if (window.createImageBitmap) {
-      createImageBitmap(blob).then(
-        function(bitmap){
-          drawFrameImage(bitmap);
-          if (bitmap.close) bitmap.close();
-          done();
-        },
-        function(){
-          showStatus('Frame decode failed');
-          done();
-        }
-      );
-      return;
-    }
-
-    var url = URL.createObjectURL(blob);
-    var tmp = new Image();
-    tmp.onload = function() {
-      drawFrameImage(tmp);
-      URL.revokeObjectURL(url);
-      done();
-    };
-    tmp.onerror = function() {
-      URL.revokeObjectURL(url);
-      showStatus('Frame decode failed');
-      done();
-    };
-    tmp.src = url;
-  }
-
-  function pumpFrames() {
-    if (renderBusy || !queuedData) return;
-    renderBusy = true;
-    var data = queuedData;
-    queuedData = null;
-    var blob = new Blob([data], {type:'image/jpeg'});
-    drawFrameBlob(blob, function(){
-      renderBusy = false;
-      if (queuedData) pumpFrames();
-    });
-  }
-
-  var videoWs;
-  function connectVideo() {
-    var proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    videoWs = new WebSocket(proto + '://' + location.host + '/ws/video');
-    videoWs.binaryType = 'arraybuffer';
-    videoWs.onopen = function(){ connEl.textContent = 'live'; };
-    videoWs.onclose = function(){ connEl.textContent = 'offline'; setTimeout(connectVideo, 2000); };
-    videoWs.onerror = function(){ connEl.textContent = 'error'; };
-    videoWs.onmessage = function(ev) {
-      queuedData = ev.data;
-      pumpFrames();
-    };
-  }
-  connectVideo();
-
-  // ── Input WebSocket ──────────────────────────────────────────────
-  var inputWs;
-  function connectInput() {
-    var proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    inputWs = new WebSocket(proto + '://' + location.host + '/ws/input');
-    inputWs.onopen = function(){ sendConfig(); };
-    inputWs.onclose = function(){ setTimeout(connectInput, 2000); };
-    inputWs.onmessage = function(ev){
-      try {
-        var data = JSON.parse(ev.data);
-        if (data && data.type === 'status' && data.message === 'failsafe') {
-          showStatus('pyautogui fail-safe - move cursor away from corner');
-        } else if (data && data.type === 'cursor') {
-          // Reconcile the predicted overlay to the real host cursor position.
-          curNorm.x = data.x;
-          curNorm.y = data.y;
-          if (mouseMode) updateCursorOverlay();
-        }
-      } catch (e) {}
-    };
-  }
-  connectInput();
-
-  function send(ev) {
-    if (!inputWs || inputWs.readyState !== 1) return;
-    try { inputWs.send(JSON.stringify(ev)); } catch(e) {}
-  }
-
-  function sendConfig() {
-    send({type:'config', quality: parseInt(slider.value, 10)});
-  }
-
-  function sendFpsConfig() {
-    send({type:'config', fps: parseInt(fpsSel.value, 10)});
-  }
-
-  // ── Touch → mouse translation ─────────────────────────────────────
-  function normalized(evt) {
-    var rect = canvas.getBoundingClientRect();
-    var t = evt.touches ? (evt.touches[0] || evt.changedTouches[0]) : evt;
-    var x = (t.clientX - rect.left) / rect.width;
-    var y = (t.clientY - rect.top) / rect.height;
-    x = Math.max(0, Math.min(1, x));
-    y = Math.max(0, Math.min(1, y));
-    return {x:x, y:y};
-  }
-
-  function remoteNormalized(evt) {
-    var n = normalized(evt);
-    var vp = getViewport();
-    var x = clamp((vp.x + (n.x * vp.w)) / vw, 0, 1);
-    var y = clamp((vp.y + (n.y * vp.h)) / vh, 0, 1);
-    return {x:x, y:y};
-  }
-
-  var touchStart = null;
-  var longPressTimer = null;
-  var dragging = false;
-  var twoFinger = false;
-  var twoFingerY = 0;
-  var scrollCarryY = 0;
-  var twoFingerMode = null;   // 'pinch' | 'scroll' | null (undecided)
-  var pinchStartDist = 0;
-  var pinchStartZoom = 1.0;
-  var pinchFocus = {x:0.5, y:0.5};
-  var LONG_PRESS_MS = 500;
-  var DRAG_THRESHOLD = 8; // px
-  var PINCH_THRESHOLD = 18; // px change in finger spread before zooming
-
-  function touchDist(e) {
-    var dx = e.touches[0].clientX - e.touches[1].clientX;
-    var dy = e.touches[0].clientY - e.touches[1].clientY;
-    return Math.hypot(dx, dy);
-  }
-
-  function touchMidY(e) {
-    return (e.touches[0].clientY + e.touches[1].clientY) / 2;
-  }
-
-  function touchFocusNorm(e) {
-    var rect = canvas.getBoundingClientRect();
-    var mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-    var my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-    return {
-      x: clamp((mx - rect.left) / Math.max(1, rect.width), 0, 1),
-      y: clamp((my - rect.top) / Math.max(1, rect.height), 0, 1)
-    };
-  }
-
-  // Zoom toward a focal display point so the pixel under the fingers stays put.
   function setZoomAt(nextZoom, focus) {
     nextZoom = clamp(nextZoom, 1.0, 3.0);
     if (Math.abs(nextZoom - viewZoom) < 0.001) return;
     var vp = getViewport();
-    var srcX = vp.x + focus.x * vp.w;
-    var srcY = vp.y + focus.y * vp.h;
+    var srcX = vp.x + focus.x * vp.w, srcY = vp.y + focus.y * vp.h;
     viewZoom = nextZoom;
     viewPanX = srcX - focus.x * (vw / viewZoom);
     viewPanY = srcY - focus.y * (vh / viewZoom);
     getViewport();
     updateZoomUi();
+    queueRedraw();
   }
 
-  function clearDesktopLongPress() {
-    if (longPressTimer) {
-      clearTimeout(longPressTimer);
-      longPressTimer = null;
+  function updateZoomUi() {
+    if (viewZoom <= 1.0001) { viewZoom = 1.0; panMode = false; viewPanX = 0; viewPanY = 0; }
+    zoomBtn.textContent = viewZoom.toFixed(1) + 'x';
+    zoomBtn.setAttribute('aria-label', 'Zoom, now ' + viewZoom.toFixed(1) + ' times');
+    setPressed(modeBtn, panMode);
+    modeBtn.disabled = viewZoom <= 1.0001;
+  }
+
+  // ── Drawing ───────────────────────────────────────────────────────
+  function draw() {
+    if (!lastFrame) return;
+    if (canvas.width !== vw || canvas.height !== vh) { canvas.width = vw; canvas.height = vh; resize(); }
+    var vp = getViewport();
+    ctx.drawImage(lastFrame, vp.x, vp.y, vp.w, vp.h, 0, 0, vw, vh);
+    if (mouseMode) updateCursorOverlay();
+  }
+
+  // Zoom and pan redraw the last frame at once; a still screen sends no new
+  // frames, so waiting for one made zooming look frozen.
+  function queueRedraw() {
+    if (redrawQueued) return;
+    redrawQueued = true;
+    requestAnimationFrame(function(){ redrawQueued = false; draw(); });
+  }
+
+  function setFrame(image, width, height) {
+    if (lastFrame && lastFrame !== image && lastFrame.close) lastFrame.close();
+    lastFrame = image;
+    vw = width || vw;
+    vh = height || vh;
+    draw();
+    frameCount++;
+  }
+
+  function decodeFrame(data, done) {
+    var blob = new Blob([data], {type:'image/jpeg'});
+    if (window.createImageBitmap) {
+      createImageBitmap(blob).then(function(bitmap){
+        setFrame(bitmap, bitmap.width, bitmap.height);
+        done();
+      }, function(){ done(); });
+      return;
     }
+    var url = URL.createObjectURL(blob);
+    var img = new Image();
+    img.onload = function(){ URL.revokeObjectURL(url); setFrame(img, img.naturalWidth, img.naturalHeight); done(); };
+    img.onerror = function(){ URL.revokeObjectURL(url); done(); };
+    img.src = url;
   }
 
-  function resetDesktopTouchState() {
-    clearDesktopLongPress();
-    touchStart = null;
-    dragging = false;
-    twoFinger = false;
-    scrollCarryY = 0;
+  // Only the newest frame is decoded; older ones that arrive while decoding
+  // are dropped so the picture never falls behind the PC.
+  function pumpFrames() {
+    if (renderBusy || !queuedData) return;
+    renderBusy = true;
+    var data = queuedData;
+    queuedData = null;
+    decodeFrame(data, function(){ renderBusy = false; if (queuedData) pumpFrames(); });
+  }
+
+  function updateMeter() {
+    var parts = [];
+    if (rttMs !== null) parts.push(Math.round(rttMs) + ' ms');
+    parts.push(shownFps + ' fps');
+    if (lastStats.frame_kb) parts.push(Math.round(lastStats.frame_kb) + ' KB');
+    if (lastStats.quality) parts.push('q' + Math.round(lastStats.quality));
+    meterEl.textContent = parts.join(' · ');
+  }
+  setInterval(function(){
+    var now = Date.now();
+    shownFps = Math.round(frameCount * 1000 / Math.max(1, now - frameWindow));
+    frameCount = 0; frameWindow = now;
+    updateMeter();
+  }, 1000);
+
+  // ── Video WebSocket ───────────────────────────────────────────────
+  var videoWs = null, videoRetry = 0;
+  function setConn(text, cls) { connEl.textContent = text; connEl.className = 'pill' + (cls ? ' ' + cls : ''); }
+  function connectVideo() {
+    if (stopped || document.hidden || videoWs) return;
+    var proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    var ws = new WebSocket(proto + '://' + location.host + '/ws/video');
+    videoWs = ws;
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = function(){ videoRetry = 0; setConn('live', 'live'); };
+    ws.onclose = function(){
+      if (videoWs === ws) videoWs = null;
+      if (stopped) return;
+      if (document.hidden) { setConn('paused'); return; }
+      setConn('reconnecting...', 'bad');
+      videoRetry = Math.min(videoRetry + 1, 4);
+      setTimeout(connectVideo, videoRetry === 1 ? 300 : 1000 * (videoRetry - 1));
+    };
+    ws.onmessage = function(ev){ queuedData = ev.data; pumpFrames(); };
+  }
+
+  // ── Input WebSocket ───────────────────────────────────────────────
+  var inputWs = null, inputRetry = 0;
+  function connectInput() {
+    if (stopped || inputWs) return;
+    var proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    var ws = new WebSocket(proto + '://' + location.host + '/ws/input');
+    inputWs = ws;
+    ws.onopen = function(){ inputRetry = 0; sendConfig(); ping(); };
+    ws.onclose = function(){
+      if (inputWs === ws) inputWs = null;
+      if (stopped) return;
+      inputRetry = Math.min(inputRetry + 1, 4);
+      setTimeout(connectInput, inputRetry === 1 ? 300 : 1000 * (inputRetry - 1));
+    };
+    ws.onmessage = function(ev){
+      var data;
+      try { data = JSON.parse(ev.data); } catch (e) { return; }
+      if (!data) return;
+      if (data.type === 'cursor') {
+        curNorm.x = data.x; curNorm.y = data.y;
+        if (mouseMode) updateCursorOverlay();
+      } else if (data.type === 'pong') {
+        if (typeof data.t === 'number') rttMs = performance.now() - data.t;
+        lastStats = data.stats || {};
+        monitor = data.monitor || 1;
+        monitorCount = data.monitors || 1;
+        if (data.screen && data.screen.length === 2) { hostW = data.screen[0]; hostH = data.screen[1]; }
+        monBtn.hidden = monitorCount < 2;
+        monBtn.textContent = 'Screen ' + monitor + '/' + monitorCount;
+        updateMeter();
+      } else if (data.type === 'clipboard') {
+        onClipboardFromPc(data);
+      } else if (data.type === 'clipboard_set') {
+        showStatus(data.ok ? (data.pasted ? 'Pasted on PC' : 'Copied to PC clipboard') : 'Could not reach the PC clipboard');
+      } else if (data.type === 'status' && data.message === 'failsafe') {
+        showStatus('Pointer is in a screen corner (safety stop). Move it away and try again.');
+      }
+    };
+  }
+
+  function send(ev) {
+    if (!inputWs || inputWs.readyState !== 1) return false;
+    try { inputWs.send(JSON.stringify(ev)); return true; } catch (e) { return false; }
+  }
+  function ping() { send({type:'ping', t: performance.now()}); }
+  setInterval(function(){ if (!document.hidden) ping(); }, 2000);
+
+  function sendConfig() {
+    send({type:'config', quality: parseInt(slider.value, 10), fps: parseInt(fpsSel.value, 10), width: parseInt(widthSel.value, 10)});
+  }
+
+  // Pause the stream while the page is hidden (phone locked, app switched)
+  // so the PC stops capturing, and resume at once on return.
+  document.addEventListener('visibilitychange', function(){
+    if (document.hidden) {
+      if (videoWs) { try { videoWs.close(); } catch (e) {} }
+    } else if (!stopped) {
+      requestWakeLock();
+      connectVideo();
+      connectInput();
+      ping();
+    }
+  });
+
+  connectVideo();
+  connectInput();
+  requestWakeLock();
+
+  // ── Coordinates ───────────────────────────────────────────────────
+  function point(evt) {
+    var t = evt.touches ? (evt.touches[0] || evt.changedTouches[0]) : evt;
+    return {cx:t.clientX, cy:t.clientY};
+  }
+  function remoteAt(cx, cy) {
+    var rect = canvas.getBoundingClientRect();
+    var nx = clamp((cx - rect.left) / Math.max(1, rect.width), 0, 1);
+    var ny = clamp((cy - rect.top) / Math.max(1, rect.height), 0, 1);
+    var vp = getViewport();
+    return {x: clamp((vp.x + nx * vp.w) / vw, 0, 1), y: clamp((vp.y + ny * vp.h) / vh, 0, 1)};
+  }
+
+  // ── Scrolling ─────────────────────────────────────────────────────
+  function scrollSteps(delta, carry) {
+    carry += delta;
+    var steps = 0;
+    if (carry >= TOUCH_SCROLL_THRESHOLD) steps = Math.floor(carry / TOUCH_SCROLL_THRESHOLD);
+    else if (carry <= -TOUCH_SCROLL_THRESHOLD) steps = Math.ceil(carry / TOUCH_SCROLL_THRESHOLD);
+    if (!steps) return {carry:carry, amount:0};
+    steps = clamp(steps, -6, 6);
+    return {carry: carry - steps * TOUCH_SCROLL_THRESHOLD, amount: steps * TOUCH_SCROLL_UNIT};
+  }
+  // Natural scrolling: content follows the fingers, like on the phone.
+  function emitScroll(dy, dx) {
+    dy = dy | 0; dx = dx | 0;
+    if (!dy && !dx) return;
+    send({type:'scroll', dy: dy, dx: -dx});
+  }
+  function wheelAmount(delta) {
+    if (!delta) return 0;
+    var steps = Math.max(1, Math.min(8, Math.round(Math.abs(delta) / 48)));
+    return (delta > 0 ? -1 : 1) * steps * TOUCH_SCROLL_UNIT;
+  }
+
+  // ── Clicks (with double-click snapping) ───────────────────────────
+  // A second tap lands a few host pixels away from the first, which Windows
+  // won't count as a double-click. Reuse the first tap's position instead.
+  var lastTap = null;
+  function clickAt(pos, cx, cy, button) {
+    var now = Date.now();
+    if (button === 'left' && lastTap && now - lastTap.t < DOUBLE_TAP_MS &&
+        Math.hypot(cx - lastTap.cx, cy - lastTap.cy) < DOUBLE_TAP_PX) {
+      pos = lastTap.pos;
+      lastTap = null;
+    } else {
+      lastTap = button === 'left' ? {t:now, cx:cx, cy:cy, pos:pos} : null;
+    }
+    send({type:'click', x:pos.x, y:pos.y, button:button});
+    flashTap(cx, cy);
+    haptic(button === 'right' ? 'heavy' : 'light');
+  }
+
+  function consumeRightClickMode() {
+    if (!rightClickMode) return 'left';
+    rightClickMode = false;
+    setPressed(rcBtn, false);
+    return 'right';
+  }
+
+  // ── Direct touch on the screen ────────────────────────────────────
+  // Tap clicks where you touch. Long-press clicks right. Long-press then move
+  // drags (or swipe with Drag on). Two fingers scroll or pinch to zoom.
+  var touch = null, longTimer = null, dragging = false;
+  var two = null;
+
+  function clearLong() { if (longTimer) { clearTimeout(longTimer); longTimer = null; } }
+
+  function twoFingerState(e) {
+    var a = e.touches[0], b = e.touches[1];
+    var rect = canvas.getBoundingClientRect();
+    var mx = (a.clientX + b.clientX) / 2, my = (a.clientY + b.clientY) / 2;
+    return {
+      dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+      mx: mx, my: my,
+      focus: {x: clamp((mx - rect.left) / Math.max(1, rect.width), 0, 1), y: clamp((my - rect.top) / Math.max(1, rect.height), 0, 1)}
+    };
+  }
+
+  function startTwo(e) {
+    var s = twoFingerState(e);
+    two = {mode:null, startDist:s.dist, startZoom:viewZoom, focus:s.focus, x:s.mx, y:s.my, sx:s.mx, sy:s.my, carryX:0, carryY:0, t:Date.now()};
+  }
+
+  function moveTwo(e, allowPinch) {
+    if (!two || e.touches.length < 2) return;
+    var s = twoFingerState(e);
+    if (two.mode === null) {
+      var spread = Math.abs(s.dist - two.startDist);
+      var travel = Math.hypot(s.mx - two.sx, s.my - two.sy);
+      if (allowPinch && spread > PINCH_THRESHOLD && spread >= travel) two.mode = 'pinch';
+      else if (travel > TOUCH_SCROLL_THRESHOLD) two.mode = 'scroll';
+    }
+    if (two.mode === 'pinch') {
+      if (two.startDist > 0) setZoomAt(two.startZoom * (s.dist / two.startDist), two.focus);
+    } else if (two.mode === 'scroll') {
+      var sy = scrollSteps(s.my - two.y, two.carryY);
+      var sx = scrollSteps(s.mx - two.x, two.carryX);
+      two.carryY = sy.carry; two.carryX = sx.carry;
+      emitScroll(sy.amount, sx.amount);
+      two.x = s.mx; two.y = s.my;
+    }
   }
 
   canvas.addEventListener('touchstart', function(e){
+    e.preventDefault();
     if (panMode) {
-      e.preventDefault();
       if (e.touches.length === 1) {
-        var rect = canvas.getBoundingClientRect();
-        var vp = getViewport();
-        panDrag = {
-          cx: e.touches[0].clientX,
-          cy: e.touches[0].clientY,
-          panX: viewPanX,
-          panY: viewPanY,
-          srcW: vp.w,
-          srcH: vp.h,
-          rectW: Math.max(1, rect.width),
-          rectH: Math.max(1, rect.height),
-        };
+        var rect = canvas.getBoundingClientRect(), vp = getViewport();
+        panDrag = {cx:e.touches[0].clientX, cy:e.touches[0].clientY, panX:viewPanX, panY:viewPanY, srcW:vp.w, srcH:vp.h, rectW:Math.max(1, rect.width), rectH:Math.max(1, rect.height)};
+      } else if (e.touches.length === 2) {
+        panDrag = null; startTwo(e);
       }
       return;
     }
-
-    e.preventDefault();
-    clearDesktopLongPress();
-    if (e.touches.length === 2) {
-      twoFinger = true;
-      twoFingerMode = null;
-      twoFingerY = touchMidY(e);
-      pinchStartDist = touchDist(e);
-      pinchStartZoom = viewZoom;
-      pinchFocus = touchFocusNorm(e);
-      scrollCarryY = 0;
-      touchStart = null;
-      dragging = false;
+    clearLong();
+    if (e.touches.length >= 2) {
+      if (dragging && touch) send({type:'up', x:touch.last.x, y:touch.last.y, button:'left'});
+      touch = null; dragging = false; clearHoldDot();
+      startTwo(e);
       return;
     }
-    twoFinger = false;
-    var n = remoteNormalized(e);
-    touchStart = {
-      x:n.x,
-      y:n.y,
-      raw:{cx:e.touches[0].clientX, cy:e.touches[0].clientY},
-      t:Date.now(),
-      moved:false,
-      longPressReady:false
-    };
+    two = null;
+    var p = point(e), pos = remoteAt(p.cx, p.cy);
+    touch = {start:pos, last:pos, cx:p.cx, cy:p.cy, t:Date.now(), moved:false, held:false};
     dragging = false;
-    send({type:'move', x:n.x, y:n.y});
-    longPressTimer = setTimeout(function(){
-      if (touchStart && !touchStart.moved && !dragging && !twoFinger) {
-        touchStart.longPressReady = true;
-        showStatus('Release for right-click');
+    send({type:'move', x:pos.x, y:pos.y});
+    longTimer = setTimeout(function(){
+      if (touch && !touch.moved) {
+        touch.held = true;
+        flashTap(touch.cx, touch.cy, true);
+        haptic('heavy');
+        showStatus('Release to right-click, or move to drag');
       }
     }, LONG_PRESS_MS);
   }, {passive:false});
 
   canvas.addEventListener('touchmove', function(e){
-    if (panMode) {
-      e.preventDefault();
-      if (panDrag && e.touches.length === 1) {
-        var dx = e.touches[0].clientX - panDrag.cx;
-        var dy = e.touches[0].clientY - panDrag.cy;
-        viewPanX = panDrag.panX - (dx / panDrag.rectW) * panDrag.srcW;
-        viewPanY = panDrag.panY - (dy / panDrag.rectH) * panDrag.srcH;
-        getViewport();
-      }
-      return;
-    }
-
     e.preventDefault();
-    if (e.touches.length === 2) {
-      twoFinger = true;
-      clearDesktopLongPress();
-      var dist = touchDist(e);
-      var midY = touchMidY(e);
-      if (twoFingerMode === null) {
-        var distDelta = Math.abs(dist - pinchStartDist);
-        var moveDelta = Math.abs(midY - twoFingerY);
-        if (distDelta > PINCH_THRESHOLD && distDelta >= moveDelta) {
-          twoFingerMode = 'pinch';
-        } else if (moveDelta > TOUCH_SCROLL_THRESHOLD) {
-          twoFingerMode = 'scroll';
-        }
-      }
-      if (twoFingerMode === 'pinch') {
-        if (pinchStartDist > 0) {
-          setZoomAt(pinchStartZoom * (dist / pinchStartDist), pinchFocus);
-        }
-      } else if (twoFingerMode === 'scroll') {
-        var scroll = consumeScrollCarry(midY - twoFingerY, scrollCarryY);
-        scrollCarryY = scroll.carry;
-        emitScroll(scroll.amount);
-        twoFingerY = midY;
+    if (panMode) {
+      if (panDrag && e.touches.length === 1) {
+        var dx0 = e.touches[0].clientX - panDrag.cx, dy0 = e.touches[0].clientY - panDrag.cy;
+        viewPanX = panDrag.panX - (dx0 / panDrag.rectW) * panDrag.srcW;
+        viewPanY = panDrag.panY - (dy0 / panDrag.rectH) * panDrag.srcH;
+        queueRedraw();
+      } else if (e.touches.length === 2) {
+        moveTwo(e, true);
       }
       return;
     }
-    if (!touchStart) return;
-    var n = remoteNormalized(e);
-    var dx = e.touches[0].clientX - touchStart.raw.cx;
-    var dy2 = e.touches[0].clientY - touchStart.raw.cy;
-    if (Math.hypot(dx, dy2) > DRAG_THRESHOLD) {
-      touchStart.moved = true;
-      clearDesktopLongPress();
-    }
-    if (!dragMode) {
-      if (touchStart.moved) {
-        send({type:'move', x:n.x, y:n.y});
-      }
-      return;
-    }
-    if (!dragging) {
-      if (Math.hypot(dx, dy2) > DRAG_THRESHOLD) {
+    if (e.touches.length >= 2) { moveTwo(e, true); return; }
+    if (!touch) return;
+    var p = point(e), pos = remoteAt(p.cx, p.cy);
+    if (!touch.moved && Math.hypot(p.cx - touch.cx, p.cy - touch.cy) > DRAG_THRESHOLD) {
+      touch.moved = true;
+      clearLong();
+      if (touch.held || dragMode) {
         dragging = true;
-        send({type:'down', x:touchStart.x, y:touchStart.y, button:'left'});
+        clearHoldDot();
+        send({type:'down', x:touch.start.x, y:touch.start.y, button:'left'});
+        if (touch.held) showStatus('Dragging');
       }
     }
-    if (dragging) {
-      send({type:'move', x:n.x, y:n.y});
+    if (touch.moved) {
+      touch.last = pos;
+      send({type:'move', x:pos.x, y:pos.y});
     }
   }, {passive:false});
 
   canvas.addEventListener('touchend', function(e){
-    if (panMode) {
-      e.preventDefault();
-      panDrag = null;
-      return;
-    }
-
     e.preventDefault();
-    clearDesktopLongPress();
-    if (twoFinger) {
-      // Stay in two-finger mode until all fingers lift, so the leftover finger
-      // after a pinch/scroll doesn't fire a stray tap-click.
-      if (e.touches && e.touches.length > 0) return;
-      twoFinger = false;
-      twoFingerMode = null;
-      scrollCarryY = 0;
+    if (panMode) { if (!e.touches.length) { panDrag = null; two = null; } return; }
+    clearLong();
+    clearHoldDot();
+    if (two) {
+      // Wait until every finger is up so the last one doesn't click.
+      if (e.touches.length > 0) return;
+      // A quick two-finger tap is a right-click, as on a laptop touchpad.
+      if (two.mode === null && Date.now() - two.t < 300) {
+        clickAt(remoteAt(two.sx, two.sy), two.sx, two.sy, 'right');
+      }
+      two = null;
       return;
     }
-    if (!touchStart) return;
-    var n = remoteNormalized(e);
-    var heldMs = Date.now() - touchStart.t;
+    if (!touch) return;
     if (dragging) {
-      send({type:'up', x:n.x, y:n.y, button:'left'});
-    } else if (!touchStart.moved && heldMs >= LONG_PRESS_MS) {
-      send({type:'click', x:n.x, y:n.y, button:'right'});
-    } else {
-      var btn = rightClickMode ? 'right' : 'left';
-      send({type:'click', x:touchStart.x, y:touchStart.y, button:btn});
-      if (rightClickMode) { rightClickMode = false; rcBtn.textContent = 'right click'; }
+      send({type:'up', x:touch.last.x, y:touch.last.y, button:'left'});
+      haptic('light');
+    } else if (!touch.moved && touch.held) {
+      clickAt(touch.start, touch.cx, touch.cy, 'right');
+    } else if (!touch.moved) {
+      clickAt(touch.start, touch.cx, touch.cy, consumeRightClickMode());
     }
-    resetDesktopTouchState();
+    touch = null; dragging = false;
   }, {passive:false});
 
   canvas.addEventListener('touchcancel', function(e){
     e.preventDefault();
-    if (dragging && touchStart) {
-      send({type:'up', x:touchStart.x, y:touchStart.y, button:'left'});
-    }
-    resetDesktopTouchState();
+    if (dragging && touch) send({type:'up', x:touch.last.x, y:touch.last.y, button:'left'});
+    clearLong(); clearHoldDot();
+    touch = null; dragging = false; two = null; panDrag = null;
   }, {passive:false});
 
-  // ── Mouse fallback (desktop browsers) ───────────────────────────
+  // ── Touchpad mode ─────────────────────────────────────────────────
+  // The whole screen is a laptop touchpad: drag moves the pointer, tap
+  // clicks, long-press right-clicks, long-press then move drags, two
+  // fingers scroll, a two-finger tap right-clicks.
+  var pad = null, padLong = null, padDragging = false;
+  var padDX = 0, padDY = 0, padFlushQueued = false;
+
+  function updateCursorOverlay() {
+    if (!mouseMode) { cursorEl.classList.remove('show'); return; }
+    var vp = getViewport();
+    var fx = (clamp(curNorm.x, 0, 1) * vw - vp.x) / vp.w;
+    var fy = (clamp(curNorm.y, 0, 1) * vh - vp.y) / vp.h;
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) { cursorEl.classList.remove('show'); return; }
+    var rect = canvas.getBoundingClientRect();
+    cursorEl.style.transform = 'translate(' + (rect.left + fx * rect.width) + 'px,' + (rect.top + fy * rect.height) + 'px)';
+    cursorEl.classList.add('show');
+  }
+
+  function queuePadMove(dx, dy) {
+    padDX += dx; padDY += dy;
+    if (padFlushQueued) return;
+    padFlushQueued = true;
+    requestAnimationFrame(function(){
+      padFlushQueued = false;
+      var ox = clamp(padDX, -PAD_MAX_STEP, PAD_MAX_STEP), oy = clamp(padDY, -PAD_MAX_STEP, PAD_MAX_STEP);
+      padDX = 0; padDY = 0;
+      if (Math.abs(ox) < 0.05 && Math.abs(oy) < 0.05) return;
+      send({type:'relmove', dx:ox, dy:oy, gain:PAD_GAIN});
+      // Move the drawn pointer at once; the PC's echo corrects it after.
+      curNorm.x = clamp(curNorm.x + (ox * PAD_GAIN) / (hostW || vw), 0, 1);
+      curNorm.y = clamp(curNorm.y + (oy * PAD_GAIN) / (hostH || vh), 0, 1);
+      updateCursorOverlay();
+    });
+  }
+
+  function clearPadLong() { if (padLong) { clearTimeout(padLong); padLong = null; } }
+
+  padSurface.addEventListener('touchstart', function(e){
+    e.preventDefault();
+    clearPadLong();
+    if (e.touches.length >= 2) {
+      if (padDragging) { send({type:'up', button:'left'}); padDragging = false; }
+      pad = null; startTwo(e);
+      return;
+    }
+    two = null;
+    var t = e.touches[0];
+    pad = {x:t.clientX, y:t.clientY, sx:t.clientX, sy:t.clientY, moved:false, held:false, t:Date.now()};
+    padLong = setTimeout(function(){
+      if (pad && !pad.moved) {
+        pad.held = true;
+        haptic('heavy');
+        showStatus('Release to right-click, or move to drag');
+      }
+    }, LONG_PRESS_MS);
+  }, {passive:false});
+
+  padSurface.addEventListener('touchmove', function(e){
+    e.preventDefault();
+    if (e.touches.length >= 2) { moveTwo(e, false); return; }
+    if (!pad) return;
+    var t = e.touches[0];
+    var dx = t.clientX - pad.x, dy = t.clientY - pad.y;
+    if (!pad.moved && Math.hypot(t.clientX - pad.sx, t.clientY - pad.sy) > 3) {
+      pad.moved = true;
+      clearPadLong();
+      if (pad.held || dragMode) {
+        padDragging = true;
+        send({type:'down', button:'left'});
+      }
+    }
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+      // Pointer acceleration: fast flicks travel far, slow drags stay precise.
+      var accel = 1 + Math.min(2.5, Math.hypot(dx, dy) / 6);
+      queuePadMove(dx * accel, dy * accel);
+      pad.x = t.clientX; pad.y = t.clientY;
+    }
+  }, {passive:false});
+
+  padSurface.addEventListener('touchend', function(e){
+    e.preventDefault();
+    clearPadLong();
+    if (two) {
+      if (e.touches.length > 0) return;
+      if (two.mode === null && Date.now() - two.t < 300) {
+        send({type:'pointer_click', button:'right'});
+        haptic('heavy');
+      }
+      two = null;
+      return;
+    }
+    if (!pad) return;
+    if (padDragging) {
+      send({type:'up', button:'left'});
+      padDragging = false;
+    } else if (!pad.moved) {
+      var btn = pad.held ? 'right' : consumeRightClickMode();
+      send({type:'pointer_click', button:btn});
+      haptic(btn === 'right' ? 'heavy' : 'light');
+    }
+    pad = null;
+  }, {passive:false});
+
+  padSurface.addEventListener('touchcancel', function(e){
+    e.preventDefault();
+    clearPadLong();
+    if (padDragging) { send({type:'up', button:'left'}); padDragging = false; }
+    pad = null; two = null;
+  }, {passive:false});
+
+  // Desktop browsers: mouse on the touchpad surface.
+  var padMouse = null;
+  padSurface.addEventListener('contextmenu', function(e){ e.preventDefault(); });
+  padSurface.addEventListener('mousedown', function(e){ e.preventDefault(); padMouse = {x:e.clientX, y:e.clientY, moved:false}; });
+  padSurface.addEventListener('mousemove', function(e){
+    if (!padMouse) return;
+    var dx = e.clientX - padMouse.x, dy = e.clientY - padMouse.y;
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+      queuePadMove(dx, dy);
+      padMouse.x = e.clientX; padMouse.y = e.clientY; padMouse.moved = true;
+    }
+  });
+  padSurface.addEventListener('mouseup', function(e){
+    if (padMouse && !padMouse.moved) send({type:'pointer_click', button: e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left')});
+    padMouse = null;
+  });
+  padSurface.addEventListener('mouseleave', function(){ padMouse = null; });
+  padSurface.addEventListener('wheel', function(e){ e.preventDefault(); emitScroll(wheelAmount(e.deltaY), -wheelAmount(e.deltaX)); }, {passive:false});
+
+  // ── Mouse on the picture (desktop browsers) ──────────────────────
+  function mouseButton(e) { return e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left'); }
+  var lastMouseMove = 0;
   canvas.addEventListener('mousemove', function(e){
-    var n = remoteNormalized(e);
-    send({type:'move', x:n.x, y:n.y});
+    var now = performance.now();
+    if (now - lastMouseMove < 12) return;  // about 80 moves a second is plenty
+    lastMouseMove = now;
+    var pos = remoteAt(e.clientX, e.clientY);
+    send({type:'move', x:pos.x, y:pos.y});
   });
-  canvas.addEventListener('mousedown', function(e){
-    var n = remoteNormalized(e);
-    var btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
-    send({type:'down', x:n.x, y:n.y, button:btn});
-  });
-  canvas.addEventListener('mouseup', function(e){
-    var n = remoteNormalized(e);
-    var btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
-    send({type:'up', x:n.x, y:n.y, button:btn});
-  });
+  canvas.addEventListener('mousedown', function(e){ var pos = remoteAt(e.clientX, e.clientY); send({type:'down', x:pos.x, y:pos.y, button:mouseButton(e)}); });
+  canvas.addEventListener('mouseup', function(e){ var pos = remoteAt(e.clientX, e.clientY); send({type:'up', x:pos.x, y:pos.y, button:mouseButton(e)}); });
   canvas.addEventListener('contextmenu', function(e){ e.preventDefault(); });
   canvas.addEventListener('wheel', function(e){
     e.preventDefault();
-    emitScroll(desktopWheelAmount(e.deltaY));
+    if (e.ctrlKey) { setZoomAt(viewZoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15), {x:0.5, y:0.5}); return; }
+    emitScroll(wheelAmount(e.deltaY), -wheelAmount(e.deltaX));
   }, {passive:false});
 
-  // ── Keyboard via hidden input ────────────────────────────────────
-  kbBtn.addEventListener('click', function(){
-    ime.focus();
-    ime.value = '';
-  });
-  ime.addEventListener('input', function(){
-    var txt = ime.value;
-    if (txt) {
-      send({type:'text', text: txt});
-      ime.value = '';
+  // ── Keyboard ──────────────────────────────────────────────────────
+  // The hidden field always holds a two-character sentinel. Comparing its
+  // value with the sentinel tells us what was typed or deleted, which works
+  // with phone keyboards that report every key as "Unidentified" and send
+  // whole words through composition.
+  var SENTINEL = '\u200b\u200b';
+  var composing = false;
+  function resetIme() {
+    ime.value = SENTINEL;
+    try { ime.setSelectionRange(SENTINEL.length, SENTINEL.length); } catch (e) {}
+  }
+  function activeMods() {
+    var list = [];
+    ['ctrl', 'alt', 'shift', 'win'].forEach(function(m){ if (mods[m]) list.push(m); });
+    return list;
+  }
+  function releaseMods() {
+    ['ctrl', 'alt', 'shift', 'win'].forEach(function(m){ mods[m] = false; });
+    keyrow.querySelectorAll('[data-mod]').forEach(function(b){ setPressed(b, false); });
+  }
+  function sendKey(key) {
+    var held = activeMods();
+    if (held.length) { send({type:'hotkey', keys: held.concat([key])}); releaseMods(); }
+    else send({type:'key', key:key});
+    haptic('light');
+  }
+  function sendTyped(text) {
+    if (!text) return;
+    var held = activeMods();
+    if (held.length && text.length === 1 && !(held.length === 1 && held[0] === 'shift')) {
+      send({type:'hotkey', keys: held.concat([text.toLowerCase()])});
+      releaseMods();
+      return;
     }
+    if (held.length) releaseMods();
+    var parts = text.split('\n');
+    parts.forEach(function(part, i){
+      if (part) send({type:'text', text:part});
+      if (i < parts.length - 1) send({type:'key', key:'enter'});
+    });
+  }
+  function readIme() {
+    if (composing) return;
+    var v = ime.value;
+    if (v === SENTINEL) return;
+    var p = 0;
+    while (p < v.length && p < SENTINEL.length && v[p] === SENTINEL[p]) p++;
+    var deleted = SENTINEL.length - p;
+    var inserted = v.slice(p).replace(/\u200b/g, '');
+    for (var i = 0; i < deleted; i++) send({type:'key', key:'backspace'});
+    sendTyped(inserted);
+    resetIme();
+  }
+  ime.addEventListener('compositionstart', function(){ composing = true; });
+  ime.addEventListener('compositionend', function(){ composing = false; setTimeout(readIme, 0); });
+  ime.addEventListener('input', readIme);
+  ime.addEventListener('focus', function(){
+    setTimeout(function(){ if (!composing && ime.value.indexOf(SENTINEL) !== 0) resetIme(); }, 0);
   });
   ime.addEventListener('keydown', function(e){
+    if (e.isComposing || e.keyCode === 229) return;
     var named = {
-      'Backspace':'backspace','Tab':'tab','Enter':'enter','Escape':'esc',
-      'ArrowLeft':'left','ArrowRight':'right','ArrowUp':'up','ArrowDown':'down',
-      'Home':'home','End':'end','PageUp':'pageup','PageDown':'pagedown','Delete':'delete'
+      'Tab':'tab', 'Enter':'enter', 'Escape':'esc',
+      'ArrowLeft':'left', 'ArrowRight':'right', 'ArrowUp':'up', 'ArrowDown':'down',
+      'Home':'home', 'End':'end', 'PageUp':'pageup', 'PageDown':'pagedown', 'Delete':'delete'
     };
     var key = named[e.key];
+    var withMods = e.ctrlKey || e.metaKey || e.altKey;
+    // Plain Backspace is read from the field's change (see readIme), since
+    // phone keyboards may delete the character as well as report the key.
+    if (!key && withMods && e.key === 'Backspace') key = 'backspace';
+    if (!key && withMods && e.key && e.key.length === 1) key = e.key.toLowerCase();
     if (!key) return;
     e.preventDefault();
-    if (e.ctrlKey || e.metaKey || e.altKey) {
-      var mods = [];
-      if (e.ctrlKey) mods.push('ctrl');
-      if (e.altKey) mods.push('alt');
-      if (e.metaKey) mods.push('win');
-      mods.push(key);
-      send({type:'hotkey', keys: mods});
+    if (withMods) {
+      var list = [];
+      if (e.ctrlKey) list.push('ctrl');
+      if (e.altKey) list.push('alt');
+      if (e.shiftKey) list.push('shift');
+      if (e.metaKey) list.push('win');
+      send({type:'hotkey', keys: list.concat([key])});
     } else {
-      send({type:'key', key: key});
+      sendKey(key);
     }
   });
 
-  // ── Right-click one-shot button ─────────────────────────────────
+  function setKeyboard(on) {
+    keyrow.classList.toggle('show', on);
+    setPressed(kbBtn, on);
+    if (on) { resetIme(); ime.focus(); }
+    else { ime.blur(); releaseMods(); }
+  }
+  kbBtn.addEventListener('click', function(){ setKeyboard(kbBtn.getAttribute('aria-pressed') !== 'true'); });
+
+  // Key buttons must not take focus from the hidden field, or the phone
+  // keyboard would close on every press.
+  keyrow.addEventListener('mousedown', function(e){ if (e.target.closest('button')) e.preventDefault(); });
+  keyrow.addEventListener('pointerdown', function(e){ if (e.target.closest('button')) e.preventDefault(); });
+  keyrow.addEventListener('click', function(e){
+    var b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.mod) {
+      mods[b.dataset.mod] = !mods[b.dataset.mod];
+      setPressed(b, mods[b.dataset.mod]);
+      haptic('light');
+    } else if (b.dataset.key) {
+      sendKey(b.dataset.key);
+    } else if (b.dataset.combo) {
+      send({type:'hotkey', keys: b.dataset.combo.split('+')});
+      releaseMods();
+      haptic('light');
+    }
+  });
+
+  // ── Clipboard ─────────────────────────────────────────────────────
+  function openClipPanel(text) {
+    clipText.value = text || '';
+    clipPanel.classList.add('show');
+  }
+  function sendClipboard(text) {
+    if (!text) { showStatus('Clipboard is empty'); return; }
+    if (send({type:'clipboard_set', text:text, paste:true})) showStatus('Pasting on PC...');
+  }
+  pasteBtn.addEventListener('click', function(){
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      navigator.clipboard.readText().then(sendClipboard, function(){
+        showStatus('Type or paste the text, then tap Paste on PC');
+        openClipPanel('');
+        clipText.focus();
+      });
+    } else {
+      openClipPanel('');
+      clipText.focus();
+    }
+  });
+  copyBtn.addEventListener('click', function(){ send({type:'clipboard_get'}); });
+  function onClipboardFromPc(data) {
+    if (!data.ok) { showStatus('Could not read the PC clipboard'); return; }
+    var text = data.text || '';
+    if (!text) { showStatus('PC clipboard is empty'); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function(){
+        showStatus(data.truncated ? 'Copied the first 10,000 characters' : 'Copied to your phone');
+      }, function(){ openClipPanel(text); });
+    } else {
+      openClipPanel(text);
+    }
+  }
+  $('clipCopyBtn').addEventListener('click', function(){
+    clipText.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) {}
+    showStatus(ok ? 'Copied to your phone' : 'Select the text and copy it');
+  });
+  $('clipSendBtn').addEventListener('click', function(){ sendClipboard(clipText.value); clipPanel.classList.remove('show'); });
+  $('clipCloseBtn').addEventListener('click', function(){ clipPanel.classList.remove('show'); });
+
+  // ── Toolbar ───────────────────────────────────────────────────────
   rcBtn.addEventListener('click', function(){
     rightClickMode = !rightClickMode;
-    rcBtn.textContent = rightClickMode ? 'right click: next tap' : 'right click';
-    showStatus(rightClickMode ? 'Next tap will right-click' : 'Right-click mode off');
+    setPressed(rcBtn, rightClickMode);
+    showStatus(rightClickMode ? 'Next tap right-clicks' : 'Right-click off');
   });
-
   dragBtn.addEventListener('click', function(){
     dragMode = !dragMode;
-    updateDragUi();
-    showStatus(dragMode ? 'Drag mode on: swipe to left-drag' : 'Drag mode off: swipe moves cursor only');
+    setPressed(dragBtn, dragMode);
+    showStatus(dragMode ? 'Drag on: swipe to drag' : 'Drag off: long-press then move to drag');
   });
-
   mouseBtn.addEventListener('click', function(){
     mouseMode = !mouseMode;
-    updateMouseUi();
-    showStatus(mouseMode ? 'Mouse pad: drag anywhere to move pointer, tap to click' : 'Touch mode: tap where you want to click');
+    setPressed(mouseBtn, mouseMode);
+    padSurface.classList.toggle('show', mouseMode);
+    if (mouseMode) {
+      send({type:'relmove', dx:0, dy:0, gain:1});  // the PC echoes the real pointer position
+      updateCursorOverlay();
+      showStatus('Touchpad: move with one finger, tap to click');
+    } else {
+      cursorEl.classList.remove('show');
+      pad = null; padDragging = false;
+      showStatus('Touch: tap where you want to click');
+    }
   });
-
   zoomBtn.addEventListener('click', function(){
-    var current = viewZoom;
     var next = ZOOM_STEPS[0];
     for (var i = 0; i < ZOOM_STEPS.length; i++) {
-      if (ZOOM_STEPS[i] > current + 0.01) {
-        next = ZOOM_STEPS[i];
-        break;
-      }
+      if (ZOOM_STEPS[i] > viewZoom + 0.01) { next = ZOOM_STEPS[i]; break; }
     }
-    if (next <= current + 0.01) next = ZOOM_STEPS[0];
-    setZoom(next);
+    if (next === 1.0) { viewZoom = 1.0; updateZoomUi(); queueRedraw(); }
+    else setZoomAt(next, {x:0.5, y:0.5});
   });
-
   modeBtn.addEventListener('click', function(){
-    if (viewZoom <= 1.0001) {
-      panMode = false;
-      showStatus('Zoom in first to use pan mode');
-    } else {
-      panMode = !panMode;
-      showStatus(panMode ? 'Pan mode on: drag screen to move view' : 'Pan mode off');
-    }
+    if (viewZoom <= 1.0001) { showStatus('Zoom in first'); return; }
+    panMode = !panMode;
     updateZoomUi();
+    showStatus(panMode ? 'Pan on: drag to move the view' : 'Pan off');
   });
+  monBtn.addEventListener('click', function(){
+    var next = monitor >= monitorCount ? 1 : monitor + 1;
+    send({type:'config', monitor: next});
+    viewZoom = 1.0; updateZoomUi();
+    showStatus('Switching to screen ' + next);
+  });
+  setBtn.addEventListener('click', function(){
+    var on = !settings.classList.contains('show');
+    settings.classList.toggle('show', on);
+    setPressed(setBtn, on);
+  });
+
+  var cfgTimer = null;
+  function settingChanged() {
+    saveSetting('quality', slider.value);
+    saveSetting('fps', fpsSel.value);
+    saveSetting('width', widthSel.value);
+    clearTimeout(cfgTimer);
+    cfgTimer = setTimeout(sendConfig, 200);
+  }
+  slider.addEventListener('input', settingChanged);
+  fpsSel.addEventListener('change', settingChanged);
+  widthSel.addEventListener('change', settingChanged);
+
+  endBtn.addEventListener('click', function(){
+    if (!window.confirm('End the remote session? You will need a new link from the bot to connect again.')) return;
+    send({type:'end'});
+    stopped = true;
+    setTimeout(function(){
+      try { videoWs && videoWs.close(); } catch (e) {}
+      try { inputWs && inputWs.close(); } catch (e) {}
+    }, 150);
+    if (wakeLock) { try { wakeLock.release(); } catch (e) {} }
+    tgPost('web_app_setup_closing_behavior', {need_confirmation:false});
+    document.body.innerHTML = '<div style="color:#d4d4d4;font:16px system-ui;padding:32px;text-align:center">Remote session ended. You can close this page.</div>';
+  });
+
   updateZoomUi();
-  updateMouseUi();
-  updateDragUi();
-
-  // ── Quality slider (debounced) ──────────────────────────────────
-  var qTimer = null;
-  slider.addEventListener('input', function(){
-    clearTimeout(qTimer);
-    qTimer = setTimeout(sendConfig, 250);
-  });
-  fpsSel.addEventListener('change', sendFpsConfig);
-
-  // ── Disconnect ─────────────────────────────────────────────────
-  stopBtn.addEventListener('click', function(){
-    try { videoWs && videoWs.close(); } catch(e){}
-    try { inputWs && inputWs.close(); } catch(e){}
-    document.body.innerHTML = '<div style="color:#aaa;font:16px system-ui;padding:32px;text-align:center">Disconnected. You can close this tab.</div>';
-  });
 })();
 </script>
 </body>

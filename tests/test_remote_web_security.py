@@ -165,3 +165,39 @@ def test_video_loop_stops_promptly_when_the_viewer_disconnects() -> None:
         assert not session.active_ws
 
     _run(_with_client(scenario))
+
+
+def test_ping_gets_a_reply_on_the_input_socket(monkeypatch) -> None:
+    monkeypatch.setattr(input_bridge, "InputDispatcher", _PongDispatcher)
+
+    async def scenario(client, session):
+        client.session.cookie_jar.update_cookies({"pdremote": session.token})
+        origin = f"http://{client.host}:{client.port}"
+        async with client.ws_connect("/ws/input", headers={"Origin": origin}) as ws:
+            await ws.send_json({"type": "ping", "t": 5})
+            reply = await ws.receive_json(timeout=2)
+            assert reply == {"type": "pong", "t": 5}
+
+    _run(_with_client(scenario))
+
+
+def test_end_from_the_viewer_tears_the_session_down() -> None:
+    async def scenario(client, session):
+        client.session.cookie_jar.update_cookies({"pdremote": session.token})
+        origin = f"http://{client.host}:{client.port}"
+        async with client.ws_connect("/ws/input", headers={"Origin": origin}) as ws:
+            await ws.send_json({"type": "end"})
+            await ws.receive(timeout=2)
+        for _ in range(40):
+            if session.torn_down:
+                break
+            await asyncio.sleep(0.05)
+        assert session.torn_down
+        assert _RecordingDispatcher.events == []  # "end" is not passed on as input
+
+    _run(_with_client(scenario))
+
+
+class _PongDispatcher(_RecordingDispatcher):
+    def apply(self, event):
+        return {"type": "pong", "t": event.get("t")}

@@ -308,9 +308,9 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
             (
                 f"Remote desktop ready.\n\n"
                 f"Open: {viewer_url}\n\n"
-                f"- Mobile-first viewer (tap=click, drag=move, long-press=right-click,\n"
-                f"  two-finger scroll, pinch to zoom, keyboard button for typing).\n"
-                f"- Session ends after {Config.REMOTE_IDLE_TIMEOUT_SECS // 60} min idle or via /stopremote.\n"
+                f"- Tap to click, long-press to right-click, long-press then move to drag,\n"
+                f"  two fingers to scroll, pinch to zoom. Keys, clipboard and touchpad are in the bottom bar.\n"
+                f"- Session ends after {Config.REMOTE_IDLE_TIMEOUT_SECS // 60} min idle, with End in the viewer, or /stopremote.\n"
                 f"- The link works once; the browser that opens it keeps access. Send /remote for a new link.\n"
                 f"- The session also ends after {Config.REMOTE_MAX_SESSION_SECS // 3600} h in total.\n"
                 f"- If the page does not open instantly, wait 2-3 seconds and refresh once."

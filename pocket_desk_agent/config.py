@@ -293,7 +293,7 @@ class Config:
             cls.REMOTE_MAX_SESSION_SECS = 14400
         try:
             cls.REMOTE_DEFAULT_FPS = max(
-                2, min(20, int(os.getenv("REMOTE_DEFAULT_FPS", "10")))
+                2, min(30, int(os.getenv("REMOTE_DEFAULT_FPS", "10")))
             )
         except ValueError:
             cls.REMOTE_DEFAULT_FPS = 10
