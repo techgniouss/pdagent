@@ -894,6 +894,12 @@ async def execute_scheduled_task(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
     """Execute a single scheduled task."""
+    from pocket_desk_agent.config import Config
+
+    if task.user_id not in Config.AUTHORIZED_USER_IDS:
+        # The owner was removed from AUTHORIZED_USER_IDS after scheduling it.
+        logger.warning("Skipping scheduled task %s: owner %s is no longer authorized", task.id, task.user_id)
+        return False, "The user who scheduled this task is no longer authorized."
     try:
         if task.task_type == "system_shutdown" or task.command == "system_shutdown":
             return await _execute_scheduled_shutdown(task, bot)
@@ -1234,6 +1240,32 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
     return True, None
 
 
+def _foreground_handle() -> Optional[int]:
+    """Current foreground window handle (Windows), or None."""
+    try:
+        from pocket_desk_agent.window_utils import foreground_window_handle
+
+        return foreground_window_handle()
+    except Exception:
+        return None
+
+
+def _restore_foreground(previous: Optional[int], watched_window) -> None:
+    """Give focus back to what the user had in front after a scan that clicked nothing.
+
+    Watchers run every minute or so; without this every scan pulled the
+    Claude/Antigravity window over whatever the user was typing in.
+    """
+    if not previous or previous == getattr(watched_window, "_hWnd", None):
+        return
+    try:
+        from pocket_desk_agent.window_utils import activate_window
+
+        activate_window(int(previous))
+    except Exception as exc:
+        logger.debug("Could not restore the previous foreground window: %s", exc)
+
+
 async def _execute_permission_watch(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
@@ -1259,6 +1291,7 @@ async def _execute_permission_watch(
         )
         return True, None
 
+    previous_foreground = _foreground_handle()
     await _activate_window(window)
 
     region = _window_region(window)
@@ -1296,6 +1329,7 @@ async def _execute_permission_watch(
 
     if not candidates:
         logger.info("Permission watcher found no approval prompts in %s", target)
+        _restore_foreground(previous_foreground, window)
         return True, None
 
     if len(candidates) != 1:
@@ -1304,6 +1338,7 @@ async def _execute_permission_watch(
             target,
             len(candidates),
         )
+        _restore_foreground(previous_foreground, window)
         return True, None
 
     candidate = candidates[0]

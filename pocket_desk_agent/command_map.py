@@ -108,7 +108,7 @@ COMMAND_REGISTRY = [
     (
         "antigravityopenfolder",
         handlers.antigravityopenfolder_command,
-        "Open a VS Code folder directly or from picker",
+        "Open a folder in Antigravity directly or from picker",
     ),
     (
         "openbrowser",

@@ -145,14 +145,26 @@ async def _handle_root(request: Any) -> Any:
 
     token = request.query.get("t", "")
     cookie_token = _cookie_token(request)
+    is_preview = _is_link_preview_request(request)
 
-    if not (_token_matches(token, session.token) or _token_matches(cookie_token, session.token)):
-        logger.info("[remote] root request rejected: bad token")
-        return web.Response(status=404, text="Not found.")
+    cookie_ok = _token_matches(cookie_token, session.token)
+    link_ok = (not session.link_used) and _token_matches(token, session.link_token)
+    if not (cookie_ok or link_ok):
+        logger.info("[remote] root request rejected: bad or already-used link")
+        return web.Response(
+            status=404,
+            text="Not found. If you opened this link before, send /remote again for a fresh one.",
+        )
+
+    if is_preview and not cookie_ok:
+        # Link-preview crawlers get no cookie and do not use up the link.
+        return web.Response(text="Pocket Desk Agent remote viewer", content_type="text/plain")
+    if link_ok and not cookie_ok:
+        session.link_used = True
 
     current_fp = _fingerprint(request)
     if session.bound_fingerprint is None:
-        if _is_link_preview_request(request):
+        if is_preview:
             logger.info("[remote] preview request detected; deferring fingerprint bind for user %s", session.user_id)
         else:
             session.bound_fingerprint = current_fp

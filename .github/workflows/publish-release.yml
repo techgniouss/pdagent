@@ -24,8 +24,13 @@ permissions:
   contents: read
 
 jobs:
+  tests:
+    name: Tests must pass before publishing
+    uses: ./.github/workflows/tests.yml
+
   build:
     name: Build distribution
+    needs: tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

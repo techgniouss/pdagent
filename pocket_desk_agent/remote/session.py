@@ -4,8 +4,9 @@ Holds the per-user live remote-desktop session: token, bound port, tunnel
 URL, child process handles, WebSocket connections, and a best-effort
 browser fingerprint (User-Agent + hashed IP).
 
-Access control rests on the 256-bit URL token and the matching ``pdremote``
-cookie — NOT on the fingerprint. ``bound_fingerprint`` is observational
+Access control rests on two secrets: ``link_token`` goes in the URL sent to
+Telegram and works for ONE browser load, which swaps it for the ``pdremote``
+cookie holding ``token`` (never put in a URL) — NOT on the fingerprint. ``bound_fingerprint`` is observational
 only: web_server re-binds it on mismatch (mobile networks shift IP/UA
 between requests), so it cannot, by itself, keep a second browser out.
 Treat the token as the secret.
@@ -52,6 +53,21 @@ class RemoteSession:
     active_ws: set[Any] = field(default_factory=set)
 
     torn_down: bool = False
+
+    # One-time code for the link sent to Telegram; consumed on first real load.
+    link_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    link_used: bool = False
+    # Public tunnel address without any token.
+    base_url: str = ""
+
+    def new_link_token(self) -> str:
+        """Issue a fresh one-time link code (e.g. when /remote is asked again)."""
+        self.link_token = secrets.token_urlsafe(32)
+        self.link_used = False
+        return self.link_token
+
+    def age_seconds(self) -> float:
+        return time.time() - self.started_at
 
     @classmethod
     def create(

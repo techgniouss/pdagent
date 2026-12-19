@@ -190,12 +190,16 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
     existing = get_for_user(user_id)
     if existing:
         if _session_is_healthy(existing):
-            if not _has_viewer_token(existing.tunnel_url):
-                existing.tunnel_url = _build_viewer_url(existing.tunnel_url, existing.token)
+            # Each link works for one browser load, so hand out a fresh one.
+            existing.new_link_token()
+            existing.tunnel_url = _build_viewer_url(
+                existing.base_url or redact_viewer_url(existing.tunnel_url),
+                existing.link_token,
+            )
             return (
                 True,
                 f"A remote session is already running.\n\nOpen: {existing.tunnel_url}\n\n"
-                f"Use /stopremote to end it.",
+                "This new link works once. Use /stopremote to end the session.",
             )
         logger.info("[remote] existing session for user %s is stale; recycling", user_id)
         await _rollback_partial_start(existing)
@@ -258,7 +262,8 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
             return False, f"Tunnel process failed: {exc}"
 
         session.tunnel_proc = proc
-        viewer_url = _build_viewer_url(url, session.token)
+        session.base_url = url
+        viewer_url = _build_viewer_url(url, session.link_token)
         session.tunnel_url = viewer_url
 
         session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
@@ -283,7 +288,8 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
                 f"- Mobile-first viewer (tap=click, drag=move, long-press=right-click,\n"
                 f"  two-finger scroll, pinch to zoom, keyboard button for typing).\n"
                 f"- Session ends after {Config.REMOTE_IDLE_TIMEOUT_SECS // 60} min idle or via /stopremote.\n"
-                f"- Access is protected by the one-time URL token and secure session cookie.\n"
+                f"- The link works once; the browser that opens it keeps access. Send /remote for a new link.\n"
+                f"- The session also ends after {Config.REMOTE_MAX_SESSION_SECS // 3600} h in total.\n"
                 f"- If the page does not open instantly, wait 2-3 seconds and refresh once."
             ),
         )
@@ -325,6 +331,10 @@ async def _idle_watchdog(session: RemoteSession, bot) -> None:
             if session.idle_seconds() > Config.REMOTE_IDLE_TIMEOUT_SECS:
                 logger.info("[remote] idle watchdog tearing down session for user %s", session.user_id)
                 await stop_remote_session(session.user_id, bot=bot, reason="idle")
+                return
+            if session.age_seconds() > Config.REMOTE_MAX_SESSION_SECS:
+                logger.info("[remote] max session length reached for user %s", session.user_id)
+                await stop_remote_session(session.user_id, bot=bot, reason="time limit")
                 return
     except asyncio.CancelledError:
         return

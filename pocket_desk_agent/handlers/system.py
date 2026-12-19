@@ -418,19 +418,12 @@ async def stopbot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message:
         return
     
-    # Create confirmation keyboard
-    keyboard = [
-        [
-            InlineKeyboardButton("✅ Yes, stop bot", callback_data="confirm_stopbot"),
-            InlineKeyboardButton("❌ Cancel", callback_data="cancel_stopbot")
-        ]
-    ]
-    reply_markup = InlineKeyboardMarkup(keyboard)
-    
+    from pocket_desk_agent.confirmations import confirm_keyboard
+
     await update.message.reply_text(
         "⚠️ Are you sure you want to stop the bot?\n\n"
         "This will terminate the bot process on your laptop.",
-        reply_markup=reply_markup
+        reply_markup=confirm_keyboard("stopbot", update.effective_user.id, "✅ Yes, stop bot"),
     )
 
 
@@ -439,24 +432,13 @@ async def shutdown_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message:
         return
     
-    # Create confirmation keyboard
-    keyboard = [
-        [
-            InlineKeyboardButton("✅ Yes, shutdown", callback_data="confirm_shutdown"),
-            InlineKeyboardButton("❌ Cancel", callback_data="cancel_shutdown")
-        ]
-    ]
-    reply_markup = InlineKeyboardMarkup(keyboard)
-    
+    from pocket_desk_agent.confirmations import confirm_keyboard
+
     await update.message.reply_text(
         "⚠️ Are you sure you want to shutdown your laptop?\n\n"
         "This will power off the computer completely.",
-        reply_markup=reply_markup
+        reply_markup=confirm_keyboard("shutdown", update.effective_user.id, "✅ Yes, shutdown"),
     )
-
-
-
-
 
 
 def perform_system_shutdown() -> None:
@@ -488,16 +470,17 @@ def perform_system_sleep() -> str:
     system = platform.system()
 
     if system == "Windows":
+        # SetSuspendState(hibernate=0, ...) still hibernates when hibernation is on.
         subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0", "1", "0"])
-        return "PC is going to sleep. Bot remains active."
+        return "PC is going to sleep. The bot is offline until the PC wakes up."
 
     if system == "Darwin":
         subprocess.Popen(["pmset", "sleepnow"])
-        return "Mac is going to sleep. Bot remains active."
+        return "Mac is going to sleep. The bot is offline until it wakes up."
 
     if system == "Linux":
         subprocess.Popen(["systemctl", "suspend"])
-        return "PC is going to sleep. Bot remains active."
+        return "PC is going to sleep. The bot is offline until the PC wakes up."
 
     raise RuntimeError(f"Sleep is not supported on {system}.")
 
@@ -599,41 +582,18 @@ async def screenshot_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 async def sleep_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle /sleep command - put PC to sleep."""
+    """Handle /sleep command - confirm, then put the PC to sleep."""
     if not update.message:
         return
-    
+
+    from pocket_desk_agent.confirmations import confirm_keyboard
+
     await update.message.reply_text(
-        "💤 Putting PC to sleep...\n\n"
-        "⚠️ Note: The bot will stay awake and running.\n"
-        "You can still send commands via Telegram."
+        "💤 Put the PC to sleep?\n\n"
+        "While it sleeps the bot is offline too: it can't receive commands until "
+        "someone wakes the PC (keyboard, power button or Wake-on-LAN).",
+        reply_markup=confirm_keyboard("sleep", update.effective_user.id, "💤 Yes, sleep"),
     )
-    
-    try:
-        system = platform.system()
-        
-        if system == "Windows":
-            # Use rundll32 to sleep (suspend to RAM)
-            subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0", "1", "0"])
-            logger.info("PC sleep command executed")
-            
-            # Send confirmation after a delay
-            await asyncio.sleep(2)
-            await update.message.reply_text("✅ PC is going to sleep. Bot remains active.")
-            
-        elif system == "Darwin":  # macOS
-            subprocess.Popen(["pmset", "sleepnow"])
-            await update.message.reply_text("✅ Mac is going to sleep. Bot remains active.")
-            logger.info("Mac sleep command executed")
-            
-        elif system == "Linux":
-            subprocess.Popen(["systemctl", "suspend"])
-            await update.message.reply_text("✅ PC is going to sleep. Bot remains active.")
-            logger.info("Linux sleep command executed")
-        
-    except Exception as e:
-        await update.message.reply_text(f"❌ Error putting PC to sleep: {str(e)}")
-        logger.error(f"Error in sleep_command: {e}")
 
 
 async def wakeup_command(update: Update, context: ContextTypes.DEFAULT_TYPE):

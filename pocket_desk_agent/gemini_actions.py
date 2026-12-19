@@ -863,11 +863,22 @@ async def dispatch_gemini_tool(
         )
 
     if func_name in {"write_file", "append_file", "delete_file", "create_directory"}:
+        # Pin the absolute path now. The relative path used to be resolved
+        # when the user tapped Approve, against whatever folder was current
+        # then, which could differ from the folder in effect when they read it.
+        raw_path = str(args.get("path", "")).strip()
+        if not raw_path:
+            return GeminiToolResult(False, "A file path is required.")
+        absolute = (file_manager.get_current_dir(user_id) / raw_path).resolve()
+        if not file_manager._is_safe_path(absolute):
+            return GeminiToolResult(False, "Access denied: Path outside approved directory")
+        pinned_args = dict(args)
+        pinned_args["path"] = str(absolute)
         return await _queue_confirmation(
             user_id=user_id,
             action_type=func_name,
-            args=args,
-            summary=_summarize_file_action(func_name, args),
+            args=pinned_args,
+            summary=_summarize_file_action(func_name, pinned_args),
             tool_runtime=tool_runtime,
         )
 

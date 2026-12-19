@@ -374,7 +374,8 @@ async def logout_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ]]
     await update.message.reply_text(
         "⚠️ Are you sure you want to logout?\n\n"
-        "This will clear your authentication and you'll need to login again.",
+        "This clears the bot's Google sign-in. The bot keeps one sign-in for its "
+        "PC, so every allowed Telegram user is signed out and needs /login again.",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 

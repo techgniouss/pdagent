@@ -194,10 +194,15 @@ class AntigravityAuth:
         return None
 
     def logout_user(self, user_id: int):
-        """Logout user and clear tokens for all OAuth modes."""
+        """Clear the saved Google sign-in for all OAuth modes.
+
+        Tokens are stored once per PC (not per Telegram user), so this signs
+        out every authorized user; the /logout prompt says so.
+        """
         if user_id in self.user_oauth_instances:
             self.user_oauth_instances[user_id].logout()
-            del self.user_oauth_instances[user_id]
+        # Every cached instance points at the same token files, so drop them all.
+        self.user_oauth_instances.clear()
 
         # Ensure filesystem tokens from all providers are securely scrubbed
         AntigravityOAuth(on_status_update=lambda msg: None).logout()

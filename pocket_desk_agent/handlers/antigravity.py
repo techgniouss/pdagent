@@ -81,12 +81,19 @@ _BROWSER_TITLE_MARKERS = (
 
 
 def _is_claude_cli_window(window) -> bool:
-    """True for the terminal window titled "Claude CLI" (not a browser tab about it)."""
+    """True for the terminal window titled "Claude CLI" (not a browser tab about it).
+
+    The title is set by ``launch_claude_cli``; Claude Code is started with
+    ``CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`` so it does not rename the window.
+    An elevated console prefixes "Administrator: ", so match after that prefix.
+    """
     try:
         title = (window.title or "").strip().lower()
         visible = bool(window.visible)
     except Exception:
         return False
+    if title.startswith("administrator:"):
+        title = title[len("administrator:"):].strip()
     return (
         visible
         and title.startswith("claude cli")
@@ -170,8 +177,12 @@ def _run_vscode_palette_command(command_text: str) -> tuple[bool, str]:
     time.sleep(0.7)
     pyautogui.hotkey('ctrl', 'a')
     time.sleep(0.2)
-    pyautogui.write(command_text, interval=0.04)
+    # Ctrl+A also selects the palette's ">" prefix, and typing over it turns
+    # the palette into Quick Open (file search). Type the prefix back.
+    pyautogui.write(">" + command_text, interval=0.04)
     time.sleep(0.5)
+    if not _window_is_foreground(vscode_window):
+        return False, "VS Code lost focus before the command could run; press Esc in VS Code."
     pyautogui.press('enter')
     time.sleep(0.5)
 
@@ -290,8 +301,8 @@ def launch_browser(browser_key: str) -> tuple[bool, str]:
         return False, f"Failed to open {label}: {exc}"
 
 
-def open_folder_in_vscode(folder_path: str) -> tuple[bool, str]:
-    """Open a folder in VS Code, focusing the app first when possible."""
+def _safe_workspace_folder(folder_path: str) -> tuple[bool, str]:
+    """Resolve ``folder_path`` and confirm it is an approved, existing folder."""
     from pocket_desk_agent.handlers._shared import file_manager
 
     target_path = Path(os.path.expandvars(folder_path)).expanduser()
@@ -300,106 +311,128 @@ def open_folder_in_vscode(folder_path: str) -> tuple[bool, str]:
     target = str(target_path.resolve())
     if not file_manager._is_safe_path(Path(target)):
         return False, f"Access denied: {target} is outside the approved directories."
+    return True, target
 
-    if platform.system() == "Windows":
-        try:
-            import pyautogui
-            import pyperclip
-        except ImportError as exc:
-            return False, f"Missing dependency: {exc}"
 
-        vscode_window = _find_vscode_window()
-        if vscode_window:
-            try:
-                if vscode_window.isMinimized:
-                    vscode_window.restore()
-                    time.sleep(0.5)
-                vscode_window.activate()
-            except Exception:
-                pass
+def open_folder_in_vscode(folder_path: str) -> tuple[bool, str]:
+    """Open an approved folder in VS Code by starting Code.exe with the folder."""
+    from pocket_desk_agent.ide_launcher import launch_ide
 
-            time.sleep(0.8)
-            if not _window_is_foreground(vscode_window):
-                return False, "Could not bring VS Code to the foreground; nothing was typed."
-            pyautogui.hotkey('ctrl', 'k')
-            time.sleep(0.3)
-            pyautogui.hotkey('ctrl', 'o')
-            time.sleep(1.2)
-            pyperclip.copy(target)
-            pyautogui.hotkey('ctrl', 'a')
-            time.sleep(0.2)
-            pyautogui.hotkey('ctrl', 'v')
-            time.sleep(0.6)
-            pyautogui.press('enter')
-            time.sleep(0.5)
-            return True, f"VS Code is opening folder:\n`{target}`"
+    ok, target = _safe_workspace_folder(folder_path)
+    if not ok:
+        return False, target
+    return launch_ide("vscode", target)
 
-        try:
-            subprocess.Popen(["code", target], shell=False)
-            return True, f"Launched VS Code with folder:\n`{target}`"
-        except Exception as exc:
-            logger.error("Failed to launch VS Code with %s: %s", target, exc, exc_info=True)
-            return False, f"Failed to open VS Code folder {target}: {exc}"
 
-    try:
-        subprocess.Popen(["code", target], shell=False)
-        return True, f"Opened in VS Code:\n`{target}`"
-    except Exception as exc:
-        logger.error("Failed to launch VS Code with %s: %s", target, exc, exc_info=True)
-        return False, f"Failed to open VS Code folder {target}: {exc}"
+def open_folder_in_antigravity(folder_path: str) -> tuple[bool, str]:
+    """Open an approved folder in Antigravity by starting Antigravity.exe with the folder."""
+    from pocket_desk_agent.ide_launcher import launch_ide
+
+    ok, target = _safe_workspace_folder(folder_path)
+    if not ok:
+        return False, target
+    return launch_ide("antigravity", target)
+
+
+# How long to wait for the Claude CLI window, and then for Claude Code to be
+# ready for input after the window appears.
+_CLAUDE_CLI_WINDOW_WAIT_SECS = 20
+_CLAUDE_CLI_READY_WAIT_SECS = 6.0
+
+
+def _claude_cli_env() -> dict[str, str]:
+    """Environment for the Claude CLI console.
+
+    Claude Code normally rewrites the terminal title while it works, which
+    made the "Claude CLI" window impossible to find again for /claudeclisend.
+    """
+    env = dict(os.environ)
+    env["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] = "1"
+    return env
+
+
+def _find_and_focus_claude_cli_window():
+    """Return the focused Claude CLI window, or None when there isn't one."""
+    import pygetwindow as _gw
+
+    for window in _gw.getAllWindows():
+        if _is_claude_cli_window(window) and _focus_claude_cli_window(window):
+            return window
+    return None
+
+
+def _paste_into_focused_window(window, text: str) -> bool:
+    """Paste ``text`` and press Enter, only if ``window`` is still in front.
+
+    Pasting (rather than typing) keeps non-English text and emoji intact;
+    pyautogui.write silently drops any character outside plain ASCII.
+    """
+    import pyautogui
+    import pyperclip
+
+    if not _window_is_foreground(window):
+        return False
+    pyperclip.copy(text)
+    time.sleep(0.2)
+    pyautogui.hotkey("ctrl", "v")
+    time.sleep(0.4)
+    if not _window_is_foreground(window):
+        return False
+    pyautogui.press("enter")
+    return True
 
 
 def launch_claude_cli(folder_path: str, initial_prompt: str = "") -> tuple[bool, str]:
     """Open Claude CLI in a folder and optionally send an initial prompt."""
-    from pocket_desk_agent.handlers._shared import file_manager
-
-    target_path = Path(os.path.expandvars(folder_path)).expanduser()
-    if not target_path.is_dir():
-        return False, f"Folder not found: {target_path}"
-    target = str(target_path.resolve())
-    if not file_manager._is_safe_path(Path(target)):
-        return False, f"Access denied: {target} is outside the approved directories."
+    ok, target = _safe_workspace_folder(folder_path)
+    if not ok:
+        return False, target
     if platform.system() != "Windows":
         return False, "Claude CLI launching is currently only supported on Windows."
 
     def launch_and_type() -> None:
         try:
-            subprocess.Popen(["cmd.exe", "/k", "title Claude CLI && claude"], cwd=target)
+            # CREATE_NEW_CONSOLE: without it a bot running in a terminal would
+            # start Claude inside its own console instead of a new window.
+            subprocess.Popen(
+                ["cmd.exe", "/k", "title Claude CLI && claude"],
+                cwd=target,
+                env=_claude_cli_env(),
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+            )
             if not initial_prompt:
                 return
 
-            import pyautogui
-            import pygetwindow as _gw
-
-            window_found = False
-            for _ in range(10):
+            window = None
+            deadline = time.monotonic() + _CLAUDE_CLI_WINDOW_WAIT_SECS
+            while window is None and time.monotonic() < deadline:
                 time.sleep(1.0)
-                for window in _gw.getAllWindows():
-                    if not _is_claude_cli_window(window):
-                        continue
-                    if _focus_claude_cli_window(window):
-                        window_found = True
-                        break
-                if window_found:
-                    break
+                window = _find_and_focus_claude_cli_window()
 
-            if window_found:
-                time.sleep(1.5)
-                pyautogui.write(initial_prompt, interval=0.01)
-                pyautogui.press('enter')
-            else:
-                logger.error("Could not find Claude CLI window to type prompt into")
+            if window is None:
+                logger.error("Could not find Claude CLI window to send the first prompt")
+                return
+
+            # Claude Code needs a few seconds to start; typing earlier loses the text.
+            time.sleep(_CLAUDE_CLI_READY_WAIT_SECS)
+            if not _focus_claude_cli_window(window) or not _paste_into_focused_window(
+                window, initial_prompt
+            ):
+                logger.error("Claude CLI window lost focus; first prompt not sent")
         except Exception as exc:
             logger.error("Error launching Claude CLI in %s: %s", target, exc, exc_info=True)
 
     threading.Thread(target=launch_and_type, daemon=True).start()
     if initial_prompt:
-        return True, f"Claude CLI opened in:\n`{target}`\n\nInitial prompt queued."
+        return True, (
+            f"Claude CLI opened in:\n`{target}`\n\nThe first prompt will be sent once it starts. "
+            "If Claude asks whether to trust this folder, answer it, then use /claudeclisend."
+        )
     return True, f"Claude CLI opened in:\n`{target}`"
 
 
 def send_prompt_to_claude_cli(prompt: str) -> tuple[bool, str]:
-    """Send a prompt to the active Claude CLI window."""
+    """Send a prompt to the open Claude CLI window."""
     if platform.system() != "Windows":
         return False, "This feature is only supported on Windows."
 
@@ -408,24 +441,25 @@ def send_prompt_to_claude_cli(prompt: str) -> tuple[bool, str]:
         return False, "Please provide a prompt to send to Claude CLI."
 
     try:
-        import pyautogui
-        import pygetwindow as _gw
+        import pyautogui  # noqa: F401
+        import pygetwindow  # noqa: F401
+        import pyperclip  # noqa: F401
     except ImportError as exc:
         return False, f"Missing dependency: {exc}"
 
-    for window in _gw.getAllWindows():
-        if not _is_claude_cli_window(window):
-            continue
-        if not _focus_claude_cli_window(window):
-            continue
-        try:
-            pyautogui.write(message, interval=0.01)
-            pyautogui.press('enter')
+    window = _find_and_focus_claude_cli_window()
+    if window is None:
+        return False, (
+            "Could not find the open Claude CLI window. Run /claudecli first. "
+            "(Windows opened before this update may have been renamed by Claude Code; "
+            "close them and start a new one with /claudecli.)"
+        )
+    try:
+        if _paste_into_focused_window(window, message):
             return True, "Follow-up prompt sent to Claude CLI."
-        except Exception:
-            continue
-
-    return False, "Could not find the open Claude CLI window. Run /claudecli first."
+    except Exception as exc:
+        logger.error("Sending to Claude CLI failed: %s", exc, exc_info=True)
+    return False, "The Claude CLI window lost focus, so nothing was sent."
 
 
 def find_antigravity_window():
@@ -453,65 +487,70 @@ def find_antigravity_window():
         return None
 
 
+def _wait_for_window(find_window, timeout_secs: float):
+    """Poll ``find_window`` until it returns a window or the timeout passes."""
+    deadline = time.monotonic() + timeout_secs
+    while time.monotonic() < deadline:
+        window = find_window()
+        if window:
+            return window
+        time.sleep(1.0)
+    return None
+
+
+def open_antigravity_app() -> tuple[bool, str]:
+    """Focus Antigravity if it is open, otherwise start it and confirm a window appears."""
+    from pocket_desk_agent.ide_launcher import find_ide_executable
+
+    if platform.system() != "Windows":
+        return False, "/openantigravity is currently only supported on Windows."
+
+    window = find_antigravity_window() if PYWINAUTO_AVAILABLE else None
+    if window:
+        try:
+            if window.isMinimized:
+                window.restore()
+                time.sleep(0.5)
+            window.activate()
+            time.sleep(0.3)
+            return True, "Antigravity is now in front."
+        except Exception as exc:
+            logger.warning("Failed to bring Antigravity to front, starting it instead: %s", exc)
+
+    exe = find_ide_executable("antigravity")
+    if exe is not None:
+        try:
+            subprocess.Popen([str(exe)], shell=False, close_fds=True)
+        except OSError as exc:
+            return False, f"Could not start Antigravity ({exe}): {exc}"
+    else:
+        # "start" never reports a missing protocol handler, so only use it as a
+        # last resort and confirm the result by looking for the window.
+        subprocess.Popen('start "" antigravity://', shell=True)
+
+    if not PYWINAUTO_AVAILABLE:
+        return True, "Asked Windows to start Antigravity (window check unavailable without pywinauto)."
+
+    if _wait_for_window(find_antigravity_window, 15):
+        return True, "Antigravity is open."
+    if exe is None:
+        return False, (
+            "Could not find Antigravity. Install it, or set ANTIGRAVITY_PATH in your "
+            "Pocket Desk Agent config to the full path of Antigravity.exe."
+        )
+    return False, f"Started {exe}, but no Antigravity window appeared within 15 seconds."
+
+
 async def openantigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle /openantigravity command - open Antigravity desktop app or restore if minimized."""
     if not update.message:
         return
-    
-    await update.message.reply_text("Opening Antigravity desktop app...")
-    
-    try:
-        # First check if Antigravity is already running
-        if PYWINAUTO_AVAILABLE:
-            window = await asyncio.to_thread(find_antigravity_window)
-            if window:
-                try:
-                    if window.isMinimized:
-                        window.restore()
-                        await asyncio.sleep(0.5)
-                    window.activate()
-                    await asyncio.sleep(0.3)
-                    await update.message.reply_text(
-                        "Antigravity app is now active!\n\n"
-                        "The window has been brought to front."
-                    )
-                    logger.info("Antigravity window restored and activated")
-                    return
-                except Exception as e:
-                    logger.warning(f"Failed to restore window: {e}")
-        
-        # Fallback: Try to launch it
-        # Note: Since installation path can vary, we try common Electron app locations
-        system = platform.system()
-        if system == "Windows":
-            # Try to launch via explorer shell or start command if available
-            try:
-                # Common Electron installation paths or protocol handler
-                subprocess.Popen("start antigravity://", shell=True)
-                await asyncio.sleep(3)
-                await update.message.reply_text("Attempted to open Antigravity via protocol handler.")
-                return
-            except Exception:
-                # Try common paths
-                possible_paths = [
-                    os.path.expandvars(r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe"),
-                    os.path.expandvars(r"%PROGRAMFILES%\Antigravity\Antigravity.exe"),
-                ]
-                for path in possible_paths:
-                    if os.path.exists(path):
-                        subprocess.Popen([path])
-                        await update.message.reply_text(f"Opening Antigravity from: {path}")
-                        return
-                
-                await update.message.reply_text(
-                    "Could not find Antigravity installation.\n\n"
-                    "Please ensure Antigravity is installed and in your PATH, or that the protocol handler is registered."
-                )
-        else:
-            await update.message.reply_text(f"/openantigravity is currently optimized for Windows.")
-            
-    except Exception as e:
-        await update.message.reply_text(f"Error opening Antigravity: {str(e)}")
+
+    await update.message.reply_text("Opening Antigravity...")
+    success, message = await asyncio.to_thread(open_antigravity_app)
+    await update.message.reply_text(message)
+    if not success:
+        logger.warning("openantigravity failed: %s", message)
 
 
 async def openclaudeinvscode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -627,7 +666,7 @@ async def claudeclisend_command(update: Update, context: ContextTypes.DEFAULT_TY
         logger.warning("claudeclisend failed: %s", message)
 
 async def antigravityopenfolder_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle /antigravityopenfolder - open a provided path or show folder picker."""
+    """Handle /antigravityopenfolder - open a folder in Antigravity (path or picker)."""
     if not update.message or not update.effective_user:
         return
 
@@ -643,10 +682,10 @@ async def antigravityopenfolder_command(update: Update, context: ContextTypes.DE
                 return
 
             await update.message.reply_text(
-                f"Opening `{payload}` in VS Code...",
+                f"Opening `{payload}` in Antigravity...",
                 parse_mode="Markdown",
             )
-            success, message = await asyncio.to_thread(open_folder_in_vscode, payload)
+            success, message = await asyncio.to_thread(open_folder_in_antigravity, payload)
             await update.message.reply_text(message, parse_mode="Markdown")
             if not success:
                 logger.warning("antigravityopenfolder direct launch failed: %s", message)
@@ -668,7 +707,7 @@ async def antigravityopenfolder_command(update: Update, context: ContextTypes.DE
             keyboard.append([InlineKeyboardButton(label, callback_data=f"openfolder_{i}")])
 
         await update.message.reply_text(
-            f"*Select a folder to open in VS Code:*\n\n_{len(folders)} folder(s) found_",
+            f"*Select a folder to open in Antigravity:*\n\n_{len(folders)} folder(s) found_",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup(keyboard),
         )

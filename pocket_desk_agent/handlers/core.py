@@ -187,7 +187,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/openclaudeinvscode - Run Claude Code in VS Code\n"
         "/claudecli [folder] - Open Claude CLI in a folder\n"
         "/claudeclisend <prompt> - Send prompt to active Claude CLI\n"
-        "/antigravityopenfolder [folder] - Open folder in VS Code\n"
+        "/antigravityopenfolder [folder] - Open folder in Antigravity\n"
         "/openbrowser <name> - Open Edge/Chrome/Firefox/Brave\n\n"
         "🔨 Build Workflow:\n"
         "/build - Start React Native build workflow\n"
