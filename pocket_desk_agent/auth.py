@@ -46,9 +46,10 @@ class AntigravityAuth:
         def status_callback(msg: str):
             logger.info(f"[User {user_id}] {msg}")
 
+        # Each Telegram user has their own token files (see TokenStorage).
         if mode == AUTH_MODE_GEMINI_CLI:
-            return GeminiCLIOAuth(on_status_update=status_callback)
-        return AntigravityOAuth(on_status_update=status_callback)
+            return GeminiCLIOAuth(on_status_update=status_callback, user_id=user_id)
+        return AntigravityOAuth(on_status_update=status_callback, user_id=user_id)
 
     def _get_oauth_instance(
         self, user_id: int, auth_mode: Optional[str] = None
@@ -194,14 +195,17 @@ class AntigravityAuth:
         return None
 
     def logout_user(self, user_id: int):
-        """Logout user and clear tokens for all OAuth modes."""
-        if user_id in self.user_oauth_instances:
-            self.user_oauth_instances[user_id].logout()
-            del self.user_oauth_instances[user_id]
+        """Clear this user's saved Google sign-in for all OAuth modes.
 
-        # Ensure filesystem tokens from all providers are securely scrubbed
-        AntigravityOAuth(on_status_update=lambda msg: None).logout()
-        GeminiCLIOAuth(on_status_update=lambda msg: None).logout()
+        Other allowed users keep their own sign-ins.
+        """
+        existing = self.user_oauth_instances.pop(user_id, None)
+        if existing is not None:
+            existing.logout()
+
+        # Scrub this user's token files for both providers.
+        AntigravityOAuth(on_status_update=lambda msg: None, user_id=user_id).logout()
+        GeminiCLIOAuth(on_status_update=lambda msg: None, user_id=user_id).logout()
         logger.info(f"User {user_id} logged out (tokens cleared)")
 
 

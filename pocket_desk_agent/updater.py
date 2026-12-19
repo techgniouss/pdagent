@@ -1,9 +1,10 @@
 """
 Auto-update manager for Pocket Desk Agent.
 
-Checks PyPI for released updates and applies updates via ``pip install
---upgrade`` — always, regardless of whether the bot is running from a git
-checkout. This tracks published releases only; it never pulls unreleased
+Checks PyPI for released updates and installs the exact version it found
+(``pip install pocket-desk-agent==X``) — always, regardless of whether the bot
+is running from a git checkout. On Windows, files the running bot holds open
+are worked around by ``update_install`` / ``update_helper``. This tracks published releases only; it never pulls unreleased
 commits into a checkout.
 
 Public API
@@ -21,7 +22,6 @@ import logging
 import os
 import re
 import subprocess
-import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -230,8 +230,15 @@ def apply_update() -> tuple[bool, str]:
     return apply_pypi_update()
 
 
+# Set when an in-process install hit a Windows file lock; the restart then
+# hands the install to update_helper, which runs after this process exits.
+_pending_handoff_version: Optional[str] = None
+
+
 async def restart_bot_after_delay(delay: float = 2.0) -> None:
     """Wait briefly so pending messages flush, then restart the bot process."""
+    from pocket_desk_agent.update_install import spawn_bot_process, spawn_update_helper
+
     await asyncio.sleep(delay)
     # os._exit() below skips post_shutdown, so stop any live remote-desktop
     # session (and its public cloudflared tunnel) first instead of orphaning it.
@@ -248,14 +255,13 @@ async def restart_bot_after_delay(delay: float = 2.0) -> None:
         app_path("bot.pid").unlink(missing_ok=True)
     except Exception:
         pass
-    try:
-        subprocess.Popen(
-            [sys.executable, "-m", "pocket_desk_agent.main"],
-            cwd=str(PROJECT_ROOT),
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-        )
-    except Exception as exc:
-        logger.error(f"[updater] restart failed: {exc}")
+
+    if _pending_handoff_version:
+        started = spawn_update_helper(_pending_handoff_version, os.getpid())
+    else:
+        started = spawn_bot_process()
+    if not started:
+        logger.error("[updater] restart failed; the bot keeps running")
         return
     os._exit(0)
 
@@ -264,43 +270,60 @@ async def restart_bot_after_delay(delay: float = 2.0) -> None:
 
 def apply_pypi_update() -> tuple[bool, str]:
     """
-    Upgrade the installed package from PyPI.
+    Upgrade the installed package to the exact version PyPI reported.
 
-    Checks PyPI first — returns (False, msg) without restarting if already
-    at the latest version.  Returns (True, msg) only when a real upgrade ran.
+    Returns (False, msg) without restarting if already up to date or the
+    install failed. Returns (True, msg) when the caller should restart: either
+    the new version is installed, or (Windows) files were in use and the
+    install will finish in a helper process after this bot exits.
     """
+    global _pending_handoff_version
+    from pocket_desk_agent.update_install import (
+        install_version,
+        is_valid_version,
+        looks_like_file_lock_error,
+    )
+
     info = check_pypi_version()
     if info.error:
         return False, f"❌ Could not reach PyPI: {info.error}"
     if info.up_to_date:
         return False, f"✅ Already on latest version `v{VERSION}`."
+    target = info.remote_sha
+    if not is_valid_version(target):
+        return False, f"❌ PyPI returned an unexpected version string: {target!r}"
 
-    try:
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--upgrade",
-                "pocket-desk-agent",
-                "--quiet",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
+    ok, detail = install_version(target)
+    if ok:
+        _pending_handoff_version = None
+        return True, f"✅ Upgraded to `v{target}` successfully!"
+    if os.name == "nt" and looks_like_file_lock_error(detail):
+        # Some installed files are open because this bot is running. Finish
+        # the install after the bot exits instead of failing.
+        _pending_handoff_version = target
+        return True, (
+            f"⏳ Some files are in use while the bot runs, so v{target} will be "
+            "installed right after the bot stops. The bot will be back in about a minute "
+            "and will tell you whether the update worked."
         )
-        if result.returncode != 0:
-            err = (result.stderr or result.stdout).strip()[:400]
-            return False, f"❌ pip upgrade failed:\n`{err}`"
-        return True, f"✅ Upgraded to `v{info.remote_sha}` successfully!"
-    except subprocess.TimeoutExpired:
-        return False, (
-            "❌ Upgrade timed out. Run "
-            "`pip install --upgrade pocket-desk-agent` manually."
-        )
-    except Exception as exc:
-        return False, f"❌ Unexpected error: {exc}"
+    tail = detail.strip()[-400:] or "no output"
+    return False, (
+        f"❌ pip could not install v{target}:\n`{tail}`\n\n"
+        "Manual fix: `pdagent stop`, then `py -m pip install -U pocket-desk-agent`, then `pdagent start`."
+    )
+
+
+def format_update_result(result: dict) -> str:
+    """Telegram text for an update outcome saved by update_helper."""
+    version = result.get("version", "?")
+    if result.get("ok"):
+        return f"✅ Update finished: now on v{version}."
+    detail = str(result.get("detail", "")).strip()[-300:]
+    return (
+        f"❌ The update to v{version} did not finish, so the bot restarted on v{VERSION}.\n\n"
+        f"{detail}\n\nManual fix: run `pdagent stop`, then "
+        "`py -m pip install -U pocket-desk-agent`, then `pdagent start`."
+    )
 
 
 # ── Startup check ─────────────────────────────────────────────────────────────

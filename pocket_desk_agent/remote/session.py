@@ -4,8 +4,9 @@ Holds the per-user live remote-desktop session: token, bound port, tunnel
 URL, child process handles, WebSocket connections, and a best-effort
 browser fingerprint (User-Agent + hashed IP).
 
-Access control rests on the 256-bit URL token and the matching ``pdremote``
-cookie — NOT on the fingerprint. ``bound_fingerprint`` is observational
+Access control rests on two secrets: ``link_token`` goes in the URL sent to
+Telegram and works for ONE browser load, which swaps it for the ``pdremote``
+cookie holding ``token`` (never put in a URL) — NOT on the fingerprint. ``bound_fingerprint`` is observational
 only: web_server re-binds it on mismatch (mobile networks shift IP/UA
 between requests), so it cannot, by itself, keep a second browser out.
 Treat the token as the secret.
@@ -41,6 +42,16 @@ class RemoteSession:
     fps: int = 10
     quality: int = 60
     max_width: int = 1280
+    # Quality the user picked; ``quality`` may drop below it while the link
+    # is congested (adaptive quality) and climbs back when it clears.
+    target_quality: int = 0
+    # Which monitor to stream (mss numbering: 1 = primary) and its rectangle
+    # in virtual-screen pixels (left, top, width, height), set by capture.
+    monitor_index: int = 1
+    monitor_rect: Optional[tuple[int, int, int, int]] = None
+    monitor_count: int = 1
+    # Latest capture timings for the viewer's status line.
+    stats: dict[str, float] = field(default_factory=dict)
 
     server_runner: Any = None
     server_site: Any = None
@@ -52,6 +63,48 @@ class RemoteSession:
     active_ws: set[Any] = field(default_factory=set)
 
     torn_down: bool = False
+
+    # One-time codes for links sent to Telegram (the browser link and the
+    # in-Telegram Mini App button each get their own); each is consumed on its
+    # first real load. ``link_token`` is the most recently issued one.
+    link_token: str = ""
+    unused_link_tokens: list[str] = field(default_factory=list)
+    # Public tunnel address without any token.
+    base_url: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.link_token:
+            self.new_link_token()
+        if not self.target_quality:
+            self.target_quality = self.quality
+
+    def new_link_token(self) -> str:
+        """Issue a fresh one-time link code (e.g. when /remote is asked again)."""
+        self.link_token = secrets.token_urlsafe(32)
+        self.unused_link_tokens.append(self.link_token)
+        # Keep only the few most recent unused codes.
+        del self.unused_link_tokens[:-4]
+        return self.link_token
+
+    def consume_link_token(self, candidate: str) -> bool:
+        """True (and the code is used up) when ``candidate`` is an unused link code."""
+        import hmac
+
+        for token in list(self.unused_link_tokens):
+            if candidate and hmac.compare_digest(candidate.encode(), token.encode()):
+                self.unused_link_tokens.remove(token)
+                return True
+        return False
+
+    def is_unused_link_token(self, candidate: str) -> bool:
+        import hmac
+
+        return bool(candidate) and any(
+            hmac.compare_digest(candidate.encode(), token.encode()) for token in self.unused_link_tokens
+        )
+
+    def age_seconds(self) -> float:
+        return time.time() - self.started_at
 
     @classmethod
     def create(
@@ -87,13 +140,25 @@ class RemoteSession:
         fps: Optional[int] = None,
         quality: Optional[int] = None,
         max_width: Optional[int] = None,
+        monitor: Optional[int] = None,
     ) -> None:
         if fps is not None:
-            self.fps = max(2, min(20, int(fps)))
+            self.fps = max(2, min(30, int(fps)))
         if quality is not None:
-            self.quality = max(30, min(85, int(quality)))
+            self.target_quality = max(30, min(85, int(quality)))
+            self.quality = self.target_quality
         if max_width is not None:
             self.max_width = max(640, min(1920, int(max_width)))
+        if monitor is not None:
+            self.monitor_index = max(1, min(max(1, self.monitor_count), int(monitor)))
+
+    def adapt_quality(self, congested: bool) -> None:
+        """Lower JPEG quality quickly while frames back up; recover slowly."""
+        floor = min(35, self.target_quality)
+        if congested:
+            self.quality = max(floor, self.quality - 10)
+        elif self.quality < self.target_quality:
+            self.quality = min(self.target_quality, self.quality + 5)
 
 
 def get_for_user(user_id: int) -> Optional[RemoteSession]:

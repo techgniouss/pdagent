@@ -142,6 +142,7 @@ class Config:
     REMOTE_AI_TOOLS_ENABLED: bool = True
     REMOTE_BIND_HOST: str = "127.0.0.1"
     REMOTE_IDLE_TIMEOUT_SECS: int = 900
+    REMOTE_MAX_SESSION_SECS: int = 14400
     REMOTE_DEFAULT_FPS: int = 10
     REMOTE_JPEG_QUALITY: int = 60
     REMOTE_MAX_WIDTH: int = 1280
@@ -285,8 +286,14 @@ class Config:
         except ValueError:
             cls.REMOTE_IDLE_TIMEOUT_SECS = 900
         try:
+            cls.REMOTE_MAX_SESSION_SECS = max(
+                600, int(os.getenv("REMOTE_MAX_SESSION_SECS", "14400"))
+            )
+        except ValueError:
+            cls.REMOTE_MAX_SESSION_SECS = 14400
+        try:
             cls.REMOTE_DEFAULT_FPS = max(
-                2, min(20, int(os.getenv("REMOTE_DEFAULT_FPS", "10")))
+                2, min(30, int(os.getenv("REMOTE_DEFAULT_FPS", "10")))
             )
         except ValueError:
             cls.REMOTE_DEFAULT_FPS = 10

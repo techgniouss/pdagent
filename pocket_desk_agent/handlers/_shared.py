@@ -213,9 +213,35 @@ def safe_command(func):
                     pass
             return
 
+        # Typing another slash command abandons a menu prompt that was waiting
+        # for input, so a later message isn't taken as that input by surprise.
+        message = getattr(update, "message", None)
+        text = getattr(message, "text", None) if message is not None else None
+        is_command = isinstance(text, str) and text.startswith("/") and func.__name__ != "handle_message"
+        # A button tap abandons a waiting prompt too; a button that asks for
+        # input sets a fresh one while it runs.
+        if is_command or getattr(update, "callback_query", None) is not None:
+            from pocket_desk_agent.handlers.menu import pending_menu_input
+
+            pending_menu_input.pop(user_id, None)
+        if is_command:
+
+            # 👀 on the command right away, so the user sees it arrived even
+            # when the work takes a while (a standard, non-Premium reaction).
+            from pocket_desk_agent.async_utils import spawn_background_task
+            from pocket_desk_agent.telegram_ux import REACTION_RECEIVED, react
+
+            spawn_background_task(
+                react(context.bot, message.chat_id, message.message_id, REACTION_RECEIVED)
+            )
+
         try:
             await func(update, context)
         except Exception as exc:
+            if is_command:
+                from pocket_desk_agent.telegram_ux import REACTION_FAILED, react
+
+                await react(context.bot, message.chat_id, message.message_id, REACTION_FAILED)
             logger.error(
                 f"[safe_command] Unhandled error in {func.__name__}: {exc}",
                 exc_info=True,

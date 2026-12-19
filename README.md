@@ -337,7 +337,7 @@ GOOGLE_OAUTH_CLIENT_SECRET="your_client_secret"
 | `REMOTE_AI_TOOLS_ENABLED` | `true` | Allow Gemini to start/stop remote sessions via tool-calling |
 | `REMOTE_BIND_HOST` | `127.0.0.1` | Local host the aiohttp WebSocket server binds to |
 | `REMOTE_IDLE_TIMEOUT_SECS` | `900` | Seconds of inactivity before the remote session auto-closes (min 60) |
-| `REMOTE_DEFAULT_FPS` | `10` | Default frame rate for the desktop stream (2–20) |
+| `REMOTE_DEFAULT_FPS` | `10` | Default frame rate for the desktop stream (2–30) |
 | `REMOTE_JPEG_QUALITY` | `60` | Default JPEG compression quality for the stream (30–85) |
 | `REMOTE_MAX_WIDTH` | `1280` | Max pixel width to which the desktop frame is downscaled (640–1920) |
 | `CLOUDFLARED_PATH` | `(auto)` | Override the path to the `cloudflared` binary used by `/remote` |
@@ -400,6 +400,12 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | Command | Description |
 | :--- | :--- |
 | `/start` | Initialize the bot |
+| `/menu` | Show the button menu (also shown by `/start`) |
+| `/restart` | Restart the bot |
+| `/appbuttons <app>` | Tap a desktop app's buttons from Telegram (needs agent-desktop) |
+| `/scroll up\|down [amount]` | Scroll the active window (same as `/scrollup` / `/scrolldown`) |
+| `/watch [screen\|notify\|perm\|stop]` | One entry point for the screen, notification and permission watchers |
+| `/schedules` | Scheduled tasks and watchers together |
 | `/help` | Show the help menu |
 | `/status` | Check Gemini API and session status |
 | `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`) |

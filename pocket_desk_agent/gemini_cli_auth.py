@@ -58,8 +58,12 @@ _CLI_PROJECT_ENV_VARS = (
 class GeminiCLIOAuth:
     """OAuth flow compatible with Gemini CLI's Google login."""
 
-    def __init__(self, on_status_update: Optional[Callable[[str], None]] = None):
-        self.storage = TokenStorage(app_name="pdagent-gemini")
+    def __init__(
+        self,
+        on_status_update: Optional[Callable[[str], None]] = None,
+        user_id: Optional[int] = None,
+    ):
+        self.storage = TokenStorage(app_name="pdagent-gemini", user_id=user_id)
         self.on_status_update = on_status_update or logger.info
         self.server = None
         self.access_token: Optional[str] = None

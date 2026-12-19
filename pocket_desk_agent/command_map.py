@@ -6,6 +6,7 @@ from pocket_desk_agent import handlers
 COMMAND_REGISTRY = [
     # Core Bot Commands
     ("start", handlers.start_command, "Initialize the bot"),
+    ("menu", handlers.menu_command, "Show the button menu"),
     ("help", handlers.help_command, "Show help menu"),
     ("status", handlers.status_command, "Check session status"),
     ("aiprovider", handlers.aiprovider_command, "View or set AI provider fallback order"),
@@ -19,6 +20,7 @@ COMMAND_REGISTRY = [
     ("sync", handlers.sync_commands_command, "Sync command list with Telegram"),
     ("selftest", handlers.selftest_command, "Run non-GUI functional self-checks"),
     ("update", handlers.update_command, "Upgrade and restart the bot"),
+    ("restart", handlers.restart_command, "Restart the bot process"),
     # File System Commands
     ("pwd", handlers.pwd_command, "Current directory"),
     ("cd", handlers.cd_command, "Change directory"),
@@ -51,7 +53,7 @@ COMMAND_REGISTRY = [
     ("shutdown", handlers.shutdown_command, "Shutdown the PC"),
     ("sleep", handlers.sleep_command, "Put PC to sleep"),
     ("privacy", handlers.privacy_command, "Blank or wake the display without locking"),
-    ("wakeup", handlers.wakeup_command, "PC wakeup information"),
+    ("wakeup", handlers.wakeup_command, "Wake the display (can't wake a sleeping PC)"),
     ("battery", handlers.battery_command, "Check battery levels"),
     ("autobattery", handlers.autobattery_command, "Auto-manage charging via smart plug"),
     ("smartplug", handlers.smartplug_command, "Control smart plug manually"),
@@ -77,6 +79,7 @@ COMMAND_REGISTRY = [
     ("smartclick", handlers.smartclick_command, "OCR-based smart click"),
     ("pasteenter", handlers.pasteenter_command, "Paste text and press enter"),
     ("typeenter", handlers.typeenter_command, "Type text and press enter"),
+    ("scroll", handlers.scroll_command, "Scroll up or down: /scroll up|down [amount]"),
     ("scrollup", handlers.scrollup_command, "Scroll up outside text box"),
     ("scrolldown", handlers.scrolldown_command, "Scroll down outside text box"),
     # Custom Command Recording
@@ -88,6 +91,7 @@ COMMAND_REGISTRY = [
     # Claude Desktop Commands
     ("claudescreen", handlers.claudescreen_command, "Claude app screenshot"),
     ("openclaude", handlers.openclaude_command, "Open Claude app"),
+    ("appbuttons", handlers.appbuttons_command, "Tap a desktop app's buttons (needs agent-desktop)"),
     # Antigravity / VS Code Commands
     ("openantigravity", handlers.openantigravity_command, "Open Antigravity"),
     (
@@ -108,7 +112,7 @@ COMMAND_REGISTRY = [
     (
         "antigravityopenfolder",
         handlers.antigravityopenfolder_command,
-        "Open a VS Code folder directly or from picker",
+        "Open a folder in Antigravity directly or from picker",
     ),
     (
         "openbrowser",
@@ -120,6 +124,8 @@ COMMAND_REGISTRY = [
     ("getapk", handlers.getapk_command, "Download built APK"),
     ("stopbuildscreenshot", handlers.stopbuildscreenshot_command, "Stop build screenshot monitoring"),
     # Scheduling Commands
+    ("schedules", handlers.schedules_command, "Scheduled tasks and active watchers"),
+    ("watch", handlers.watch_command, "Start or list watchers: /watch [screen|notify|perm|stop]"),
     ("schedule", handlers.schedule_command, "Schedule custom command"),
     (
         "repeatschedule",

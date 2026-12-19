@@ -58,6 +58,27 @@ if errorlevel 1 (
     echo OK Tesseract already installed
 )
 echo.
+REM Optional: agent-desktop (needs Node.js) lets the bot press app buttons via Windows accessibility
+echo Checking agent-desktop (optional)...
+where agent-desktop >nul 2>&1
+if errorlevel 1 (
+    where npm >nul 2>&1
+    if errorlevel 1 (
+        echo ! Node.js not found: skipping agent-desktop. Everything still works with screen reading.
+        echo   To add it later: install Node.js from https://nodejs.org, then run: pdagent setup
+    ) else (
+        echo Installing agent-desktop...
+        call npm install -g agent-desktop@1.4.1
+        if errorlevel 1 (
+            echo ! agent-desktop install failed. The bot falls back to screen reading.
+        ) else (
+            echo OK agent-desktop installed
+        )
+    )
+) else (
+    echo OK agent-desktop already installed
+)
+echo.
 
 REM Check authentication
 if exist "%USERPROFILE%\.config\antigravity-chatbot\tokens.json" (

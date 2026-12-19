@@ -44,6 +44,8 @@ class FileManager:
         them, so they are denied regardless of what is approved.
         """
         home = Path.home()
+        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        roaming = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
         return [
             app_dir(),
             *legacy_app_dirs(),
@@ -55,6 +57,26 @@ class FileManager:
             home / ".azure",
             home / ".kube",
             home / ".config" / "gcloud",
+            home / ".docker",
+            # Single credential files (relative_to() matches the file itself).
+            home / ".git-credentials",
+            home / ".npmrc",
+            home / ".pypirc",
+            home / ".netrc",
+            home / "_netrc",
+            # Browser profiles hold saved passwords and session cookies.
+            local / "Google" / "Chrome" / "User Data",
+            local / "Microsoft" / "Edge" / "User Data",
+            local / "BraveSoftware" / "Brave-Browser" / "User Data",
+            roaming / "Mozilla" / "Firefox" / "Profiles",
+            home / ".config" / "google-chrome",
+            home / ".mozilla",
+            # Windows credential stores, and the Startup folder: a file written
+            # there runs at every login.
+            roaming / "Microsoft" / "Credentials",
+            roaming / "Microsoft" / "Protect",
+            local / "Microsoft" / "Credentials",
+            roaming / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup",
         ]
 
     def _is_safe_path(self, path: Path) -> bool:

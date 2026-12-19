@@ -38,7 +38,13 @@ from pocket_desk_agent.scheduling_utils import (
 logger = logging.getLogger(__name__)
 
 REPEAT_MIN_INTERVAL_SECONDS = 15
-DEFAULT_PERMISSION_LABELS = ("Allow", "Run", "Approve", "Continue")
+# "Continue" is left out on purpose: Antigravity's first-run screen has a
+# single "Continue" button that accepts its Terms of Service, and the watcher
+# would click it. Users can still pass labels=Continue explicitly.
+DEFAULT_PERMISSION_LABELS = ("Allow", "Run", "Approve")
+# Never clicked, whatever labels the user gives: Claude's "Always allow"
+# switches the whole session to Accept edits rather than allowing one action.
+_NEVER_CLICK_PREFIXES = ("always allow",)
 SCREEN_WATCH_MAX_DURATION_DAYS = 3650
 SCREEN_WATCH_SCOPES = {"screen", "claude", "antigravity"}
 
@@ -841,9 +847,20 @@ async def listschedules_command(
         lines.append(f"   Task ID: {task.id}")
         lines.append("")
 
-    lines.append("Cancel a task with: /cancelschedule <task_id>")
+    lines.append("Cancel a task with the buttons below, or /cancelschedule <task_id>")
     # Many tasks/watchers easily exceed Telegram's 4096-character limit.
     await reply_long_text(update.message, "\n".join(lines).strip())
+
+    from pocket_desk_agent.handlers.list_buttons import scheduled_tasks_markup
+
+    await update.message.reply_text(
+        "Cancel a task:",
+        reply_markup=scheduled_tasks_markup(
+            user_id,
+            [task.id for task in pending],
+            [f"{index}. {describe_task(task)}" for index, task in enumerate(pending, start=1)],
+        ),
+    )
 
 
 async def cancelschedule_command(
@@ -894,6 +911,12 @@ async def execute_scheduled_task(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
     """Execute a single scheduled task."""
+    from pocket_desk_agent.config import Config
+
+    if task.user_id not in Config.AUTHORIZED_USER_IDS:
+        # The owner was removed from AUTHORIZED_USER_IDS after scheduling it.
+        logger.warning("Skipping scheduled task %s: owner %s is no longer authorized", task.id, task.user_id)
+        return False, "The user who scheduled this task is no longer authorized."
     try:
         if task.task_type == "system_shutdown" or task.command == "system_shutdown":
             return await _execute_scheduled_shutdown(task, bot)
@@ -1234,6 +1257,79 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
     return True, None
 
 
+_AGENT_DESKTOP_APP_NAMES = {"claude": "Claude", "antigravity": "Antigravity"}
+_PERMISSION_FIND_LIMIT = 50
+
+
+def _permission_click_via_agent_desktop(target: str, labels: list[str]) -> Optional[str]:
+    """Click one approval button through agent-desktop.
+
+    Returns the clicked label, "" when it decided to click nothing (several
+    candidate buttons), or None when agent-desktop isn't available or found no
+    button, so the OCR route should run.
+    """
+    from pocket_desk_agent import agent_desktop
+
+    app = _AGENT_DESKTOP_APP_NAMES.get(target)
+    if not app or not agent_desktop.is_available():
+        return None
+    candidates = {}
+    for label in labels:
+        wanted = label.strip().lower()
+        # agent-desktop's --name is a case-insensitive substring match, so
+        # "Run" also hits e.g. "Rerun" or a title containing "run"; a small
+        # limit could cut the real button off before the filter below sees it.
+        for element in agent_desktop.find_elements(
+            app, role="button", name=label, limit=_PERMISSION_FIND_LIMIT
+        ):
+            name = element.name.strip().lower()
+            if name.startswith(_NEVER_CLICK_PREFIXES):
+                continue
+            if name == wanted or name.startswith(wanted + " "):
+                candidates[element.ref] = element
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        logger.info(
+            "Permission watcher skipped %s: agent-desktop found %d possible buttons",
+            target, len(candidates),
+        )
+        return ""
+    element = next(iter(candidates.values()))
+    ok, error = agent_desktop.click(element.ref)
+    if not ok:
+        logger.warning("agent-desktop click on '%s' failed: %s", element.name, error)
+        return None
+    logger.info("Permission watcher clicked '%s' in %s via agent-desktop", element.name, target)
+    return element.name
+
+
+def _foreground_handle() -> Optional[int]:
+    """Current foreground window handle (Windows), or None."""
+    try:
+        from pocket_desk_agent.window_utils import foreground_window_handle
+
+        return foreground_window_handle()
+    except Exception:
+        return None
+
+
+def _restore_foreground(previous: Optional[int], watched_window) -> None:
+    """Give focus back to what the user had in front after a scan that clicked nothing.
+
+    Watchers run every minute or so; without this every scan pulled the
+    Claude/Antigravity window over whatever the user was typing in.
+    """
+    if not previous or previous == getattr(watched_window, "_hWnd", None):
+        return
+    try:
+        from pocket_desk_agent.window_utils import activate_window
+
+        activate_window(int(previous))
+    except Exception as exc:
+        logger.debug("Could not restore the previous foreground window: %s", exc)
+
+
 async def _execute_permission_watch(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
@@ -1259,6 +1355,19 @@ async def _execute_permission_watch(
         )
         return True, None
 
+    # agent-desktop clicks the button through UI Automation without bringing
+    # the window to the front, so try it before the screenshot + OCR route.
+    handled = await asyncio.to_thread(_permission_click_via_agent_desktop, target, labels)
+    if handled is not None:
+        clicked_label = handled
+        if clicked_label:
+            await bot.send_message(
+                chat_id=task.user_id,
+                text=f"{target.title()} permission watcher clicked '{clicked_label}'.",
+            )
+        return True, None
+
+    previous_foreground = _foreground_handle()
     await _activate_window(window)
 
     region = _window_region(window)
@@ -1269,6 +1378,19 @@ async def _execute_permission_watch(
         return True, None
 
     screenshot = await asyncio.to_thread(pyautogui.screenshot, region=region)
+    # OCR scores single words, so "Allow" also lands on the "allow" inside
+    # Claude's "Always allow" button. Find those buttons once and drop any
+    # label hit that falls inside one.
+    blocked_boxes = []
+    for phrase in _NEVER_CLICK_PREFIXES:
+        try:
+            blocked = await asyncio.to_thread(find_text_in_image, screenshot, phrase)
+        except Exception as exc:
+            logger.warning("Permission watcher OCR failed for '%s' on %s: %s", phrase, target, exc)
+            blocked = []
+        blocked_boxes.extend(
+            (m.left, m.top, m.left + m.width, m.top + m.height) for m in blocked
+        )
     candidates = []
     for label in labels:
         try:
@@ -1285,6 +1407,11 @@ async def _execute_permission_watch(
         for match in matches:
             if match.confidence < 87.0:
                 continue
+            if any(
+                left <= match.x <= right and top <= match.y <= bottom
+                for left, top, right, bottom in blocked_boxes
+            ):
+                continue
             candidates.append(
                 {
                     "label": label,
@@ -1296,6 +1423,7 @@ async def _execute_permission_watch(
 
     if not candidates:
         logger.info("Permission watcher found no approval prompts in %s", target)
+        _restore_foreground(previous_foreground, window)
         return True, None
 
     if len(candidates) != 1:
@@ -1304,6 +1432,7 @@ async def _execute_permission_watch(
             target,
             len(candidates),
         )
+        _restore_foreground(previous_foreground, window)
         return True, None
 
     candidate = candidates[0]

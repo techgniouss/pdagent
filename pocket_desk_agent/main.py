@@ -1,6 +1,7 @@
 """Main bot entry point."""
 
 import logging
+import platform
 import sys
 import os
 import atexit
@@ -145,7 +146,9 @@ def _tesseract_available() -> bool:
 async def post_init(application: Application):
     """Sync commands with Telegram on startup and launch background tasks."""
     try:
-        await application.bot.set_my_commands(get_bot_commands())
+        from pocket_desk_agent.telegram_ux import sync_command_menu
+
+        await sync_command_menu(application.bot, get_bot_commands(), Config.AUTHORIZED_USER_IDS)
         logger.info("Command menu sync completed.")
     except Exception as exc:
         logger.warning(f"[post_init] Failed to sync command menu: {exc}")
@@ -179,12 +182,30 @@ async def post_init(application: Application):
                 pass
 
     # ── Startup notification ──────────────────────────────────────────────
+    from pocket_desk_agent.update_install import cleanup_old_launchers, pop_update_result
+    from pocket_desk_agent.updater import format_update_result
+
+    update_result = pop_update_result()
+    try:
+        cleanup_old_launchers()
+    except Exception as exc:
+        logger.debug("[post_init] old launcher cleanup failed: %s", exc)
+    startup_text = f"✅ Bot started — {get_version_string()}"
+    if update_result:
+        startup_text += "\n\n" + format_update_result(update_result)
+    try:
+        from pocket_desk_agent import agent_desktop
+
+        if platform.system() == "Windows" and not agent_desktop.is_available():
+            startup_text += (
+                "\n\nTip: run `pdagent setup` on the PC to add agent-desktop, so the bot can "
+                "press app buttons (Claude, Antigravity) without taking over the screen."
+            )
+    except Exception as exc:
+        logger.debug("[post_init] agent-desktop check failed: %s", exc)
     for user_id in Config.AUTHORIZED_USER_IDS:
         try:
-            await application.bot.send_message(
-                chat_id=user_id,
-                text=f"✅ Bot started — {get_version_string()}",
-            )
+            await application.bot.send_message(chat_id=user_id, text=startup_text)
         except Exception:
             pass
 
@@ -355,6 +376,18 @@ async def scheduler_loop(application: Application):
                     await _skip_missed_task(application, registry, task, lateness)
                     continue
 
+                if task.user_id not in Config.AUTHORIZED_USER_IDS:
+                    # Its owner was removed from AUTHORIZED_USER_IDS: stop the
+                    # task for good and send that user nothing.
+                    logger.warning(
+                        "Stopping scheduled task %s: owner %s is no longer authorized",
+                        task.id,
+                        task.user_id,
+                    )
+                    registry.update_task_status(task.id, "failed", "owner no longer authorized")
+                    cleanup_scheduled_task_artifacts(task)
+                    continue
+
                 logger.info(f"🚀 Executing scheduled task {task.id}: {task.command}")
                 
                 # Execute the task. An exception must still finalize the run,
@@ -443,8 +476,14 @@ def main():
     # The bot is built explicitly (rather than via builder.token()) so it can be
     # the MarkdownFallbackBot; the builder's timeout setters aren't allowed
     # together with .bot(), so the same timeouts go on the HTTPXRequest.
+    from telegram import LinkPreviewOptions
+    from telegram.ext import Defaults
+
     bot = MarkdownFallbackBot(
         token=Config.TELEGRAM_BOT_TOKEN,
+        # No link previews: Telegram's servers would otherwise fetch every URL
+        # the bot sends, including the one-time remote-desktop link.
+        defaults=Defaults(link_preview_options=LinkPreviewOptions(is_disabled=True)),
         request=HTTPXRequest(
             connection_pool_size=256,
             connect_timeout=30.0,

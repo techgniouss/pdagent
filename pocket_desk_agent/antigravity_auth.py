@@ -46,12 +46,48 @@ OAUTH_CLIENT_SECRET = get_oauth_client_secret()
 class TokenStorage:
     """Manages token storage and retrieval"""
     
-    def __init__(self, app_name: str = "antigravity-chatbot"):
+    def __init__(self, app_name: str = "antigravity-chatbot", user_id: Optional[int] = None):
+        """Token file for one Telegram user, or the shared PC-wide file.
+
+        With ``user_id`` each allowed Telegram user keeps their own Google
+        sign-in under ``auth/<app>/users/<id>/``. The shared file (written by
+        ``pdagent configure`` / ``pdagent auth`` and by versions before
+        per-user logins) is still read for the bot's owner — the first ID in
+        AUTHORIZED_USER_IDS — so an existing single-user setup keeps working.
+        """
         ensure_app_dir()
-        self.config_dir = app_path("auth", app_name)
+        self.user_id = user_id
+        self.shared_dir = app_path("auth", app_name)
+        self.shared_tokens_file = self.shared_dir / "tokens.json"
+        self.legacy_tokens_file = Path.home() / ".config" / app_name / "tokens.json"
+        if user_id is None:
+            self.config_dir = self.shared_dir
+        else:
+            self.config_dir = self.shared_dir / "users" / str(int(user_id))
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.tokens_file = self.config_dir / "tokens.json"
-        self.legacy_tokens_file = Path.home() / ".config" / app_name / "tokens.json"
+
+    def _is_owner(self) -> bool:
+        from pocket_desk_agent.config import Config
+
+        ids = list(Config.AUTHORIZED_USER_IDS or [])
+        return self.user_id is not None and bool(ids) and ids[0] == self.user_id
+
+    def _read_candidates(self) -> list[Path]:
+        """Files to read, newest first."""
+        if self.user_id is None:
+            return [self.tokens_file, self.legacy_tokens_file]
+        candidates = [self.tokens_file]
+        if self._is_owner():
+            candidates += [self.shared_tokens_file, self.legacy_tokens_file]
+
+        def mtime(path: Path) -> float:
+            try:
+                return path.stat().st_mtime
+            except OSError:
+                return -1.0
+
+        return sorted(candidates, key=mtime, reverse=True)
     
     def save_tokens(self, tokens: dict) -> None:
         """Save tokens to file with restricted permissions.
@@ -100,7 +136,7 @@ class TokenStorage:
         unguarded exception here would kill the whole application before it
         could ever report anything to Telegram.
         """
-        for candidate in (self.tokens_file, self.legacy_tokens_file):
+        for candidate in self._read_candidates():
             try:
                 if candidate.exists():
                     with open(candidate, 'r') as f:
@@ -124,11 +160,13 @@ class TokenStorage:
         return None
     
     def clear_tokens(self) -> None:
-        """Clear stored tokens"""
-        if self.tokens_file.exists():
-            self.tokens_file.unlink()
-        if self.legacy_tokens_file.exists():
-            self.legacy_tokens_file.unlink()
+        """Clear this user's stored tokens (and, for the owner, the shared ones)."""
+        files = [self.tokens_file]
+        if self.user_id is None or self._is_owner():
+            files += [self.shared_tokens_file, self.legacy_tokens_file]
+        for path in files:
+            if path.exists():
+                path.unlink()
 
 
 class PKCEGenerator:
@@ -233,8 +271,12 @@ class OAuthCallbackHandler(BaseHTTPRequestHandler):
 class AntigravityOAuth:
     """Handles OAuth flow for Antigravity/Google authentication"""
     
-    def __init__(self, on_status_update: Optional[Callable[[str], None]] = None):
-        self.storage = TokenStorage()
+    def __init__(
+        self,
+        on_status_update: Optional[Callable[[str], None]] = None,
+        user_id: Optional[int] = None,
+    ):
+        self.storage = TokenStorage(user_id=user_id)
         self.on_status_update = on_status_update or logger.info
         self.server: Optional[HTTPServer] = None
         self.access_token: Optional[str] = None

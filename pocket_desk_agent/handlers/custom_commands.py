@@ -254,11 +254,14 @@ async def listcommands_command(update: Update, context: ContextTypes.DEFAULT_TYP
         for idx, (name, count) in enumerate(commands.items(), start=1)
     ])
     
+    from pocket_desk_agent.handlers.list_buttons import saved_commands_markup
+
+    user_id = update.effective_user.id if update.effective_user else 0
     await update.message.reply_text(
         f"📋 Saved Commands ({len(commands)}):\n\n"
         f"{command_list}\n\n"
-        f"Use: /<command_name>\n"
-        f"Delete: /deletecommand <name>"
+        f"Tap ▶️ to run one or 🗑 to delete it, or type /<command_name>.",
+        reply_markup=saved_commands_markup(user_id, list(commands.keys())),
     )
     logger.info(f"Listed {len(commands)} saved commands")
 

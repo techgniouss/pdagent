@@ -1,0 +1,357 @@
+"""Button menu: every common command reachable without typing a slash command.
+
+/start and /menu show six areas as inline buttons. Tapping an area edits the
+same message into that area's buttons (no chat clutter). A button either runs
+a command that needs no input, or asks for the input with a reply prompt and
+then runs the command with what the user typed. Slash commands keep working.
+
+Only standard Bot API features are used (inline keyboards, callback queries,
+ForceReply, message editing, chat actions), so nothing needs Telegram Premium.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any, Optional
+
+from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatAction
+from telegram.ext import ContextTypes
+
+logger = logging.getLogger(__name__)
+
+MENU_PREFIX = "mn"
+_INPUT_TTL_SECS = 600
+
+
+@dataclass(frozen=True)
+class MenuItem:
+    label: str
+    command: str
+    # When set, tapping asks for input with this prompt before running.
+    ask: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class MenuArea:
+    key: str
+    label: str
+    items: tuple[MenuItem, ...]
+
+
+AREAS: tuple[MenuArea, ...] = (
+    MenuArea("screen", "🖥️ Screen", (
+        MenuItem("📸 Screenshot", "screenshot"),
+        MenuItem("🪟 Windows", "windows"),
+        MenuItem("🎯 Focus window #", "focuswindow", ask="Send the window number from Windows"),
+        MenuItem("🌐 Remote desktop", "remote"),
+        MenuItem("ℹ️ Remote info", "remoteinfo"),
+        MenuItem("⏹ Stop remote", "stopremote"),
+        MenuItem("⌨️ Hotkey", "hotkey", ask="Send the keys, e.g. ctrl+c or win+d"),
+        MenuItem("✍️ Type + Enter", "typeenter", ask="Send the text to type"),
+        MenuItem("📋 Paste + Enter", "pasteenter"),
+        MenuItem("📋 Set clipboard", "clipboard", ask="Send the text for the PC clipboard"),
+        MenuItem("👀 View clipboard", "viewclipboard"),
+        MenuItem("🔎 Find text on screen", "findtext", ask="Send the text to look for"),
+        MenuItem("🖱 Smart click", "smartclick", ask="Send the text to click"),
+        MenuItem("📍 Click at x y", "clicktext", ask="Send the x and y position, e.g. 640 400"),
+        MenuItem("⬆️ Scroll up", "scrollup"),
+        MenuItem("⬇️ Scroll down", "scrolldown"),
+        MenuItem("🌅 Wake display", "wakeup"),
+        MenuItem("🔒 Privacy screen", "privacy", ask="Send on, off or status"),
+    )),
+    MenuArea("apps", "🧩 Apps", (
+        MenuItem("🚀 Open app", "openapp"),
+        MenuItem("✖️ Close app", "closeapp", ask="Send the app name to close"),
+        MenuItem("🌍 Open browser", "openbrowser"),
+        MenuItem("💬 Open Claude", "openclaude"),
+        MenuItem("📷 Claude screenshot", "claudescreen"),
+        MenuItem("🔘 App buttons", "appbuttons", ask="Send the app name, e.g. Claude"),
+    )),
+    MenuArea("files", "📁 Files", (
+        MenuItem("📍 Where am I", "pwd"),
+        MenuItem("📂 List files", "ls"),
+        MenuItem("↪️ Change folder", "cd", ask="Send the folder name or path"),
+        MenuItem("📄 Show file", "cat", ask="Send the file name"),
+        MenuItem("🔍 Find file", "find", ask="Send part of the file name"),
+        MenuItem("🧾 File info", "info", ask="Send the file name"),
+        MenuItem("⬇️ Download file", "getfile"),
+        MenuItem("🛡 Approved folders", "approvedirs"),
+    )),
+    MenuArea("coding", "🤖 AI coding", (
+        MenuItem("🧠 Claude CLI", "claudecli"),
+        MenuItem("📨 Send to Claude CLI", "claudeclisend", ask="Send the prompt for Claude CLI"),
+        MenuItem("🪐 Open Antigravity", "openantigravity"),
+        MenuItem("📂 Folder in Antigravity", "antigravityopenfolder"),
+        MenuItem("🧩 Claude Code in VS Code", "openclaudeinvscode"),
+        MenuItem("🔨 Build", "build"),
+        MenuItem("📦 Get APK", "getapk"),
+        MenuItem("🛑 Stop build screenshots", "stopbuildscreenshot"),
+    )),
+    MenuArea("schedules", "⏰ Schedules", (
+        MenuItem("🗓 Tasks and watchers", "schedules"),
+        MenuItem("🗑 Cancel a task", "cancelschedule", ask="Send the task ID (see Tasks and watchers)"),
+        MenuItem("⏹ Stop all watchers", "stopscreenwatch"),
+        MenuItem("💬 Claude prompt later", "claudeschedule", ask="Send the time and prompt, e.g. 18:30 run the tests"),
+        MenuItem("⏻ Shutdown later", "scheduleshutdown", ask="Send the time, HH:MM"),
+        MenuItem("⏰ Schedule actions", "schedule", ask="Send the time, HH:MM, then the actions, then /done"),
+        MenuItem("🔁 Repeat actions", "repeatschedule", ask="Send e.g. every 10m for 2h, then the actions, then /done"),
+        MenuItem("👁 Watch screen", "watchscreen", ask="Send e.g. Allow every 1m press enter in claude"),
+        MenuItem("🔔 Notify on text", "watchnotify", ask="Send e.g. Build finished every 1m"),
+        MenuItem("✅ Approve prompts", "watchperm", ask="Send e.g. claude every 1m for 15m"),
+        MenuItem("🎬 Saved commands", "listcommands"),
+        MenuItem("⏺ Record command", "savecommand", ask="Send a name for the new command"),
+        MenuItem("✔️ Finish recording", "done"),
+        MenuItem("✖️ Cancel recording", "cancelrecord"),
+        MenuItem("🗑 Delete saved command", "deletecommand", ask="Send the saved command's name"),
+        MenuItem("📜 Recipes", "recipelist"),
+    )),
+    MenuArea("system", "⚙️ System", (
+        MenuItem("ℹ️ Status", "status"),
+        MenuItem("🔋 Battery", "battery"),
+        MenuItem("🔌 Smart plug", "smartplug"),
+        MenuItem("🔋 Auto battery", "autobattery"),
+        MenuItem("💤 Sleep", "sleep"),
+        MenuItem("⏻ Shutdown", "shutdown"),
+        MenuItem("⬆️ Update", "update"),
+        MenuItem("♻️ Restart bot", "restart"),
+        MenuItem("🧪 Self-test", "selftest"),
+        MenuItem("🔄 Sync command list", "sync"),
+        MenuItem("🛑 Stop bot", "stopbot"),
+        MenuItem("❓ Help", "help"),
+    )),
+    MenuArea("account", "🔐 AI & account", (
+        MenuItem("🆕 New AI chat", "new"),
+        MenuItem("✨ Improve a prompt", "enhance", ask="Send the prompt to improve"),
+        MenuItem("🔀 AI provider order", "aiprovider"),
+        MenuItem("🔑 Sign in", "login"),
+        MenuItem("✅ Sign-in status", "checkauth"),
+        MenuItem("🚪 Sign out", "logout"),
+    )),
+)
+
+_AREAS_BY_KEY = {area.key: area for area in AREAS}
+
+# user_id -> (command, asked_at, args placed before what the user types)
+pending_menu_input: dict[int, tuple] = {}
+
+
+async def ask_for_input(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    user_id: int,
+    command: str,
+    prompt: str,
+    prefix_args: tuple[str, ...] = (),
+) -> None:
+    """Ask for text with a reply prompt; the reply runs ``/command *prefix_args <text>``."""
+    pending_menu_input[user_id] = (command, time.time(), tuple(prefix_args))
+    await context.bot.send_message(
+        chat_id=chat_id,
+        text=f"{prompt}. Send /cancel to stop.",
+        reply_markup=ForceReply(input_field_placeholder=prompt[:64]),
+    )
+
+
+def main_menu_markup() -> InlineKeyboardMarkup:
+    rows, row = [], []
+    for area in AREAS:
+        row.append(InlineKeyboardButton(area.label, callback_data=f"{MENU_PREFIX}:a:{area.key}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return InlineKeyboardMarkup(rows)
+
+
+def area_markup(area: MenuArea) -> InlineKeyboardMarkup:
+    rows, row = [], []
+    for index, item in enumerate(area.items):
+        kind = "i" if item.ask else "r"
+        row.append(InlineKeyboardButton(item.label, callback_data=f"{MENU_PREFIX}:{kind}:{area.key}:{index}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton("⬅️ Back", callback_data=f"{MENU_PREFIX}:m")])
+    return InlineKeyboardMarkup(rows)
+
+
+MAIN_MENU_TEXT = "Pick an area. Every button also has a slash command; /help lists them."
+
+
+def area_for_payload(payload: str) -> Optional[MenuArea]:
+    """Menu area for ``/menu <area>`` or a ``t.me/<bot>?start=menu_<area>`` deep link."""
+    key = (payload or "").strip().lower()
+    if key.startswith("menu_"):
+        key = key[len("menu_"):]
+    return _AREAS_BY_KEY.get(key)
+
+
+async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/menu [area]`` — show the button menu, or one area of it."""
+    if not update.message:
+        return
+    area = area_for_payload(context.args[0]) if context.args else None
+    if area is not None:
+        await update.message.reply_text(area.label, reply_markup=area_markup(area))
+        return
+    lines = [MAIN_MENU_TEXT]
+    username = getattr(context.bot, "username", None)
+    if username:
+        from pocket_desk_agent.telegram_ux import deep_link
+
+        lines.append(
+            "\nTip: these links open an area directly (pin one, or save it in your phone's notes):\n"
+            + "\n".join(f"{a.label}: {deep_link(username, 'menu_' + a.key)}" for a in AREAS)
+        )
+    await update.message.reply_text("\n".join(lines), reply_markup=main_menu_markup())
+
+
+def is_menu_callback(data: Optional[str]) -> bool:
+    return bool(data) and data.startswith(f"{MENU_PREFIX}:")
+
+
+def _handler_for(command: str):
+    from pocket_desk_agent.command_map import COMMAND_REGISTRY
+
+    for name, handler, _desc in COMMAND_REGISTRY:
+        if name == command:
+            return handler
+    return None
+
+
+class _MessageProxy:
+    """A message whose ``text`` is the command line, delegating everything else."""
+
+    def __init__(self, message: Any, text: str) -> None:
+        self._message = message
+        self.text = text
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._message, name)
+
+
+async def _run_command(
+    command: str,
+    args: list[str],
+    *,
+    message: Any,
+    user: Any,
+    chat: Any,
+    context: ContextTypes.DEFAULT_TYPE,
+    raw_args: Optional[str] = None,
+) -> None:
+    """Run a registered command as if the user had typed ``/command args``.
+
+    ``raw_args`` is the argument text exactly as typed; commands that read the
+    message text (not ``context.args``) then keep newlines and spacing.
+    """
+    from pocket_desk_agent.rate_limiter import rate_limiter
+
+    handler = _handler_for(command)
+    if handler is None:
+        await message.reply_text(f"/{command} is not available in this version.")
+        return
+    if not rate_limiter.check(user.id, command):
+        await message.reply_text(f"⏳ Rate limited — please wait before using /{command} again.")
+        return
+
+    arg_text = raw_args if raw_args is not None else " ".join(args)
+    line = "/" + command + (" " + arg_text if arg_text else "")
+    proxy_update = SimpleNamespace(
+        message=_MessageProxy(message, line),
+        effective_message=_MessageProxy(message, line),
+        effective_user=user,
+        effective_chat=chat,
+        callback_query=None,
+    )
+    previous_args = getattr(context, "args", None)
+    context.args = args
+    try:
+        try:
+            await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
+        except Exception:
+            pass
+        await handler(proxy_update, context)
+    finally:
+        context.args = previous_args
+
+
+async def handle_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Handle a ``mn:`` button. Returns True when the callback was a menu button."""
+    query = update.callback_query
+    if not query or not is_menu_callback(query.data):
+        return False
+
+    parts = query.data.split(":")
+    kind = parts[1] if len(parts) > 1 else ""
+
+    if kind == "m":
+        await query.edit_message_text(MAIN_MENU_TEXT, reply_markup=main_menu_markup())
+        return True
+
+    area = _AREAS_BY_KEY.get(parts[2]) if len(parts) > 2 else None
+    if area is None:
+        await query.edit_message_text("This menu is out of date.", reply_markup=main_menu_markup())
+        return True
+
+    if kind == "a":
+        await query.edit_message_text(area.label, reply_markup=area_markup(area))
+        return True
+
+    try:
+        item = area.items[int(parts[3])]
+    except (IndexError, ValueError):
+        await query.edit_message_text("This menu is out of date.", reply_markup=main_menu_markup())
+        return True
+
+    if kind == "i" and item.ask:
+        await ask_for_input(
+            context, query.message.chat_id, update.effective_user.id, item.command, f"{item.label}: {item.ask}"
+        )
+        return True
+
+    await _run_command(
+        item.command,
+        [],
+        message=query.message,
+        user=update.effective_user,
+        chat=query.message.chat,
+        context=context,
+    )
+    return True
+
+
+async def consume_menu_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """If the user was asked for input by a menu button, run that command now."""
+    if not update.effective_user or not update.message or not update.message.text:
+        return False
+    pending = pending_menu_input.pop(update.effective_user.id, None)
+    if pending is None:
+        return False
+    command, asked_at = pending[0], pending[1]
+    prefix_args = list(pending[2]) if len(pending) > 2 else []
+    text = update.message.text.strip()
+    if time.time() - asked_at > _INPUT_TTL_SECS:
+        return False  # too old: treat the message normally
+    if text.lower() in {"/cancel", "cancel"}:
+        await update.message.reply_text("Cancelled.")
+        return True
+    if text.startswith("/"):
+        return False  # the user moved on to another command
+    await _run_command(
+        command,
+        prefix_args + text.split(),
+        message=update.message,
+        user=update.effective_user,
+        chat=update.effective_chat,
+        context=context,
+        raw_args=" ".join(prefix_args + [text]),
+    )
+    return True

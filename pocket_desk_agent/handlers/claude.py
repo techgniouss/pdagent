@@ -40,111 +40,128 @@ from pocket_desk_agent.window_utils import NON_APP_TITLE_MARKERS
 logger = logging.getLogger(__name__)
 
 
+_CLAUDE_DESKTOP_AUMID_FALLBACK = "AnthropicPBC.Claude_jh5q8rxbfr2da!Claude"
+_CLAUDE_WINDOW_WAIT_SECS = 15
+
+
+def _claude_desktop_exe_candidates() -> list[str]:
+    """Places the Claude desktop app is installed by its different installers."""
+    paths = []
+    override = os.getenv("CLAUDE_DESKTOP_PATH", "").strip()
+    if override:
+        paths.append(os.path.expandvars(override))
+    paths += [
+        # Classic per-user installer (Squirrel): a launcher stub at the root.
+        os.path.expandvars(r"%LOCALAPPDATA%\AnthropicClaude\claude.exe"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Claude\Claude.exe"),
+        os.path.expandvars(r"%PROGRAMFILES%\Claude\Claude.exe"),
+        os.path.expandvars(r"%PROGRAMFILES(X86)%\Claude\Claude.exe"),
+    ]
+    return paths
+
+
+def _claude_desktop_app_ids() -> list[str]:
+    """Start-menu app IDs named Claude (covers the Microsoft Store/MSIX install)."""
+    ids: list[str] = []
+    try:
+        result = subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "Get-StartApps | Where-Object { $_.Name -eq 'Claude' } | "
+                "ForEach-Object { $_.AppID }",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        for line in (result.stdout or "").splitlines():
+            app_id = line.strip()
+            # Only packaged-app IDs ("Family!App") go to shell:AppsFolder.
+            if app_id and "!" in app_id and app_id not in ids:
+                ids.append(app_id)
+    except Exception as exc:
+        logger.debug("Get-StartApps lookup failed: %s", exc)
+    if _CLAUDE_DESKTOP_AUMID_FALLBACK not in ids:
+        ids.append(_CLAUDE_DESKTOP_AUMID_FALLBACK)
+    return ids
+
+
+def _wait_for_claude_window(timeout_secs: float):
+    deadline = time.monotonic() + timeout_secs
+    while time.monotonic() < deadline:
+        window = find_claude_window()
+        if window:
+            return window
+        time.sleep(1.0)
+    return None
+
+
+def launch_claude_desktop():
+    """Focus the Claude desktop app, starting it if needed.
+
+    Returns ``(window_or_None, message)``. Success is only reported once a
+    Claude window is actually found; the old code reported success after
+    ``start claude://``, which never fails even when nothing opens.
+    """
+    window = find_claude_window()
+    if window:
+        return window, "Claude desktop app is now in front."
+
+    exe = next((path for path in _claude_desktop_exe_candidates() if os.path.isfile(path)), None)
+    if exe:
+        try:
+            subprocess.Popen([exe], close_fds=True)
+        except OSError as exc:
+            logger.warning("Starting Claude from %s failed: %s", exe, exc)
+        else:
+            window = _wait_for_claude_window(_CLAUDE_WINDOW_WAIT_SECS)
+            if window:
+                return window, f"Claude desktop app opened ({exe})."
+
+    for app_id in _claude_desktop_app_ids():
+        try:
+            subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+        except OSError as exc:
+            logger.warning("Starting Claude via %s failed: %s", app_id, exc)
+            continue
+        window = _wait_for_claude_window(_CLAUDE_WINDOW_WAIT_SECS)
+        if window:
+            return window, "Claude desktop app opened."
+
+    return None, (
+        "Could not open the Claude desktop app. Make sure it is installed, or set "
+        "CLAUDE_DESKTOP_PATH in your Pocket Desk Agent config to the full path of Claude's .exe."
+    )
+
+
 async def openclaude_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle /openclaude command - open Claude desktop app or restore if minimized."""
     if not update.message:
         return
-    
+
+    system = platform.system()
+    if system == "Darwin":
+        subprocess.Popen(["open", "-a", "Claude"])
+        await update.message.reply_text("✅ Asked macOS to open the Claude desktop app.")
+        return
+    if system != "Windows":
+        # There is no Claude desktop app for Linux. Running `claude` here would
+        # spawn the CLI with no terminal, exit at once, and still report success.
+        await update.message.reply_text(
+            "ℹ️ The Claude desktop app isn't available on Linux.\n\n"
+            "Use /claudecli to work with Claude CLI instead."
+        )
+        return
+    if not PYWINAUTO_AVAILABLE:
+        await update.message.reply_text(
+            "❌ pywinauto is not installed, so I can't find or check the Claude window."
+        )
+        return
+
     await update.message.reply_text("🚀 Opening Claude desktop app...")
-    
-    try:
-        # First check if Claude is already running
-        if PYWINAUTO_AVAILABLE:
-            window = await asyncio.to_thread(find_claude_window)
-            if window:
-                # Claude is already open, just restore and activate
-                try:
-                    if window.isMinimized:
-                        window.restore()
-                        await asyncio.sleep(0.5)
-                    window.activate()
-                    await asyncio.sleep(0.3)
-                    await update.message.reply_text(
-                        "✅ Claude desktop app is now active!\n\n"
-                        "The window has been restored and brought to front."
-                    )
-                    logger.info("Claude window restored and activated")
-                    return
-                except Exception as e:
-                    logger.warning(f"Failed to restore window, will try to reopen: {e}")
-        
-        # If not running or failed to restore, open it
-        system = platform.system()
-        
-        if system == "Windows":
-            # Try Windows Store app first (most common)
-            try:
-                subprocess.Popen(["explorer.exe", "shell:AppsFolder\\AnthropicPBC.Claude_jh5q8rxbfr2da!Claude"])
-                await asyncio.sleep(3)  # Wait for app to open
-                
-                # Verify it opened
-                if PYWINAUTO_AVAILABLE:
-                    window = find_claude_window()
-                    if window:
-                        await update.message.reply_text("✅ Claude desktop app opened successfully!")
-                        logger.info("Claude desktop app opened via Windows Store")
-                        return
-                else:
-                    await update.message.reply_text("✅ Claude desktop app opened!")
-                    logger.info("Claude desktop app opened via Windows Store")
-                    return
-            except Exception as e:
-                logger.warning(f"Failed to open via Windows Store: {e}")
-            
-            # Fallback: Try common installation paths
-            possible_paths = [
-                os.path.expandvars(r"%LOCALAPPDATA%\Programs\Claude\Claude.exe"),
-                os.path.expandvars(r"%PROGRAMFILES%\Claude\Claude.exe"),
-                os.path.expandvars(r"%PROGRAMFILES(X86)%\Claude\Claude.exe"),
-            ]
-            
-            # Try to find and launch Claude
-            launched = False
-            for path in possible_paths:
-                if os.path.exists(path):
-                    subprocess.Popen([path])
-                    await asyncio.sleep(3)
-                    await update.message.reply_text(
-                        f"✅ Claude desktop app opened!\n"
-                        f"Path: {path}"
-                    )
-                    logger.info(f"Claude desktop app opened from: {path}")
-                    launched = True
-                    break
-            
-            if not launched:
-                # Try using start command (works if Claude is in PATH or has file association)
-                try:
-                    subprocess.Popen("start claude://", shell=True)
-                    await update.message.reply_text("✅ Claude desktop app opened via protocol handler!")
-                    logger.info("Claude desktop app opened via protocol handler")
-                except Exception:
-                    await update.message.reply_text(
-                        "❌ Could not find Claude desktop app.\n\n"
-                        "Searched locations:\n" + "\n".join(f"• {p}" for p in possible_paths) + "\n\n"
-                        "Please make sure Claude desktop is installed."
-                    )
-                    logger.error("Claude desktop app not found in any common location")
-        
-        elif system == "Darwin":  # macOS
-            subprocess.Popen(["open", "-a", "Claude"])
-            await update.message.reply_text("✅ Claude desktop app opened!")
-            logger.info("Claude desktop app opened on macOS")
-        
-        elif system == "Linux":
-            # There is no Claude desktop app for Linux. Running `claude` here would
-            # spawn the CLI with no terminal, exit at once, and still report success.
-            await update.message.reply_text(
-                "ℹ️ The Claude desktop app isn't available on Linux.\n\n"
-                "Use /claudecli to work with Claude CLI instead."
-            )
-            logger.info("/openclaude ignored: no Claude desktop app on Linux")
-        
-    except Exception as e:
-        await update.message.reply_text(f"❌ Error opening Claude app: {str(e)}")
-        logger.error(f"Error opening Claude desktop app: {e}")
-
-
+    window, message = await asyncio.to_thread(open_claude_in_front)
+    await update.message.reply_text(("✅ " if window else "❌ ") + message)
 
 
 # Windows whose title merely *contains* "Claude" but which are not the Claude
@@ -208,71 +225,35 @@ def find_claude_window():
         return None
 
 
+def _bring_to_front(window) -> bool:
+    """Restore a minimized Claude window and activate it. Returns success."""
+    try:
+        if window.isMinimized:
+            window.restore()
+            time.sleep(0.5)
+        window.activate()
+        time.sleep(0.3)
+        return True
+    except Exception as e:
+        logger.error(f"Error restoring/activating window: {e}")
+        return False
+
+
+def open_claude_in_front():
+    """Open Claude desktop if needed and bring it to the front: (window, message)."""
+    window, message = launch_claude_desktop()
+    if window is not None and not _bring_to_front(window):
+        message = "Claude desktop is open, but Windows didn't let me bring it to the front."
+    return window, message
+
+
 def ensure_claude_open():
-    """Ensure Claude desktop is open, visible, and return the window."""
-    window = find_claude_window()
-    
-    if not window:
-        # Try to open Claude
-        logger.info("Claude window not found, attempting to open...")
-        try:
-            system = platform.system()
-            if system == "Windows":
-                # Try Windows Store app first
-                try:
-                    subprocess.Popen(["explorer.exe", "shell:AppsFolder\\AnthropicPBC.Claude_jh5q8rxbfr2da!Claude"])
-                    time.sleep(4)  # Wait longer for app to open
-                    window = find_claude_window()
-                    if window:
-                        logger.info("Claude opened successfully via Windows Store")
-                        return window
-                except Exception as e:
-                    logger.warning(f"Failed to open via Windows Store: {e}")
-                
-                # Fallback to traditional paths
-                possible_paths = [
-                    os.path.expandvars(r"%LOCALAPPDATA%\Programs\Claude\Claude.exe"),
-                    os.path.expandvars(r"%PROGRAMFILES%\Claude\Claude.exe"),
-                    os.path.expandvars(r"%PROGRAMFILES(X86)%\Claude\Claude.exe"),
-                ]
-                
-                for path in possible_paths:
-                    if os.path.exists(path):
-                        logger.info(f"Trying to open Claude from: {path}")
-                        subprocess.Popen([path])
-                        time.sleep(4)  # Wait for app to open
-                        window = find_claude_window()
-                        if window:
-                            logger.info(f"Claude opened successfully from: {path}")
-                            return window
-                
-                # Last resort: try protocol handler
-                try:
-                    subprocess.Popen("start claude://", shell=True)
-                    time.sleep(4)
-                    window = find_claude_window()
-                    if window:
-                        logger.info("Claude opened via protocol handler")
-                        return window
-                except Exception:
-                    pass
-                    
-        except Exception as e:
-            logger.error(f"Error opening Claude: {e}")
-    else:
-        # Window exists, make sure it's restored and active
-        logger.info("Claude window found, ensuring it's active...")
-        try:
-            if window.isMinimized:
-                logger.info("Restoring minimized Claude window")
-                window.restore()
-                time.sleep(0.5)
-            window.activate()
-            time.sleep(0.3)
-            logger.info("Claude window activated successfully")
-        except Exception as e:
-            logger.error(f"Error restoring/activating window: {e}")
-    
+    """Ensure Claude desktop is open, visible, and return the window (or None)."""
+    if not PYWINAUTO_AVAILABLE or platform.system() != "Windows":
+        return find_claude_window()
+    window, message = open_claude_in_front()
+    if window is None:
+        logger.error(message)
     return window
 
 
@@ -354,6 +335,8 @@ async def claudescreen_command(update: Update, context: ContextTypes.DEFAULT_TYP
 _INPUT_HINT_TERMS = (
     "reply", "todo", "ask", "type", "message", "chat",
     "prompt", "command", "describe", "task", "question",
+    # New-chat placeholder: "How can I help you today?"
+    "help", "today",
 )
 _INPUT_PLACEHOLDER_TERMS = ("type", "/", "command")
 
@@ -378,8 +361,44 @@ def _configure_tesseract():
     return pytesseract
 
 
+CLAUDE_COMPOSER_NAME = "Prompt"
+
+
+def _focus_claude_input_via_agent_desktop() -> bool:
+    """Click Claude's composer (the "Prompt" text field) through agent-desktop, when installed."""
+    from pocket_desk_agent import agent_desktop
+
+    if not agent_desktop.is_available():
+        return False
+    # Claude Desktop names its composer "Prompt" (agent-desktop 1.4.1, Windows).
+    # Other text fields (sidebar search, find bar) can be open at the same time,
+    # so match that name first and only fall back to "the one text field".
+    fields = [
+        field
+        for field in agent_desktop.find_elements(
+            "Claude", role="textfield", name=CLAUDE_COMPOSER_NAME, limit=5
+        )
+        if field.name.strip().lower() == CLAUDE_COMPOSER_NAME.lower()
+    ]
+    if not fields:
+        fields = agent_desktop.find_elements("Claude", role="textfield", limit=3)
+    if len(fields) != 1:
+        return False
+    # Headed: the prompt is pasted with the keyboard next, so the composer
+    # must really have keyboard focus (the window is already in front).
+    ok, error = agent_desktop.click(fields[0].ref, headed=True)
+    if not ok:
+        logger.info("agent-desktop could not focus the Claude composer: %s", error)
+        return False
+    time.sleep(0.3)
+    logger.info("Focused Claude input via agent-desktop")
+    return True
+
+
 def _click_claude_input(window, pyautogui) -> None:
-    """Focus Claude's composer input using UIA/OCR fallbacks."""
+    """Focus Claude's composer input using agent-desktop/UIA/OCR fallbacks."""
+    if _focus_claude_input_via_agent_desktop():
+        return
     if PYWINAUTO_AVAILABLE:
         try:
             _load_win_deps()
@@ -406,8 +425,11 @@ def _click_claude_input(window, pyautogui) -> None:
                     "title_re": r".*[Tt]ype\s*/\s*for\s*[Cc]ommand.*",
                     "control_type": "Document",
                 },
+                {"title_re": ".*(How can I help|Reply to Claude|Message Claude).*", "control_type": "Edit"},
+                {"title_re": ".*(How can I help|Reply to Claude|Message Claude).*", "control_type": "Group"},
                 {"control_type": "Edit", "found_index": 0},
-                {"control_type": "Document", "found_index": 0},
+                # A bare Document is the whole web page; clicking it lands in
+                # the middle of the conversation, not in the composer.
                 {"title_re": ".*(Ask|Message|Prompt|Chat|Reply|Describe|Task|Question).*", "control_type": "Edit"},
             ):
                 try:
@@ -424,7 +446,8 @@ def _click_claude_input(window, pyautogui) -> None:
     pytesseract = _configure_tesseract()
     if pytesseract:
         try:
-            bottom_height = max(180, min(320, int(window.height * 0.32)))
+            # Lower half: a new chat shows its composer mid-window, not at the bottom.
+            bottom_height = max(180, int(window.height * 0.5))
             screenshot = pyautogui.screenshot(
                 region=(
                     window.left,

@@ -30,6 +30,7 @@ Manage the fundamental runtime state, session lifecycle, and system capabilities
 | Command | Description | Example |
 | :--- | :--- | :--- |
 | `/start` | Initialize the bot and check authentication status. | `/start` |
+| `/menu` | Show the button menu: six areas (Screen, Apps, Files, AI coding, Schedules, System). Buttons that need input ask for it with a reply prompt. `/start` shows the same menu. | `/menu` |
 | `/help` | Show the interactive help menu. | `/help` |
 | `/status` | Verify Gemini API and session status. | `/status` |
 | `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`). | `/aiprovider nvidia,gemini` |
@@ -331,3 +332,27 @@ See [BUILD_WORKFLOW.md](BUILD_WORKFLOW.md) for the full build guide.
 - **Rate limiting:** All commands are rate-limited per user. Dangerous commands (e.g., `/shutdown`) have much stricter limits.
 - **OS requirements:** UI automation commands (`/screenshot`, `/hotkey`, `/smartclick`, etc.) require Windows.
 - **OCR requirement:** `/findtext` and `/smartclick` additionally require [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) installed on the host.
+
+## Shortcuts and desktop app buttons
+
+| Command | What it does | Example |
+|---|---|---|
+| `/restart` | Ask, then restart the bot process. | `/restart` |
+| `/scroll up\|down [amount]` | Same as `/scrollup` / `/scrolldown`. | `/scroll down 5` |
+| `/watch [screen\|notify\|perm\|stop] ...` | One entry point for watchers: no argument lists them, otherwise it runs `/watchscreen`, `/watchnotify`, `/watchperm` or `/stopscreenwatch` with the rest. | `/watch perm claude every 1m for 15m` |
+| `/schedules` | `/listschedules` and `/watchstatus` together. | `/schedules` |
+| `/appbuttons <app>` | List the buttons of a desktop app as Telegram buttons; tapping one clicks it through UI Automation without moving the mouse. Needs [agent-desktop](https://github.com/vercel-labs/agent-desktop) (`npm install -g agent-desktop`). | `/appbuttons Claude` |
+
+When agent-desktop is installed, `/watchperm` clicks approval buttons through it without bringing the window to the front, and prompts to Claude desktop focus the composer through it. Antigravity only shows its buttons to agent-desktop when started with `--force-renderer-accessibility`; `/openantigravity` adds that switch when agent-desktop is installed, so restart Antigravity through it (an already running window keeps its old setting).
+
+`/watchperm` looks for `Allow`, `Run` and `Approve` by default. `Continue` is not a default because Antigravity's first-run screen uses a single `Continue` button to accept its Terms of Service; add it with `labels=` if you need it. Claude's `Always allow` button is never clicked, whatever the labels: it switches the whole session to Accept edits instead of allowing one action. Claude Code's permission prompt shows `Deny`, `Always allow` and a `More allow options` menu, with no one-click `Allow` button, so the agent-desktop route of `/watchperm claude` leaves those prompts for you. Without it, the screen-reading (OCR) route is used as before. Set `AGENT_DESKTOP_ENABLED=false` to never use it, or `AGENT_DESKTOP_PATH` to point at its `.exe`.
+
+## Telegram conveniences (no Telegram Premium needed)
+
+- **Reactions:** the bot reacts 👀 when a command arrives and 👎 if it fails. Turn off with `REACTIONS_ENABLED=false`.
+- **Private command list:** the "/" command list is set only in the chats of `AUTHORIZED_USER_IDS`; anyone else sees none.
+- **Deep links:** `https://t.me/<your_bot>?start=menu_screen` (or `menu_apps`, `menu_files`, `menu_coding`, `menu_schedules`, `menu_system`) opens that menu area. `/menu` lists the links.
+- **Live progress:** `/update` and `/remote` edit one message as they go instead of sending several.
+- **Remote viewer inside Telegram:** `/remote` adds an "Open inside Telegram" button (a Web App). The text link, the QR code and this button each carry their own one-time code.
+- **Buttons for login and recipes:** after choosing a sign-in method, `/login` shows "Open Google sign-in" and "Paste the code" buttons. `/recipelist` shows each recipe as a button with Run, Add step and Delete.
+- **Separate Google logins:** each allowed Telegram user signs in with their own Google account. The bot's owner (the first ID in `AUTHORIZED_USER_IDS`) keeps the existing sign-in; other users need `/login` once after updating.

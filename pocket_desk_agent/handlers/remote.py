@@ -90,6 +90,27 @@ def _build_viewer_url(tunnel_url: str, token: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
+def _extract_link_token(url: str) -> str:
+    return dict(parse_qsl(urlsplit(url).query, keep_blank_values=True)).get("t", "")
+
+
+def mini_app_markup(user_id: int):
+    """Inline button that opens the viewer inside Telegram (a Mini App), or None.
+
+    Web App buttons work in private chats with any bot and need no BotFather
+    setup or Telegram Premium. The button gets its own one-time link code.
+    """
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+
+    session = get_for_user(user_id)
+    if not session or not session.base_url:
+        return None
+    url = _build_viewer_url(session.base_url, session.new_link_token())
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("🖥️ Open inside Telegram", web_app=WebAppInfo(url=url))]]
+    )
+
+
 def _has_viewer_token(url: str) -> bool:
     """Return True when ``url`` already includes a ``t`` query parameter."""
     return "t" in dict(parse_qsl(urlsplit(url).query, keep_blank_values=True))
@@ -190,12 +211,16 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
     existing = get_for_user(user_id)
     if existing:
         if _session_is_healthy(existing):
-            if not _has_viewer_token(existing.tunnel_url):
-                existing.tunnel_url = _build_viewer_url(existing.tunnel_url, existing.token)
+            # Each link works for one browser load, so hand out a fresh one.
+            existing.new_link_token()
+            existing.tunnel_url = _build_viewer_url(
+                existing.base_url or redact_viewer_url(existing.tunnel_url),
+                existing.link_token,
+            )
             return (
                 True,
                 f"A remote session is already running.\n\nOpen: {existing.tunnel_url}\n\n"
-                f"Use /stopremote to end it.",
+                "This new link works once. Use /stopremote to end the session.",
             )
         logger.info("[remote] existing session for user %s is stale; recycling", user_id)
         await _rollback_partial_start(existing)
@@ -258,12 +283,15 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
             return False, f"Tunnel process failed: {exc}"
 
         session.tunnel_proc = proc
-        viewer_url = _build_viewer_url(url, session.token)
+        session.base_url = url
+        viewer_url = _build_viewer_url(url, session.link_token)
         session.tunnel_url = viewer_url
 
         session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
 
-        qr_png = await asyncio.to_thread(_build_qr_png, viewer_url)
+        # The QR code goes to another device, so it gets its own one-time code.
+        qr_url = _build_viewer_url(url, session.new_link_token())
+        qr_png = await asyncio.to_thread(_build_qr_png, qr_url)
         if qr_png is not None:
             try:
                 await bot.send_photo(
@@ -280,10 +308,11 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
             (
                 f"Remote desktop ready.\n\n"
                 f"Open: {viewer_url}\n\n"
-                f"- Mobile-first viewer (tap=click, drag=move, long-press=right-click,\n"
-                f"  two-finger scroll, pinch to zoom, keyboard button for typing).\n"
-                f"- Session ends after {Config.REMOTE_IDLE_TIMEOUT_SECS // 60} min idle or via /stopremote.\n"
-                f"- Access is protected by the one-time URL token and secure session cookie.\n"
+                f"- Tap to click, long-press to right-click, long-press then move to drag,\n"
+                f"  two fingers to scroll, pinch to zoom. Keys, clipboard and touchpad are in the bottom bar.\n"
+                f"- Session ends after {Config.REMOTE_IDLE_TIMEOUT_SECS // 60} min idle, with End in the viewer, or /stopremote.\n"
+                f"- The link works once; the browser that opens it keeps access. Send /remote for a new link.\n"
+                f"- The session also ends after {Config.REMOTE_MAX_SESSION_SECS // 3600} h in total.\n"
                 f"- If the page does not open instantly, wait 2-3 seconds and refresh once."
             ),
         )
@@ -325,6 +354,10 @@ async def _idle_watchdog(session: RemoteSession, bot) -> None:
             if session.idle_seconds() > Config.REMOTE_IDLE_TIMEOUT_SECS:
                 logger.info("[remote] idle watchdog tearing down session for user %s", session.user_id)
                 await stop_remote_session(session.user_id, bot=bot, reason="idle")
+                return
+            if session.age_seconds() > Config.REMOTE_MAX_SESSION_SECS:
+                logger.info("[remote] max session length reached for user %s", session.user_id)
+                await stop_remote_session(session.user_id, bot=bot, reason="time limit")
                 return
     except asyncio.CancelledError:
         return
@@ -412,7 +445,14 @@ async def handle_install_cloudflared_callback(update: Update, context: ContextTy
     )
 
     success, message = await start_remote_session(user_id, chat_id, context.bot)
-    await context.bot.send_message(chat_id=chat_id, text=message)
+    # Telegram accepts Web App buttons in private chats only.
+    chat = getattr(query.message, "chat", None) if query.message else None
+    is_private = getattr(chat, "type", "private") == "private"
+    await context.bot.send_message(
+        chat_id=chat_id,
+        text=message,
+        reply_markup=mini_app_markup(user_id) if success and is_private else None,
+    )
     if not success:
         logger.info(
             "[remote] post-install /remote start failed for user %s: %s",
@@ -464,13 +504,18 @@ async def remote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     except Exception as exc:
         logger.debug("[remote] preflight re-validation raised: %s", exc)
 
-    await update.message.reply_text("Opening remote tunnel... this usually takes 5-10 seconds.")
+    progress = await update.message.reply_text("Opening remote tunnel... this usually takes 5-10 seconds.")
 
     success, message = await start_remote_session(user_id, chat_id, context.bot)
     if not success and _is_missing_cloudflared_message(message):
         await _prompt_cloudflared_install(update, user_id, chat_id)
         return
-    await update.message.reply_text(message)
+    markup = mini_app_markup(user_id) if success and update.effective_chat.type == "private" else None
+    try:
+        # Edit the "Opening..." message into the result instead of adding one.
+        await progress.edit_text(message, reply_markup=markup)
+    except Exception:
+        await update.message.reply_text(message, reply_markup=markup)
     if not success:
         logger.info("[remote] /remote start failed for user %s: %s", user_id, message.splitlines()[0])
 

@@ -13,9 +13,10 @@ from pocket_desk_agent.gemini_actions import handle_gemini_confirmation_callback
 from pocket_desk_agent.handlers.antigravity import (
     launch_browser,
     launch_claude_cli,
-    open_folder_in_vscode,
+    open_folder_in_antigravity,
 )
-from pocket_desk_agent.handlers.system import perform_system_shutdown
+from pocket_desk_agent.handlers.system import perform_system_shutdown, perform_system_sleep
+from pocket_desk_agent.confirmations import is_confirm_callback, parse_confirm_callback
 from pocket_desk_agent.scheduler_registry import ScheduledTask, get_scheduler_registry
 from pocket_desk_agent.scheduling_utils import parse_iso_datetime
 from pocket_desk_agent.handlers._shared import (
@@ -65,6 +66,24 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
 
     if await handle_gemini_confirmation_callback(update, context):
+        return
+
+    from pocket_desk_agent.handlers.desktop_apps import handle_appbutton_callback
+    from pocket_desk_agent.handlers.menu import handle_menu_callback
+
+    if await handle_menu_callback(update, context):
+        return
+    if await handle_appbutton_callback(update, context):
+        return
+
+    from pocket_desk_agent.handlers.recipe_buttons import handle_recipe_callback
+
+    if await handle_recipe_callback(update, context):
+        return
+
+    from pocket_desk_agent.handlers.list_buttons import handle_list_callback
+
+    if await handle_list_callback(update, context):
         return
 
     if query.data.startswith("appselect_"):
@@ -141,7 +160,47 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(result.message)
         return
 
-    if query.data == "confirm_stopbot":
+    if is_confirm_callback(query.data):
+        action, approved, error = parse_confirm_callback(query.data, update.effective_user.id)
+        if action is None:
+            # The query was already answered above, so say it in the message.
+            await query.edit_message_text(error)
+            return
+        if not approved:
+            cancelled = {
+                "stopbot": "Bot stop cancelled. Bot is still running.",
+                "shutdown": "Shutdown cancelled. Laptop is still running.",
+                "sleep": "Sleep cancelled. The PC stays awake.",
+                "restart": "Restart cancelled.",
+            }
+            await query.edit_message_text(cancelled.get(action, "Cancelled."))
+            return
+        if action == "sleep":
+            await query.edit_message_text("💤 Putting the PC to sleep. The bot will be back when the PC wakes up.")
+            await asyncio.sleep(1)
+            try:
+                perform_system_sleep()
+            except Exception as e:
+                logger.error(f"Sleep failed: {e}")
+                await context.bot.send_message(chat_id=query.message.chat_id, text=f"Sleep failed: {e}")
+            return
+        if action == "restart":
+            from pocket_desk_agent.async_utils import spawn_background_task
+            from pocket_desk_agent.updater import restart_bot_after_delay
+
+            await query.edit_message_text("♻️ Restarting the bot…")
+            spawn_background_task(restart_bot_after_delay())
+            return
+        # stopbot / shutdown continue into the existing branches below.
+        query_data = f"confirm_{action}"
+    elif query.data in {"confirm_stopbot", "confirm_shutdown"}:
+        # Buttons from before one-time confirmations: never act on them.
+        await query.edit_message_text("This confirmation expired. Run the command again.")
+        return
+    else:
+        query_data = query.data
+
+    if query_data == "confirm_stopbot":
         await query.edit_message_text("Stopping bot... Goodbye!")
         logger.info("Bot stop requested via Telegram command")
         # Give time for message to send
@@ -149,10 +208,10 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Stop the bot gracefully via the application's shutdown mechanism
         asyncio.get_running_loop().call_soon(lambda: sys.exit(0))
 
-    elif query.data == "cancel_stopbot":
+    elif query_data == "cancel_stopbot":
         await query.edit_message_text("Bot stop cancelled. Bot is still running.")
 
-    elif query.data == "confirm_shutdown":
+    elif query_data == "confirm_shutdown":
         await query.edit_message_text("Shutting down laptop... Goodbye!")
         logger.info("Laptop shutdown requested via Telegram command")
         # Give time for message to send
@@ -426,9 +485,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
 
             await query.edit_message_text(
-                f"Opening `{folder_path}` in VS Code...", parse_mode="Markdown"
+                f"Opening `{folder_path}` in Antigravity...", parse_mode="Markdown"
             )
-            success, message = await asyncio.to_thread(open_folder_in_vscode, folder_path)
+            success, message = await asyncio.to_thread(open_folder_in_antigravity, folder_path)
             await context.bot.send_message(
                 chat_id=query.message.chat_id,
                 text=message,

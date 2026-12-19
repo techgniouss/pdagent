@@ -7,6 +7,13 @@ resolution changes mid-session are handled.
 Viewer "mouse pad" gestures send relative motion events so mobile users can
 drive the pointer like a laptop touchpad without aiming at tiny UI targets.
 
+When the viewer streams a second monitor, normalized coordinates map into
+that monitor's rectangle (``session.monitor_rect``, set by the capture loop).
+
+Besides input, the dispatcher answers a few viewer requests: ``ping`` (round
+trip time plus capture stats for the on-screen meter), ``clipboard_get`` and
+``clipboard_set`` (copy text between the phone and the PC).
+
 Exceptions are swallowed: a bad event must never kill the input loop. A
 rate limiter caps at 200 events/sec to defeat a spammy client. pyautogui
 fail-safe (cursor in corner) is caught and surfaced via ``last_failsafe``
@@ -17,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from pocket_desk_agent.remote.session import RemoteSession
 
@@ -32,6 +39,36 @@ _MOUSE_BUTTONS = {"left", "right", "middle"}
 _MAX_TEXT_CHARS = 2000
 _MAX_HOTKEY_KEYS = 6
 _MAX_SCROLL_UNITS = 1000
+_MAX_CLIPBOARD_CHARS = 10000
+
+# Events that answer the viewer instead of driving the mouse or keyboard.
+REPLY_EVENT_TYPES = {"ping", "clipboard_get", "clipboard_set"}
+
+Reply = Union[str, dict, None]
+
+
+def _horizontal_scroll(pyautogui: Any, amount: int) -> None:
+    """Scroll sideways; positive moves the view right.
+
+    pyautogui.hscroll() on Windows sends a vertical wheel event, so a sideways
+    swipe would scroll up or down. Send a real horizontal wheel event there.
+    """
+    import sys
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            mouseeventf_hwheel = 0x01000
+            ctypes.windll.user32.mouse_event(mouseeventf_hwheel, 0, 0, int(amount), 0)
+            return
+        except Exception as exc:
+            logger.debug("[remote] horizontal wheel failed: %s", exc)
+            return
+    try:
+        pyautogui.hscroll(amount, _pause=False)
+    except Exception:
+        pass
 
 
 class InputDispatcher:
@@ -64,8 +101,13 @@ class InputDispatcher:
                 self._screen_size = (1920, 1080)
         return self._screen_size
 
-    def apply(self, event: dict[str, Any]) -> Optional[str]:
-        """Apply a single event. Returns an optional status string."""
+    def apply(self, event: dict[str, Any]) -> Reply:
+        """Apply a single event.
+
+        Returns ``"failsafe"``, a dict to send back to the viewer, or None.
+        This blocks (pyautogui, clipboard), so the server runs it in a worker
+        thread, one event at a time to keep their order.
+        """
         if not isinstance(event, dict):
             return None
         if not self._check_rate():
@@ -74,20 +116,33 @@ class InputDispatcher:
         etype = str(event.get("type", "")).lower()
 
         try:
+            if etype == "ping":
+                return self._pong(event)
+            if etype == "config":
+                self.session.update_config(
+                    fps=event.get("fps"),
+                    quality=event.get("quality"),
+                    max_width=event.get("width"),
+                    monitor=event.get("monitor"),
+                )
+                self.session.touch()
+                return self._pong(event) if event.get("monitor") is not None else None
+            if etype == "clipboard_get":
+                return self._clipboard_get()
+        except Exception as exc:
+            # A malformed value (e.g. fps "abc") must not end the input loop.
+            logger.debug("[remote] %s event ignored: %s", etype, exc)
+            return None
+
+        try:
             import pyautogui  # type: ignore
         except Exception as exc:
             logger.warning("[remote] pyautogui import failed: %s", exc)
             return "pyautogui unavailable"
 
         try:
-            if etype == "config":
-                self.session.update_config(
-                    fps=event.get("fps"),
-                    quality=event.get("quality"),
-                    max_width=event.get("width"),
-                )
-                self.session.touch()
-                return None
+            if etype == "clipboard_set":
+                return self._clipboard_set(pyautogui, event)
 
             if etype == "move":
                 x, y = self._coords(event)
@@ -101,13 +156,20 @@ class InputDispatcher:
                 dy = max(-300.0, min(300.0, dy))
                 pyautogui.moveRel(int(dx), int(dy), _pause=False)
             elif etype == "down":
-                x, y = self._coords(event)
                 button = self._button(event)
-                pyautogui.mouseDown(x, y, button=button, _pause=False)
+                if "x" in event and "y" in event:
+                    x, y = self._coords(event)
+                    pyautogui.mouseDown(x, y, button=button, _pause=False)
+                else:
+                    # Mouse-pad drag: press where the pointer already is.
+                    pyautogui.mouseDown(button=button, _pause=False)
             elif etype == "up":
-                x, y = self._coords(event)
                 button = self._button(event)
-                pyautogui.mouseUp(x, y, button=button, _pause=False)
+                if "x" in event and "y" in event:
+                    x, y = self._coords(event)
+                    pyautogui.mouseUp(x, y, button=button, _pause=False)
+                else:
+                    pyautogui.mouseUp(button=button, _pause=False)
             elif etype == "click":
                 x, y = self._coords(event)
                 button = self._button(event)
@@ -121,11 +183,7 @@ class InputDispatcher:
                 if dy:
                     pyautogui.scroll(dy, _pause=False)
                 if dx:
-                    # hscroll is unavailable on some platforms; ignore failures.
-                    try:
-                        pyautogui.hscroll(dx, _pause=False)
-                    except Exception:
-                        pass
+                    _horizontal_scroll(pyautogui, dx)
             elif etype == "key":
                 key = str(event.get("key", "")).strip()
                 if not key:
@@ -160,6 +218,58 @@ class InputDispatcher:
             logger.debug("[remote] input event %s failed: %s", etype, exc)
             return None
 
+    def _pong(self, event: dict[str, Any]) -> dict:
+        stats = dict(self.session.stats or {})
+        return {
+            "type": "pong",
+            "t": event.get("t"),
+            "stats": stats,
+            "fps": self.session.fps,
+            "monitor": self.session.monitor_index,
+            "monitors": self.session.monitor_count,
+            # Host pixels of the streamed monitor, so the viewer can move its
+            # drawn pointer by the right amount in touchpad mode.
+            "screen": list(self._rect()[2:]),
+        }
+
+    def _clipboard_get(self) -> dict:
+        try:
+            import pyperclip  # type: ignore
+
+            text = pyperclip.paste() or ""
+        except Exception as exc:
+            logger.debug("[remote] clipboard read failed: %s", exc)
+            return {"type": "clipboard", "ok": False, "text": ""}
+        self.session.touch()
+        text = str(text)
+        return {
+            "type": "clipboard",
+            "ok": True,
+            "text": text[:_MAX_CLIPBOARD_CHARS],
+            "truncated": len(text) > _MAX_CLIPBOARD_CHARS,
+        }
+
+    def _clipboard_set(self, pyautogui: Any, event: dict[str, Any]) -> dict:
+        text = str(event.get("text", ""))[:_MAX_CLIPBOARD_CHARS]
+        if not text:
+            return {"type": "clipboard_set", "ok": False}
+        try:
+            import pyperclip  # type: ignore
+
+            pyperclip.copy(text)
+        except Exception as exc:
+            logger.debug("[remote] clipboard write failed: %s", exc)
+            return {"type": "clipboard_set", "ok": False}
+        pasted = False
+        if event.get("paste"):
+            import sys
+
+            modifier = "command" if sys.platform == "darwin" else "ctrl"
+            pyautogui.hotkey(modifier, "v", _pause=False)
+            pasted = True
+        self.session.touch()
+        return {"type": "clipboard_set", "ok": True, "pasted": pasted}
+
     def cursor_norm(self) -> Optional[dict[str, float]]:
         """Current host cursor position normalized to 0..1, or None if unavailable.
 
@@ -172,18 +282,26 @@ class InputDispatcher:
             x, y = pyautogui.position()
         except Exception:
             return None
-        width, height = self._screen()
+        left, top, width, height = self._rect()
         return {
-            "x": max(0.0, min(1.0, x / max(1, width - 1))),
-            "y": max(0.0, min(1.0, y / max(1, height - 1))),
+            "x": max(0.0, min(1.0, (x - left) / max(1, width - 1))),
+            "y": max(0.0, min(1.0, (y - top) / max(1, height - 1))),
         }
 
-    def _coords(self, event: dict[str, Any]) -> tuple[int, int]:
+    def _rect(self) -> tuple[int, int, int, int]:
+        """The streamed monitor as (left, top, width, height) in host pixels."""
+        rect = self.session.monitor_rect
+        if rect:
+            return rect
         width, height = self._screen()
+        return 0, 0, width, height
+
+    def _coords(self, event: dict[str, Any]) -> tuple[int, int]:
+        left, top, width, height = self._rect()
         x_norm = float(event.get("x", 0.0))
         y_norm = float(event.get("y", 0.0))
-        x = int(max(0.0, min(1.0, x_norm)) * (width - 1))
-        y = int(max(0.0, min(1.0, y_norm)) * (height - 1))
+        x = left + int(max(0.0, min(1.0, x_norm)) * (width - 1))
+        y = top + int(max(0.0, min(1.0, y_norm)) * (height - 1))
         return x, y
 
     def _button(self, event: dict[str, Any]) -> str:

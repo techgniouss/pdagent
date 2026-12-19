@@ -39,7 +39,19 @@ def _get_gemini_auth_context(user_id: int) -> tuple[str, Any | None]:
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle /start command."""
+    """Handle /start command: greeting plus the button menu.
+
+    ``/start menu_<area>`` (from a ``t.me/<bot>?start=menu_<area>`` deep link)
+    opens that menu area directly.
+    """
+    from pocket_desk_agent.handlers.menu import area_for_payload, area_markup, main_menu_markup
+
+    if update.message and context.args:
+        area = area_for_payload(context.args[0])
+        if area is not None:
+            await update.message.reply_text(area.label, reply_markup=area_markup(area))
+            return
+
     if not update.effective_user or not update.message:
         return
 
@@ -62,9 +74,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"• 🎯 Custom command sequences\n"
             f"• 💻 Claude desktop control\n"
             f"• 🔨 Build & APK management\n\n"
-            f"Commands:\n"
-            f"/help - Show all commands\n"
-            f"/status - Check your session status"
+            f"Tap a button below, or use /help for all commands.",
+            reply_markup=main_menu_markup(),
         )
     else:
         await update.message.reply_text(
@@ -79,10 +90,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"• 🔨 Build & APK management\n\n"
             f"To enable AI chat:\n"
             f"Use /login to authenticate with Gemini, or /setnvidiakey <key> for the NVIDIA fallback\n\n"
-            f"Commands:\n"
-            f"/help - Show all commands\n"
-            f"/login - Authenticate for Gemini AI\n"
-            f"/setnvidiakey - Set an NVIDIA NIM key instead"
+            f"Tap a button below, or use /help for all commands.",
+            reply_markup=main_menu_markup(),
         )
 
 
@@ -105,6 +114,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Split into multiple messages to stay under Telegram's 4096-char limit.
     part1 = (
         "Available commands (1/3):\n\n"
+        "🔘 Easiest: /menu shows everything as buttons.\n"
+        "Shortcuts: /restart, /scroll up|down, /watch, /schedules, /appbuttons <app>\n\n"
         "🤖 AI Chat (Gemini + NVIDIA fallback — /login or /setnvidiakey):\n"
         "• Chat naturally with text or images\n"
         "/new - Start a new conversation\n"
@@ -133,7 +144,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/shutdown - Shutdown the laptop\n"
         "/sleep - Put PC to sleep (bot stays awake)\n"
         "/privacy <on|off|status> - Blank or wake display without locking\n"
-        "/wakeup - Info about waking up PC\n"
+        "/wakeup - Wake the display (a sleeping PC needs Wake-on-LAN)\n"
         "/battery - Check battery status\n"
         "/screenshot - Capture current screen\n"
         "/hotkey <keys> [text] - Execute shortcuts & type text\n"
@@ -187,7 +198,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/openclaudeinvscode - Run Claude Code in VS Code\n"
         "/claudecli [folder] - Open Claude CLI in a folder\n"
         "/claudeclisend <prompt> - Send prompt to active Claude CLI\n"
-        "/antigravityopenfolder [folder] - Open folder in VS Code\n"
+        "/antigravityopenfolder [folder] - Open folder in Antigravity\n"
         "/openbrowser <name> - Open Edge/Chrome/Firefox/Brave\n\n"
         "🔨 Build Workflow:\n"
         "/build - Start React Native build workflow\n"
@@ -428,6 +439,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     user_id = update.effective_user.id
+
+    # A menu button asked for input (e.g. the keys for Hotkey): run it now.
+    from pocket_desk_agent.handlers.menu import consume_menu_input
+
+    if await consume_menu_input(update, context):
+        return
 
     # Deferred imports to avoid circular dependencies between handler modules.
     from pocket_desk_agent.handlers.build import (
@@ -856,8 +873,9 @@ async def sync_commands_command(update: Update, context: ContextTypes.DEFAULT_TY
     await update.message.reply_text("🔄 Syncing bot commands with Telegram...")
 
     try:
-        commands = get_bot_commands()
-        await context.bot.set_my_commands(commands)
+        from pocket_desk_agent.telegram_ux import sync_command_menu
+
+        await sync_command_menu(context.bot, get_bot_commands(), Config.AUTHORIZED_USER_IDS)
         await update.message.reply_text(
             "✅ Successfully synced commands with Telegram!"
         )
@@ -868,23 +886,27 @@ async def sync_commands_command(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def update_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle /update — apply an update and restart when code changed."""
+    """Handle /update — apply an update and restart when code changed.
+
+    One message is edited as the update moves on, instead of a new message
+    per step.
+    """
     if not update.message:
         return
 
-    await update.message.reply_text("🔄 Applying update…")
+    from pocket_desk_agent.telegram_ux import ProgressMessage
+
+    progress = ProgressMessage(context.bot, update.effective_chat.id)
+    await progress.update("🔄 Checking PyPI and installing the update… this can take a minute.")
 
     loop = asyncio.get_running_loop()
     success, msg = await loop.run_in_executor(None, apply_update)
 
-    try:
-        await update.message.reply_text(msg, parse_mode="Markdown")
-    except Exception:
-        await update.message.reply_text(msg)
-
     if success:
-        await update.message.reply_text("♻️ Restarting bot…")
+        await progress.update(msg + "\n\n♻️ Restarting bot… it will say here when it's back.", parse_mode="Markdown")
         spawn_background_task(restart_bot_after_delay())
+    else:
+        await progress.update(msg, parse_mode="Markdown")
 
 
 def get_bot_commands():
