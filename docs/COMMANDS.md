@@ -15,6 +15,7 @@ This document covers all commands organized by capability.
 - [Custom Command Sequences](#custom-command-sequences)
 - [Claude & CLI Integration](#claude--cli-integration)
 - [Antigravity Controller](#antigravity-controller)
+- [Coding Agents: Codex, Claude Code, Antigravity](#coding-agents-codex-claude-code-antigravity)
 - [Browser Automation](#browser-automation)
 - [Task Scheduling](#task-scheduling)
 - [Workflow Recipes](#workflow-recipes)
@@ -250,6 +251,27 @@ Bridge the bot to VS Code via the Antigravity desktop extension.
 
 ---
 
+## Coding Agents: Codex, Claude Code, Antigravity
+
+Talk to coding agents on your PC from Telegram through their official interfaces. Each command works only when its tool is installed; `/agents` shows what's installed and how to add the rest. Nothing is installed by the bot. See [AGENTS_CONTROL.md](AGENTS_CONTROL.md) for how it works.
+
+**Approvals:** every time an agent wants to run a command, change files or use a tool, you get one message naming the agent and what it wants, with **Approve** and **Decline** buttons. A tap answers it on the PC and the message is edited to show your choice. No answer within 15 minutes counts as Decline. "Always allow" options are never chosen for you.
+
+| Command | Description | Example |
+| :--- | :--- | :--- |
+| `/agents` | Which agents and tools are installed, with install hints. | `/agents` |
+| `/codex <message>` | Talk to Codex through `codex app-server`. Replies stream into one message. New threads start in your current folder, ask before acting, and write only inside it. | `/codex fix the failing test` |
+| `/codex` | List your Codex threads (including ones from the Codex app) as buttons to continue. `/codex new` starts fresh, `/codex stop` stops it. | `/codex` |
+| `/claudecode <message>` | Talk to Claude Code through the Claude Agent SDK (`pip install claude-agent-sdk`). Claude's multiple-choice questions come as buttons too. `continue` picks up your latest session in the folder, `new`, `stop`. | `/claudecode add a dark mode toggle` |
+| `/claudecode remote` | Start Claude Code's official Remote Control in your current folder and get the link to continue in the Claude app (approvals happen there). `/claudecode remote stop` ends it. | `/claudecode remote` |
+| `/agy <message>` | Talk to Antigravity through `agy acp` (Agent Client Protocol), which asks for approvals live. `new`, `stop`. | `/agy explain this repo` |
+| `/watchperm <claude\|antigravity> every <interval> for <duration>` | Watch the Claude desktop or Antigravity window for approval prompts and send each one here with Approve / Decline buttons (needs agent-desktop). `mode=auto` clicks by itself instead. | `/watchperm claude every 30s for 1h` |
+| `/appread <app>` | The latest text an app shows, e.g. Claude's last reply (needs agent-desktop). | `/appread Claude` |
+| `/deskdive <task>` | Optional DeskDive screen control, a last resort for apps nothing else reaches. Asks Approve / Decline first; risky steps wait for Confirm on the PC. `status`, `stop`. | `/deskdive open Notepad and type hello` |
+| `/t3 <message>` | Message a T3 Code thread if its `t3` command is installed. `list`, `new`, `use <id>`. | `/t3 summarize the open PRs` |
+
+---
+
 ## Browser Automation
 
 | Command | Description | Example |
@@ -269,7 +291,7 @@ Schedule one-shot or repeating automations, Claude prompts, and temporary permis
 | `/schedule <HH:MM>` | Start recording an automation sequence to run at a specific time. | `/schedule 14:00` |
 | `/scheduleshutdown <HH:MM>` | Schedule a one-shot system shutdown. Confirmation is required when creating the schedule; due-time execution runs without another prompt. | `/scheduleshutdown 23:45` |
 | `/repeatschedule every <interval> for <duration>` | Record an automation sequence that starts immediately after `/done` and repeats for a limited time. | `/repeatschedule every 1m for 15m` |
-| `/watchperm <claude\|antigravity> every <interval> for <duration> [labels=...]` | Repeatedly scan the Claude or Antigravity window for approval buttons like `Allow` or `Run` and click them when there is exactly one strong match. | `/watchperm claude every 1m for 15m` |
+| `/watchperm <claude\|antigravity> every <interval> for <duration> [labels=...] [mode=ask\|auto]` | Repeatedly scan the Claude or Antigravity window for approval buttons like `Allow` or `Run`. By default (`mode=ask`) each prompt is sent to Telegram with Approve / Decline buttons and clicked only after your tap (needs agent-desktop). `mode=auto` clicks when there is exactly one strong match. "Always allow" is never clicked. | `/watchperm claude every 1m for 15m` |
 | `/watchscreen <text> every <interval> press <hotkey>` | Repeatedly scan the full screen or a target app for visible text and send a hotkey whenever it appears, until you stop the watcher. Optional suffixes: `in <screen\|claude\|antigravity>` and `cooldown <duration>`. | `/watchscreen Allow command every 1m press ctrl+enter in claude cooldown 30s` |
 | `/watchnotify <text> every <interval>` | Repeatedly scan the full screen or a target app for visible text and send a Telegram notification when it appears. Optional suffixes: `in <screen\|claude\|antigravity>` and `cooldown <duration>`. | `/watchnotify Usage limit reached every 30s in claude cooldown 2m` |
 | `/watchstatus` | Show only active watcher tasks (`/watchperm`, `/watchscreen`, `/watchnotify`) with quick task IDs for stop/cancel actions. | `/watchstatus` |

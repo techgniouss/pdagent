@@ -403,6 +403,13 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/menu` | Show the button menu (also shown by `/start`) |
 | `/restart` | Restart the bot |
 | `/appbuttons <app>` | Tap a desktop app's buttons from Telegram (needs agent-desktop) |
+| `/appread <app>` | Read the latest text an app shows (needs agent-desktop) |
+| `/agents` | Which coding agents and tools are installed |
+| `/codex <message>` | Talk to Codex; approvals come as Approve / Decline buttons |
+| `/claudecode <message>` | Talk to Claude Code; `remote` gives a Remote Control link |
+| `/agy <message>` | Talk to Antigravity; approvals come as buttons |
+| `/deskdive <task>` | Optional DeskDive screen control, after you approve |
+| `/t3 <message>` | Message a T3 Code thread |
 | `/scroll up\|down [amount]` | Scroll the active window (same as `/scrollup` / `/scrolldown`) |
 | `/watch [screen\|notify\|perm\|stop]` | One entry point for the screen, notification and permission watchers |
 | `/schedules` | Scheduled tasks and watchers together |

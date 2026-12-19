@@ -32,12 +32,15 @@ Key capabilities: AI chat (Gemini), file system browsing, desktop screenshots, k
 ```
 pocket-desk-agent/
 ├── pocket_desk_agent/          # Main Python package
+│   ├── integrations/           # Optional agent backends (Codex app-server, Claude Agent SDK,
+│   │                           #   agy acp, Remote Control, DeskDive, T3) + Telegram approvals
 │   ├── handlers/               # Bot command handlers (14 modules)
 │   │   ├── _shared.py          # Singleton clients, safe_command decorator, global state
 │   │   ├── auth.py             # /login, /authcode, /checkauth, /logout
 │   │   ├── core.py             # /start, /help, /status, /new, /enhance, /sync, etc.
 │   │   ├── filesystem.py       # /pwd, /cd, /ls, /cat, /find, /info
 │   │   ├── system.py           # /screenshot, /hotkey, /clipboard, /battery, /shutdown, etc.
+│   │   ├── agents.py           # /codex, /claudecode, /agy, /deskdive, /t3, /agents
 │   │   ├── automation.py       # /clicktext, /findtext, /smartclick, etc.
 │   │   ├── custom_commands.py  # /savecommand, /done, /listcommands, /deletecommand
 │   │   ├── claude.py           # /openclaude, /claudescreen + Claude composer helpers

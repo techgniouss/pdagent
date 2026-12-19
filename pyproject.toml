@@ -77,6 +77,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Lets /claudecode drive Claude Code through Anthropic's Agent SDK.
+claude = [
+    "claude-agent-sdk>=0.1.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",

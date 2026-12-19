@@ -187,3 +187,30 @@ def click(ref: str, *, headed: bool = False) -> tuple[bool, str]:
         return True, ""
     error = envelope.get("error") or {}
     return False, f"{error.get('code', 'ERROR')}: {error.get('message', 'click failed')}"
+
+
+def read_texts(app: str, *, limit: int = 300) -> list[str]:
+    """The text pieces agent-desktop can see in ``app``, top to bottom.
+
+    Chat apps show each message as text elements, so the last few entries are
+    usually the latest reply. Empty strings and duplicates in a row are dropped.
+    """
+    texts: list[str] = []
+    for element in find_elements(app, role="text", limit=limit):
+        name = element.name.strip()
+        if name and (not texts or texts[-1] != name):
+            texts.append(name)
+    return texts
+
+
+def last_text(app: str, *, max_chars: int = 3500) -> str:
+    """Roughly the last ``max_chars`` characters of text shown in ``app``."""
+    pieces: list[str] = []
+    total = 0
+    for text in reversed(read_texts(app)):
+        pieces.append(text)
+        total += len(text) + 1
+        if total >= max_chars:
+            break
+    joined = "\n".join(reversed(pieces))
+    return joined[-max_chars:]

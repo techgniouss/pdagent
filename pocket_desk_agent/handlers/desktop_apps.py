@@ -124,3 +124,25 @@ async def handle_appbutton_callback(update: Update, context: ContextTypes.DEFAUL
         text = f"Could not click '{pending.name}': {error}"
     await context.bot.send_message(chat_id=query.message.chat_id, text=text)
     return True
+
+
+async def appread_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """``/appread <app>`` — the latest text an app shows, e.g. Claude's last reply."""
+    from pocket_desk_agent import agent_desktop
+
+    if not update.message:
+        return
+    app = " ".join(context.args or []).strip()
+    if not app:
+        await update.message.reply_text("Usage: /appread <app name>\nExample: /appread Claude")
+        return
+    if not await asyncio.to_thread(agent_desktop.is_available):
+        await update.message.reply_text(_NOT_INSTALLED)
+        return
+    text = await asyncio.to_thread(agent_desktop.last_text, app)
+    if not text:
+        await update.message.reply_text(
+            f"I couldn't read any text in {app}. Check that it's open; Antigravity needs to be opened with /openantigravity."
+        )
+        return
+    await update.message.reply_text(f"Latest text in {app}:\n\n{text}")

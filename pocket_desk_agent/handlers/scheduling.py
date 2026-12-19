@@ -45,6 +45,11 @@ DEFAULT_PERMISSION_LABELS = ("Allow", "Run", "Approve")
 # Never clicked, whatever labels the user gives: Claude's "Always allow"
 # switches the whole session to Accept edits rather than allowing one action.
 _NEVER_CLICK_PREFIXES = ("always allow",)
+# Buttons that turn an on-screen approval down, as Claude and Antigravity name them.
+DECLINE_PERMISSION_LABELS = ("Deny", "Decline", "Reject")
+# /watchperm modes: "ask" sends Approve / Decline buttons to Telegram and only
+# clicks after a tap; "auto" clicks the approve button by itself (the old way).
+PERMISSION_WATCH_MODES = ("ask", "auto")
 SCREEN_WATCH_MAX_DURATION_DAYS = 3650
 SCREEN_WATCH_SCOPES = {"screen", "claude", "antigravity"}
 
@@ -605,7 +610,7 @@ async def watchperm_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     if len(context.args) < 5:
         await update.message.reply_text(
-            "Usage: /watchperm <claude|antigravity> every <interval> for <duration> [labels=Allow,Run]\n"
+            "Usage: /watchperm <claude|antigravity> every <interval> for <duration> [labels=Allow,Run] [mode=ask|auto]\n"
             "Example: /watchperm claude every 1m for 15m"
         )
         return
@@ -618,10 +623,16 @@ async def watchperm_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
 
     labels = list(DEFAULT_PERMISSION_LABELS)
+    mode = "ask"
     repeat_tokens: list[str] = []
     for arg in context.args[1:]:
         if arg.lower().startswith("labels="):
             labels = _normalize_permission_labels(arg.split("=", 1)[1])
+        elif arg.lower().startswith("mode="):
+            mode = arg.split("=", 1)[1].strip().lower()
+            if mode not in PERMISSION_WATCH_MODES:
+                await update.message.reply_text("mode must be ask (buttons in Telegram, the default) or auto.")
+                return
         else:
             repeat_tokens.append(arg)
 
@@ -650,7 +661,7 @@ async def watchperm_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         interval_seconds=interval_seconds,
         repeat_until=repeat_until.isoformat(),
         next_run_at=now.isoformat(),
-        metadata={"target": target, "labels": labels},
+        metadata={"target": target, "labels": labels, "mode": mode},
     )
     get_scheduler_registry().add_task(task)
 
@@ -659,7 +670,12 @@ async def watchperm_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         f"Checks every: {format_duration(interval_seconds)}\n"
         f"Stops at: {repeat_until.strftime('%Y-%m-%d %H:%M:%S')}\n"
         f"Labels: {', '.join(labels)}\n"
-        f"Task ID: {task.id}\n\n"
+        + (
+            "Mode: ask — each prompt comes here with Approve and Decline buttons; nothing is clicked without a tap.\n"
+            if mode == "ask"
+            else "Mode: auto — the approve button is clicked by itself.\n"
+        )
+        + f"Task ID: {task.id}\n\n"
         "The first scan starts on the next scheduler check. Use /cancelschedule to stop it early."
     )
 
@@ -1330,6 +1346,108 @@ def _restore_foreground(previous: Optional[int], watched_window) -> None:
         logger.debug("Could not restore the previous foreground window: %s", exc)
 
 
+# target -> (prompt signature, approval request id) of the prompt already sent.
+_asked_permission_prompts: dict[str, tuple[tuple, str]] = {}
+_ask_mode_warned: set[str] = set()
+
+
+def _find_permission_buttons(target: str, labels: list[str]) -> tuple[list, list]:
+    """(approve buttons, decline buttons) agent-desktop sees in the target app.
+
+    "Always allow" and the like are never returned as approve buttons.
+    """
+    from pocket_desk_agent import agent_desktop
+
+    app = _AGENT_DESKTOP_APP_NAMES.get(target)
+    approve: dict = {}
+    decline: dict = {}
+    if not app:
+        return [], []
+    for wanted_labels, found in ((labels, approve), (DECLINE_PERMISSION_LABELS, decline)):
+        for label in wanted_labels:
+            wanted = label.strip().lower()
+            for element in agent_desktop.find_elements(app, role="button", name=label, limit=_PERMISSION_FIND_LIMIT):
+                name = element.name.strip().lower()
+                if name.startswith(_NEVER_CLICK_PREFIXES):
+                    continue
+                if name == wanted or name.startswith(wanted + " "):
+                    found[element.ref] = element
+    return list(approve.values()), list(decline.values())
+
+
+def _click_permission_button(target: str, labels, exact_name: str) -> str:
+    """Find the button named ``exact_name`` again and click it. Returns a result line."""
+    from pocket_desk_agent import agent_desktop
+
+    approve, decline = _find_permission_buttons(target, list(labels))
+    matches = [e for e in approve + decline if e.name.strip().lower() == exact_name.strip().lower()]
+    if len(matches) != 1:
+        return "The prompt has changed or closed on the PC, so nothing was clicked."
+    ok, error = agent_desktop.click(matches[0].ref)
+    return f"Clicked '{matches[0].name}' in {target.title()}." if ok else f"The click failed: {error}"
+
+
+async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, labels: list[str]) -> tuple[bool, Optional[str]]:
+    """Send an on-screen approval prompt to Telegram; click only after a tap."""
+    from pocket_desk_agent import agent_desktop
+    from pocket_desk_agent.integrations import approvals
+
+    if not await asyncio.to_thread(agent_desktop.is_available):
+        if task.id not in _ask_mode_warned:
+            _ask_mode_warned.add(task.id)
+            await bot.send_message(
+                chat_id=task.user_id,
+                text=(
+                    f"The {target.title()} approval watcher needs agent-desktop to send prompts here as buttons. "
+                    "Install it (pdagent setup), or start the watcher with mode=auto. Nothing will be clicked."
+                ),
+            )
+        return True, None
+
+    approve, decline = await asyncio.to_thread(_find_permission_buttons, target, labels)
+    if not approve:
+        previous = _asked_permission_prompts.pop(target, None)
+        if previous:
+            approvals.withdraw(previous[1], bot, "The prompt closed on the PC.")
+        return True, None
+    if len(approve) != 1:
+        logger.info("Permission watcher (ask) skipped %s: %d possible approve buttons", target, len(approve))
+        return True, None
+
+    approve_button = approve[0]
+    decline_button = decline[0] if len(decline) == 1 else None
+    app_name = _AGENT_DESKTOP_APP_NAMES.get(target, target)
+    context_text = await asyncio.to_thread(agent_desktop.last_text, app_name, max_chars=700)
+    signature = (approve_button.name, decline_button.name if decline_button else "", context_text[-300:])
+    previous = _asked_permission_prompts.get(target)
+    if previous and previous[0] == signature and approvals.is_open(previous[1]):
+        return True, None  # already waiting for an answer to this prompt
+
+    async def on_choice(choice: str) -> str:
+        _asked_permission_prompts.pop(target, None)
+        if choice == approvals.APPROVE:
+            return await asyncio.to_thread(_click_permission_button, target, labels, approve_button.name)
+        if decline_button is None:
+            return "There's no Deny button to press, so nothing was clicked. The prompt is still open on the PC."
+        return await asyncio.to_thread(_click_permission_button, target, labels, decline_button.name)
+
+    options = [(approvals.APPROVE, f"✅ {approve_button.name}"[:40])]
+    options.append((approvals.DECLINE, f"❌ {decline_button.name}"[:40] if decline_button else "❌ Leave it"))
+    summary = (context_text.strip() or "A prompt is waiting in the window.")
+    request_id = await approvals.offer(
+        bot,
+        user_id=task.user_id,
+        chat_id=task.user_id,
+        app=app_name,
+        summary=summary,
+        options=options,
+        on_choice=on_choice,
+        ttl=30 * 60,
+    )
+    _asked_permission_prompts[target] = (signature, request_id)
+    return True, None
+
+
 async def _execute_permission_watch(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
@@ -1347,6 +1465,10 @@ async def _execute_permission_watch(
         from pocket_desk_agent.automation_utils import find_text_in_image
     except ImportError as exc:
         return False, f"Missing dependency: {exc}"
+
+    # Tasks saved before ask mode existed keep clicking by themselves.
+    if str(metadata.get("mode", "auto")).lower() == "ask":
+        return await _permission_ask_via_telegram(task, bot, target, labels)
 
     window = await asyncio.to_thread(_find_permission_target_window, target)
     if not window:

@@ -33,6 +33,8 @@ class MenuItem:
     command: str
     # When set, tapping asks for input with this prompt before running.
     ask: Optional[str] = None
+    # Arguments placed before what the user types (or used alone).
+    args: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,22 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("💬 Open Claude", "openclaude"),
         MenuItem("📷 Claude screenshot", "claudescreen"),
         MenuItem("🔘 App buttons", "appbuttons", ask="Send the app name, e.g. Claude"),
+    )),
+    MenuArea("agents", "🤝 Coding agents", (
+        MenuItem("🧬 Ask Codex", "codex", ask="Send your message for Codex"),
+        MenuItem("🗂 Codex threads", "codex"),
+        MenuItem("🤖 Ask Claude Code", "claudecode", ask="Send your message for Claude Code"),
+        MenuItem("↩️ Claude Code sessions", "claudecode"),
+        MenuItem("📱 Claude Remote Control link", "claudecode", args=("remote",)),
+        MenuItem("🪐 Ask Antigravity", "agy", ask="Send your message for Antigravity"),
+        MenuItem("⏹ Stop Codex", "codex", args=("stop",)),
+        MenuItem("⏹ Stop Claude Code", "claudecode", args=("stop",)),
+        MenuItem("⏹ Stop Antigravity", "agy", args=("stop",)),
+        MenuItem("📖 Read app text", "appread", ask="Send the app name, e.g. Claude"),
+        MenuItem("🛂 Approvals from app windows", "watchperm", ask="Send: claude every 1m for 30m (or antigravity …)"),
+        MenuItem("🖱 DeskDive task", "deskdive", ask="Describe what DeskDive should do on screen"),
+        MenuItem("🧵 T3 Code", "t3", ask="Send your message for T3 Code"),
+        MenuItem("🧰 What's installed", "agents"),
     )),
     MenuArea("files", "📁 Files", (
         MenuItem("📍 Where am I", "pwd"),
@@ -313,13 +331,18 @@ async def handle_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if kind == "i" and item.ask:
         await ask_for_input(
-            context, query.message.chat_id, update.effective_user.id, item.command, f"{item.label}: {item.ask}"
+            context,
+            query.message.chat_id,
+            update.effective_user.id,
+            item.command,
+            f"{item.label}: {item.ask}",
+            prefix_args=item.args,
         )
         return True
 
     await _run_command(
         item.command,
-        [],
+        list(item.args),
         message=query.message,
         user=update.effective_user,
         chat=query.message.chat,

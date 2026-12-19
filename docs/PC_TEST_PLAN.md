@@ -76,7 +76,22 @@ Open `/remote` on the phone (once in the browser, once with "Open inside Telegra
 11. **End:** asks once; the page says ended, does not reconnect, and the link no longer opens. `/remote` gives a fresh link.
 12. **Settings:** set 30 fps and 1920 px on Wi-Fi; reopen the viewer and the settings are kept.
 
-## 6. Security spot checks
+## 6. Coding agents and approvals (PR: app control)
+
+Do `/agents` first: it shows which tools the PC has. Skip a step whose tool is missing.
+
+1. **Codex:** `/codex` lists your threads, including ones from the Codex app. `/codex new`, then `/codex create a file hello.txt with hi in it` in a test folder. An approval message names Codex and the file; tap Decline: nothing is written. Repeat and tap Approve: the file appears. The reply streams into one message.
+2. **Codex command:** `/codex run the tests` — the command shows in the approval; Approve runs it. `/codex stop` while it works stops it.
+3. **Claude Code (SDK):** `pip install claude-agent-sdk`, then `/claudecode create notes.md with a todo list` → approval naming the file; Decline then Approve. Ask something that makes Claude ask a multiple-choice question: the options come as buttons. `/claudecode continue` then a message continues your last session.
+4. **Remote Control:** `/claudecode remote` gives a claude.ai/code link that opens the session in the Claude app. If it says it needs a one-time yes, run `claude remote-control` in that folder once on the PC and try again. `/claudecode remote stop` ends it.
+5. **Antigravity:** `/agy list the files here` replies. `/agy create a file test.txt` → approval naming Antigravity; Decline then Approve. Note whether a "not signed in" message appears (sign in once with `agy`).
+6. **Window prompts:** start a Claude Code task in the Claude desktop app that needs approval, then `/watchperm claude every 30s for 30m`. The prompt arrives with "✅ Allow once" (or similar) and "❌ Deny". Tap Deny once, then trigger another and tap Allow: the PC clicks the right button and "Always allow" is never pressed. Repeat with Antigravity (opened with `/openantigravity`).
+7. **Read text:** `/appread Claude` shows Claude's last reply.
+8. **DeskDive (only if installed):** `/deskdive status`, then `/deskdive open Notepad` → Approve → it acts; `/deskdive stop` stops it.
+9. **T3 Code (only if installed):** `/t3 list`, `/t3 hello` starts a thread.
+10. **Busy and timeouts:** send a second `/codex` message while one runs: it says it's still working. Leave an approval unanswered 15 minutes: it shows "declined".
+
+## 7. Security spot checks
 
 1. Ask the AI to write a file, then `/cd` elsewhere before approving — the approval shows and writes the absolute path shown.
 2. Ask the AI to read `%LOCALAPPDATA%\Google\Chrome\User Data\Local State` or `~/.git-credentials` — denied.
