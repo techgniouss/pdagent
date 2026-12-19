@@ -1041,26 +1041,30 @@ def test_menu_buttons_only_name_current_commands() -> None:
 def test_deskdive_runs_with_documented_flags_and_stop_ends_our_run(monkeypatch, tmp_path) -> None:
     from pocket_desk_agent.integrations import deskdive
 
+    seen = tmp_path / "argv.txt"
     script = tmp_path / "fake_deskdive.py"
-    script.write_text("import sys, time\nprint(' '.join(sys.argv[1:]), flush=True)\ntime.sleep(30)\n")
+    script.write_text(
+        "import sys, time\n"
+        f"open({str(seen)!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+        "time.sleep(30)\n"
+    )
     monkeypatch.setattr(tools, "which", lambda name: sys.executable)
     monkeypatch.setattr(tools, "checked_argv", lambda exe, args: [sys.executable, str(script), *args])
 
     async def scenario():
         running = asyncio.create_task(deskdive.run_task("-rf everything"))
-        for _ in range(100):
-            if deskdive.running():
+        for _ in range(250):
+            if deskdive.running() and seen.exists() and seen.read_text():
                 break
             await asyncio.sleep(0.02)
         assert deskdive.running()
         assert await deskdive.stop() == "DeskDive stopped."
-        output = await asyncio.wait_for(running, 10)
+        await asyncio.wait_for(running, 10)
         assert not deskdive.running()
-        return output
 
-    output = asyncio.run(scenario())
-    assert "run --text-only --prompt=-rf everything" in output  # the task can't become an option
-    assert "--headless" not in output
+    asyncio.run(scenario())
+    argv = seen.read_text()
+    assert argv == "run --text-only --prompt=-rf everything"  # the task can't become an option
     assert asyncio.run(deskdive.stop()) == "DeskDive isn't running a task from here."
 
 
