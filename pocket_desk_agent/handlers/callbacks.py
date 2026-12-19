@@ -76,6 +76,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await handle_appbutton_callback(update, context):
         return
 
+    from pocket_desk_agent.handlers.recipe_buttons import handle_recipe_callback
+
+    if await handle_recipe_callback(update, context):
+        return
+
     if query.data.startswith("appselect_"):
         user_id = update.effective_user.id
         request_id, action, selection = _parse_app_selection_callback_data(query.data)

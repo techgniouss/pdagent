@@ -262,17 +262,26 @@ async def recipelist_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not update.message:
         return
 
+    from pocket_desk_agent.handlers.recipe_buttons import recipe_list_markup
+
     recipes = get_recipe_registry().list_recipes()
+    user_id = update.effective_user.id if update.effective_user else 0
     if not recipes:
-        await update.message.reply_text("No workflow recipes found. Create one with /recipecreate.")
+        await update.message.reply_text(
+            "No workflow recipes found. Tap New recipe, or use /recipecreate.",
+            reply_markup=recipe_list_markup(user_id, []),
+        )
         return
 
-    lines = ["Workflow recipes:\n"]
+    lines = ["Workflow recipes (tap one to run it or add steps):\n"]
     for recipe in recipes:
         lines.append(
             f"- {recipe.name}: {len(recipe.steps)} steps, used {recipe.use_count} times"
         )
-    await update.message.reply_text("\n".join(lines))
+    await update.message.reply_text(
+        "\n".join(lines),
+        reply_markup=recipe_list_markup(user_id, [recipe.name for recipe in recipes]),
+    )
 
 
 async def recipeshow_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

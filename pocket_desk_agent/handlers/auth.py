@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 # ── Callback data constants ──────────────────────────────────────────────────
 _CB_LOGIN_ANTIGRAVITY = "login:antigravity"
 _CB_LOGIN_GEMINI_CLI  = "login:gemini-cli"
+_CB_PASTE_CODE = "login:paste"
 _CB_CONFIRM_LOGOUT    = "confirm_logout"
 _CB_CANCEL_LOGOUT     = "cancel_logout"
 
@@ -127,6 +128,14 @@ async def login_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if data == _CB_CONFIRM_LOGOUT:
         await _do_logout(query, user_id)
         return
+    if data == _CB_PASTE_CODE:
+        from pocket_desk_agent.handlers.menu import ask_for_input
+
+        await ask_for_input(
+            context, query.message.chat_id, user_id, "authcode",
+            "Paste the code, or the whole address of the page you landed on",
+        )
+        return
     if data == _CB_CANCEL_LOGOUT:
         await query.answer("Cancelled.")
         await query.edit_message_text("❌ Logout cancelled.")
@@ -159,9 +168,13 @@ async def login_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
             f"2\\. Sign in with your Google account\n"
             f"3\\. Grant the requested permissions\n"
             f"4\\. You'll land on a callback page — copy the *full URL* or just the code\n"
-            f"5\\. Send it back here: `/authcode <code_or_full_url>`\n\n"
+            f"5\\. Tap *Paste the code* below, or send `/authcode <code_or_full_url>`\n\n"
             f"⏰ Link expires in 10 minutes",
             parse_mode="MarkdownV2",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🌐 Open Google sign-in", url=auth_url)],
+                [InlineKeyboardButton("📋 Paste the code", callback_data=_CB_PASTE_CODE)],
+            ]),
         )
         logger.info(f"Generated {auth_mode} auth link for user {user_id}")
 
@@ -374,8 +387,7 @@ async def logout_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ]]
     await update.message.reply_text(
         "⚠️ Are you sure you want to logout?\n\n"
-        "This clears the bot's Google sign-in. The bot keeps one sign-in for its "
-        "PC, so every allowed Telegram user is signed out and needs /login again.",
+        "This clears your Google sign-in on this bot. Other allowed users keep theirs.",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
 

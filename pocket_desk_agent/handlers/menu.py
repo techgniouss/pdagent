@@ -105,8 +105,25 @@ AREAS: tuple[MenuArea, ...] = (
 
 _AREAS_BY_KEY = {area.key: area for area in AREAS}
 
-# user_id -> (command, asked_at)
-pending_menu_input: dict[int, tuple[str, float]] = {}
+# user_id -> (command, asked_at, args placed before what the user types)
+pending_menu_input: dict[int, tuple] = {}
+
+
+async def ask_for_input(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    user_id: int,
+    command: str,
+    prompt: str,
+    prefix_args: tuple[str, ...] = (),
+) -> None:
+    """Ask for text with a reply prompt; the reply runs ``/command *prefix_args <text>``."""
+    pending_menu_input[user_id] = (command, time.time(), tuple(prefix_args))
+    await context.bot.send_message(
+        chat_id=chat_id,
+        text=f"{prompt}. Send /cancel to stop.",
+        reply_markup=ForceReply(input_field_placeholder=prompt[:64]),
+    )
 
 
 def main_menu_markup() -> InlineKeyboardMarkup:
@@ -259,11 +276,8 @@ async def handle_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         return True
 
     if kind == "i" and item.ask:
-        pending_menu_input[update.effective_user.id] = (item.command, time.time())
-        await context.bot.send_message(
-            chat_id=query.message.chat_id,
-            text=f"{item.label}: {item.ask}. Send /cancel to stop.",
-            reply_markup=ForceReply(input_field_placeholder=item.ask[:64]),
+        await ask_for_input(
+            context, query.message.chat_id, update.effective_user.id, item.command, f"{item.label}: {item.ask}"
         )
         return True
 
@@ -285,7 +299,8 @@ async def consume_menu_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
     pending = pending_menu_input.pop(update.effective_user.id, None)
     if pending is None:
         return False
-    command, asked_at = pending
+    command, asked_at = pending[0], pending[1]
+    prefix_args = list(pending[2]) if len(pending) > 2 else []
     text = update.message.text.strip()
     if time.time() - asked_at > _INPUT_TTL_SECS:
         return False  # too old: treat the message normally
@@ -296,7 +311,7 @@ async def consume_menu_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return False  # the user moved on to another command
     await _run_command(
         command,
-        text.split(),
+        prefix_args + text.split(),
         message=update.message,
         user=update.effective_user,
         chat=update.effective_chat,
