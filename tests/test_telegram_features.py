@@ -1,10 +1,8 @@
 """Per-user Google logins, Telegram UX helpers, recipe buttons and remote link codes."""
 import asyncio
-import json
 import os
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
