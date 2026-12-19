@@ -38,7 +38,13 @@ from pocket_desk_agent.scheduling_utils import (
 logger = logging.getLogger(__name__)
 
 REPEAT_MIN_INTERVAL_SECONDS = 15
-DEFAULT_PERMISSION_LABELS = ("Allow", "Run", "Approve", "Continue")
+# "Continue" is left out on purpose: Antigravity's first-run screen has a
+# single "Continue" button that accepts its Terms of Service, and the watcher
+# would click it. Users can still pass labels=Continue explicitly.
+DEFAULT_PERMISSION_LABELS = ("Allow", "Run", "Approve")
+# Never clicked, whatever labels the user gives: Claude's "Always allow"
+# switches the whole session to Accept edits rather than allowing one action.
+_NEVER_CLICK_PREFIXES = ("always allow",)
 SCREEN_WATCH_MAX_DURATION_DAYS = 3650
 SCREEN_WATCH_SCOPES = {"screen", "claude", "antigravity"}
 
@@ -1277,6 +1283,8 @@ def _permission_click_via_agent_desktop(target: str, labels: list[str]) -> Optio
             app, role="button", name=label, limit=_PERMISSION_FIND_LIMIT
         ):
             name = element.name.strip().lower()
+            if name.startswith(_NEVER_CLICK_PREFIXES):
+                continue
             if name == wanted or name.startswith(wanted + " "):
                 candidates[element.ref] = element
     if not candidates:
@@ -1370,6 +1378,19 @@ async def _execute_permission_watch(
         return True, None
 
     screenshot = await asyncio.to_thread(pyautogui.screenshot, region=region)
+    # OCR scores single words, so "Allow" also lands on the "allow" inside
+    # Claude's "Always allow" button. Find those buttons once and drop any
+    # label hit that falls inside one.
+    blocked_boxes = []
+    for phrase in _NEVER_CLICK_PREFIXES:
+        try:
+            blocked = await asyncio.to_thread(find_text_in_image, screenshot, phrase)
+        except Exception as exc:
+            logger.warning("Permission watcher OCR failed for '%s' on %s: %s", phrase, target, exc)
+            blocked = []
+        blocked_boxes.extend(
+            (m.left, m.top, m.left + m.width, m.top + m.height) for m in blocked
+        )
     candidates = []
     for label in labels:
         try:
@@ -1385,6 +1406,11 @@ async def _execute_permission_watch(
 
         for match in matches:
             if match.confidence < 87.0:
+                continue
+            if any(
+                left <= match.x <= right and top <= match.y <= bottom
+                for left, top, right, bottom in blocked_boxes
+            ):
                 continue
             candidates.append(
                 {

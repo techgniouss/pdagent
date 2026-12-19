@@ -343,7 +343,9 @@ See [BUILD_WORKFLOW.md](BUILD_WORKFLOW.md) for the full build guide.
 | `/schedules` | `/listschedules` and `/watchstatus` together. | `/schedules` |
 | `/appbuttons <app>` | List the buttons of a desktop app as Telegram buttons; tapping one clicks it through UI Automation without moving the mouse. Needs [agent-desktop](https://github.com/vercel-labs/agent-desktop) (`npm install -g agent-desktop`). | `/appbuttons Claude` |
 
-When agent-desktop is installed, `/watchperm` clicks approval buttons through it without bringing the window to the front, and prompts to Claude desktop focus the composer through it. Without it, the screen-reading (OCR) route is used as before. Set `AGENT_DESKTOP_ENABLED=false` to never use it, or `AGENT_DESKTOP_PATH` to point at its `.exe`.
+When agent-desktop is installed, `/watchperm` clicks approval buttons through it without bringing the window to the front, and prompts to Claude desktop focus the composer through it. Antigravity only shows its buttons to agent-desktop when started with `--force-renderer-accessibility`; `/openantigravity` adds that switch when agent-desktop is installed, so restart Antigravity through it (an already running window keeps its old setting).
+
+`/watchperm` looks for `Allow`, `Run` and `Approve` by default. `Continue` is not a default because Antigravity's first-run screen uses a single `Continue` button to accept its Terms of Service; add it with `labels=` if you need it. Claude's `Always allow` button is never clicked, whatever the labels: it switches the whole session to Accept edits instead of allowing one action. Claude Code's permission prompt shows `Deny`, `Always allow` and a `More allow options` menu, with no one-click `Allow` button, so the agent-desktop route of `/watchperm claude` leaves those prompts for you. Without it, the screen-reading (OCR) route is used as before. Set `AGENT_DESKTOP_ENABLED=false` to never use it, or `AGENT_DESKTOP_PATH` to point at its `.exe`.
 
 ## Telegram conveniences (no Telegram Premium needed)
 

@@ -500,7 +500,7 @@ def _wait_for_window(find_window, timeout_secs: float):
 
 def open_antigravity_app() -> tuple[bool, str]:
     """Focus Antigravity if it is open, otherwise start it and confirm a window appears."""
-    from pocket_desk_agent.ide_launcher import find_ide_executable
+    from pocket_desk_agent.ide_launcher import find_ide_executable, ide_launch_args
 
     if platform.system() != "Windows":
         return False, "/openantigravity is currently only supported on Windows."
@@ -520,7 +520,7 @@ def open_antigravity_app() -> tuple[bool, str]:
     exe = find_ide_executable("antigravity")
     if exe is not None:
         try:
-            subprocess.Popen([str(exe)], shell=False, close_fds=True)
+            subprocess.Popen(ide_launch_args("antigravity", exe), shell=False, close_fds=True)
         except OSError as exc:
             return False, f"Could not start Antigravity ({exe}): {exc}"
     else:

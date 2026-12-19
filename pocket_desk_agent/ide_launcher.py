@@ -79,6 +79,27 @@ def find_ide_executable(kind: str) -> Optional[Path]:
     return _exe_from_shim(shim, exe_name)
 
 
+_FORCE_ACCESSIBILITY_SWITCH = "--force-renderer-accessibility"
+_NEEDS_FORCED_ACCESSIBILITY = frozenset({"antigravity"})
+
+
+def _agent_desktop_available() -> bool:
+    from pocket_desk_agent import agent_desktop
+
+    return agent_desktop.is_available()
+
+
+def ide_launch_args(kind: str, exe: Path) -> list[str]:
+    """The argv that starts ``exe`` (no folder), with any switches ``kind`` needs."""
+    args = [str(exe)]
+    if kind in _NEEDS_FORCED_ACCESSIBILITY and _agent_desktop_available():
+        # Antigravity keeps its web UI out of UI Automation unless Chromium
+        # accessibility is forced, so agent-desktop sees only the title bar.
+        # The switch only takes effect when this starts a new process.
+        args.append(_FORCE_ACCESSIBILITY_SWITCH)
+    return args
+
+
 def launch_ide(kind: str, folder: Optional[str] = None) -> tuple[bool, str]:
     """Start the IDE, optionally opening ``folder``.
 
@@ -93,7 +114,7 @@ def launch_ide(kind: str, folder: Optional[str] = None) -> tuple[bool, str]:
             "Pocket Desk Agent config to the full path of its .exe."
         )
 
-    args = [str(exe)]
+    args = ide_launch_args(kind, exe)
     if folder:
         args.append(folder)
     try:

@@ -180,12 +180,14 @@ def test_ide_launcher_starts_the_exe_directly(monkeypatch, tmp_path) -> None:
     exe = tmp_path / "Antigravity.exe"
     exe.write_bytes(b"MZ")
     monkeypatch.setenv("ANTIGRAVITY_PATH", str(exe))
+    monkeypatch.setattr(ide_launcher, "_agent_desktop_available", lambda: True)
     calls = []
     monkeypatch.setattr(ide_launcher.subprocess, "Popen", lambda args, **kw: calls.append((args, kw)))
     ok, _ = ide_launcher.launch_ide("antigravity", r"C:\work\a&b")
     assert ok
     args, kwargs = calls[0]
-    assert args == [str(exe), r"C:\work\a&b"] and kwargs.get("shell") is False
+    assert args == [str(exe), "--force-renderer-accessibility", r"C:\work\a&b"]
+    assert kwargs.get("shell") is False
 
 
 def test_ide_launcher_reports_missing_install(monkeypatch) -> None:

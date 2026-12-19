@@ -154,6 +154,89 @@ def test_permission_watcher_looks_past_substring_matches(monkeypatch) -> None:
     assert seen_limits and seen_limits[0] > len(noise)
 
 
+def test_permission_watcher_defaults_leave_out_continue() -> None:
+    from pocket_desk_agent.handlers import scheduling
+
+    # Antigravity's first-run "Continue" accepts its Terms of Service.
+    assert "Continue" not in scheduling.DEFAULT_PERMISSION_LABELS
+
+
+def test_permission_watcher_never_clicks_always_allow(monkeypatch) -> None:
+    from pocket_desk_agent.handlers import scheduling
+
+    # Names as Claude Desktop's permission prompt exposes them (agent-desktop 1.4.1).
+    prompt = [
+        agent_desktop.DesktopElement("@s:e1", "Deny", "button"),
+        agent_desktop.DesktopElement("@s:e2", "Always allow , Switches this session to Accept edits", "button"),
+        agent_desktop.DesktopElement("@s:e3", "Add note", "button"),
+    ]
+    monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
+    monkeypatch.setattr(
+        agent_desktop, "find_elements",
+        lambda app, role=None, name=None, limit=5: [e for e in prompt if name.lower() in e.name.lower()],
+    )
+    monkeypatch.setattr(agent_desktop, "click", lambda *a, **k: pytest.fail("must not click"))
+    assert scheduling._permission_click_via_agent_desktop("claude", ["Allow", "Always allow"]) is None
+
+
+def test_ocr_watcher_ignores_the_allow_inside_always_allow(monkeypatch) -> None:
+    import sys
+
+    from pocket_desk_agent import automation_utils
+    from pocket_desk_agent.automation_utils import OCRMatch
+    from pocket_desk_agent.handlers import scheduling
+    from pocket_desk_agent.scheduler_registry import ScheduledTask
+
+    def match(text, x, y, width):
+        return OCRMatch(text=text, x=x, y=y, left=x - width // 2, top=y - 10, width=width, height=20, confidence=99.0)
+
+    def fake_ocr(_image, phrase):
+        if phrase.lower() == "always allow":
+            return [match("Always allow", 300, 400, 120)]
+        if phrase.lower() == "allow":
+            return [match("allow", 330, 400, 40)]  # the word inside "Always allow"
+        return []
+
+    clicked = []
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(scheduling, "_find_permission_target_window", lambda target: object())
+    monkeypatch.setattr(scheduling, "_permission_click_via_agent_desktop", lambda target, labels: None)
+    monkeypatch.setattr(scheduling, "_foreground_handle", lambda: None)
+    monkeypatch.setattr(scheduling, "_window_region", lambda window: (0, 0, 800, 600))
+
+    async def no_activate(window):
+        return None
+
+    monkeypatch.setattr(scheduling, "_activate_window", no_activate)
+    monkeypatch.setattr(automation_utils, "find_text_in_image", fake_ocr)
+    monkeypatch.setitem(
+        sys.modules, "pyautogui",
+        SimpleNamespace(screenshot=lambda region=None: object(), click=lambda x, y: clicked.append((x, y))),
+    )
+
+    class _Bot:
+        async def send_message(self, **kwargs):
+            pytest.fail("must not report a click")
+
+    task = ScheduledTask(
+        id="t1", user_id=1, command="watchperm", execute_at="2026-01-01T00:00:00",
+        metadata={"target": "claude", "labels": ["Allow"]},
+    )
+    assert asyncio.run(scheduling._execute_permission_watch(task, _Bot())) == (True, None)
+    assert clicked == []
+
+
+def test_antigravity_starts_with_renderer_accessibility_when_agent_desktop_is_there(monkeypatch, tmp_path) -> None:
+    from pocket_desk_agent import ide_launcher
+
+    exe = tmp_path / "Antigravity.exe"
+    monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
+    assert ide_launcher.ide_launch_args("antigravity", exe) == [str(exe), "--force-renderer-accessibility"]
+    assert ide_launcher.ide_launch_args("vscode", exe) == [str(exe)]
+    monkeypatch.setattr(agent_desktop, "is_available", lambda: False)
+    assert ide_launcher.ide_launch_args("antigravity", exe) == [str(exe)]
+
+
 def test_appbuttons_leaves_out_the_window_title_bar_buttons(monkeypatch) -> None:
     names = ["Minimize", "Maximize", "Restore", "Close", "New", "Search"]
     monkeypatch.setattr(agent_desktop, "is_available", lambda: True)

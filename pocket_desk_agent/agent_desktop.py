@@ -153,6 +153,14 @@ def find_elements(app: str, *, role: Optional[str] = None, name: Optional[str] =
         args += ["--name", name]
     envelope = run(args)
     if not envelope or not envelope.get("ok"):
+        message = str(((envelope or {}).get("error") or {}).get("message") or "")
+        if "tree is still thin" in message:
+            logger.warning(
+                "agent-desktop can't see inside %s: its Chromium accessibility is off. "
+                "Restart %s with --force-renderer-accessibility (/openantigravity does this).",
+                app,
+                app,
+            )
         return []
     matches = (envelope.get("data") or {}).get("matches") or []
     elements = []
