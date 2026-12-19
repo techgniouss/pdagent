@@ -841,9 +841,20 @@ async def listschedules_command(
         lines.append(f"   Task ID: {task.id}")
         lines.append("")
 
-    lines.append("Cancel a task with: /cancelschedule <task_id>")
+    lines.append("Cancel a task with the buttons below, or /cancelschedule <task_id>")
     # Many tasks/watchers easily exceed Telegram's 4096-character limit.
     await reply_long_text(update.message, "\n".join(lines).strip())
+
+    from pocket_desk_agent.handlers.list_buttons import scheduled_tasks_markup
+
+    await update.message.reply_text(
+        "Cancel a task:",
+        reply_markup=scheduled_tasks_markup(
+            user_id,
+            [task.id for task in pending],
+            [f"{index}. {describe_task(task)}" for index, task in enumerate(pending, start=1)],
+        ),
+    )
 
 
 async def cancelschedule_command(

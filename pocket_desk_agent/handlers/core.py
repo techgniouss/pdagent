@@ -114,6 +114,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Split into multiple messages to stay under Telegram's 4096-char limit.
     part1 = (
         "Available commands (1/3):\n\n"
+        "🔘 Easiest: /menu shows everything as buttons.\n"
+        "Shortcuts: /restart, /scroll up|down, /watch, /schedules, /appbuttons <app>\n\n"
         "🤖 AI Chat (Gemini + NVIDIA fallback — /login or /setnvidiakey):\n"
         "• Chat naturally with text or images\n"
         "/new - Start a new conversation\n"
@@ -142,7 +144,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/shutdown - Shutdown the laptop\n"
         "/sleep - Put PC to sleep (bot stays awake)\n"
         "/privacy <on|off|status> - Blank or wake display without locking\n"
-        "/wakeup - Info about waking up PC\n"
+        "/wakeup - Wake the display (a sleeping PC needs Wake-on-LAN)\n"
         "/battery - Check battery status\n"
         "/screenshot - Capture current screen\n"
         "/hotkey <keys> [text] - Execute shortcuts & type text\n"

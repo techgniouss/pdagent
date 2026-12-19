@@ -53,7 +53,7 @@ COMMAND_REGISTRY = [
     ("shutdown", handlers.shutdown_command, "Shutdown the PC"),
     ("sleep", handlers.sleep_command, "Put PC to sleep"),
     ("privacy", handlers.privacy_command, "Blank or wake the display without locking"),
-    ("wakeup", handlers.wakeup_command, "PC wakeup information"),
+    ("wakeup", handlers.wakeup_command, "Wake the display (can't wake a sleeping PC)"),
     ("battery", handlers.battery_command, "Check battery levels"),
     ("autobattery", handlers.autobattery_command, "Auto-manage charging via smart plug"),
     ("smartplug", handlers.smartplug_command, "Control smart plug manually"),

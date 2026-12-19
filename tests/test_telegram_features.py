@@ -167,3 +167,33 @@ def test_recipe_buttons_fit_and_map_to_commands() -> None:
                 assert len(button.callback_data.encode()) <= 64
     assert recipe_buttons._name_at(1, "1") == "b"
     assert recipe_buttons._name_at(2, "1") is None  # another user's list
+
+
+def test_list_buttons_are_per_user_and_fit() -> None:
+    from pocket_desk_agent.handlers import list_buttons
+
+    markup = list_buttons.saved_commands_markup(5, ["deploy", "x" * 80])
+    for row in markup.inline_keyboard:
+        for button in row:
+            assert len(button.callback_data.encode()) <= 64
+    assert list_buttons._item(5, "cmd", "0") == "deploy"
+    assert list_buttons._item(6, "cmd", "0") is None
+    list_buttons.scheduled_tasks_markup(5, ["task_1"], ["1. something"])
+    assert list_buttons._item(5, "task", "0") == "task_1"
+
+
+def test_every_command_is_reachable_without_typing() -> None:
+    from pocket_desk_agent.command_map import COMMAND_REGISTRY
+    from pocket_desk_agent.handlers import menu
+
+    in_menu = {item.command for area in menu.AREAS for item in area.items}
+    # Reached through other buttons (recipe/list/login flows), the merged
+    # commands, or needing a reply to a photo / a secret typed by hand.
+    elsewhere = {
+        "start", "menu", "authcode", "setnvidiakey", "pasteimage", "pasteimages",
+        "listschedules", "watchstatus", "watch", "scroll",
+        "recipecreate", "recipeaddcommand", "recipeaddclaude", "recipeaddwait",
+        "recipeaddwaittext", "recipeaddnotify", "recipeshow", "recipedelete", "reciperun",
+    }
+    missing = {name for name, _h, _d in COMMAND_REGISTRY} - in_menu - elsewhere
+    assert not missing, missing

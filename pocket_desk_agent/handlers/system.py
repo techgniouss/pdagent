@@ -597,21 +597,35 @@ async def sleep_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def wakeup_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle /wakeup command - wake up PC (requires Wake-on-LAN setup)."""
+    """Handle /wakeup — wake the display (the one thing the bot can wake).
+
+    The bot runs on the PC itself, so it can't wake a PC that is asleep or
+    hibernating: the bot is offline too, password or not. What it can do is
+    turn the screen back on after /privacy on or the display timing out, and
+    nudge Windows so the session doesn't drop back into display sleep.
+    """
     if not update.message:
         return
-    
-    await update.message.reply_text(
-        "⚠️ Wake-up command received.\n\n"
-        "Note: Remote wake-up requires:\n"
-        "1. Wake-on-LAN (WoL) enabled in BIOS\n"
-        "2. Network adapter configured for WoL\n"
-        "3. PC connected via Ethernet (not WiFi)\n\n"
-        "Since the bot is running on the same PC, it's already awake!\n\n"
-        "For true remote wake-up, you need a separate device to send WoL packets."
+
+    note = (
+        "\n\nThe bot can't wake a sleeping or hibernating PC, because it's offline "
+        "while the PC sleeps. For that you need Wake-on-LAN from another device on "
+        "the same network (Ethernet, enabled in BIOS)."
     )
-    
-    logger.info("Wakeup command called (PC already awake since bot is running)")
+    if platform.system() != "Windows":
+        await update.message.reply_text("The PC is awake (the bot is answering)." + note)
+        return
+    try:
+        success, message = _set_privacy_mode_windows(False)
+    except Exception as exc:
+        logger.error("wakeup display failed: %s", exc, exc_info=True)
+        await update.message.reply_text(f"❌ Could not wake the display: {exc}" + note)
+        return
+    prefix = "🌅 Display woken." if success else "⚠️ Asked Windows to wake the display."
+    await update.message.reply_text(
+        f"{prefix} If Windows asks for a password or PIN, it's still locked; use /remote "
+        "or /screenshot to check." + note
+    )
 
 
 async def privacy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):

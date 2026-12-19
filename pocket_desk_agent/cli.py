@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 
@@ -86,6 +87,79 @@ def _ensure_tesseract() -> None:
         print("Install via apt:  sudo apt-get install tesseract-ocr")
 
 
+AGENT_DESKTOP_NPM_SPEC = "agent-desktop@1.4.1"  # pinned; bump after testing a newer release
+
+
+def _ensure_agent_desktop(interactive: bool = True) -> None:
+    """Offer to install agent-desktop (optional, Windows) for smoother app control.
+
+    agent-desktop lets the bot press buttons in desktop apps through Windows
+    accessibility instead of screen reading. It needs Node.js (npm). Without
+    it every feature still works the old way, so a failure here never stops
+    setup.
+    """
+    if sys.platform != "win32":
+        return
+    from pocket_desk_agent import agent_desktop
+
+    agent_desktop.reset_cache()
+    if agent_desktop.is_available():
+        _print_agent_desktop_status()
+        return
+
+    print("\nOptional: agent-desktop is not installed.")
+    print("With it, Pocket Desk Agent can press buttons in apps like Claude and Antigravity")
+    print("through Windows accessibility, without stealing focus (used by /watchperm and /appbuttons).")
+    if not interactive:
+        print(f"  Install later with: pdagent setup   (runs: npm install -g {AGENT_DESKTOP_NPM_SPEC})")
+        return
+
+    npm = shutil.which("npm")
+    if npm is None:
+        print("It needs Node.js, which is not installed.")
+        answer = input("Install Node.js LTS via winget now? [y/N]: ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("Skipping. Install Node.js from https://nodejs.org, then run: pdagent setup")
+            return
+        result = subprocess.run(
+            ["winget", "install", "OpenJS.NodeJS.LTS", "--silent",
+             "--accept-package-agreements", "--accept-source-agreements"],
+            check=False,
+        )
+        if result.returncode != 0:
+            print("winget could not install Node.js. Install it from https://nodejs.org, then run: pdagent setup")
+            return
+        print("Node.js installed. Open a new terminal (so npm is on PATH) and run: pdagent setup")
+        return
+
+    answer = input(f"Install agent-desktop now (npm install -g {AGENT_DESKTOP_NPM_SPEC})? [Y/n]: ").strip().lower()
+    if answer not in ("", "y", "yes"):
+        print("Skipping. Everything still works without it; run pdagent setup to add it later.")
+        return
+    # npm is a .cmd on Windows; CreateProcess runs it from its full path, and
+    # every argument here is fixed text, so there is nothing to inject.
+    result = subprocess.run([npm, "install", "-g", AGENT_DESKTOP_NPM_SPEC], check=False)
+    agent_desktop.reset_cache()
+    if result.returncode != 0 or not agent_desktop.is_available():
+        print("agent-desktop did not install. The bot keeps using screen reading (OCR) instead.")
+        print(f"  Try manually: npm install -g {AGENT_DESKTOP_NPM_SPEC}")
+        return
+    print("agent-desktop installed.")
+    _print_agent_desktop_status()
+
+
+def _print_agent_desktop_status() -> None:
+    from pocket_desk_agent import agent_desktop
+
+    envelope = agent_desktop.run(["status"])
+    data = (envelope or {}).get("data") or {}
+    permissions = data.get("permissions") or {}
+    access = permissions.get("accessibility", "unknown")
+    print(f"agent-desktop: {agent_desktop.find_executable()} (UI Automation access: {access})")
+    if access == "denied":
+        print("  Run the bot in your normal signed-in Windows session (not as a service) so it can use UI Automation.")
+
+
 def _run_foreground() -> int:
     """Run the bot attached to the current terminal."""
     _auto_configure()
@@ -129,6 +203,7 @@ def _auto_configure() -> None:
     if not has_config() and not existing_app_path(".env").exists():
         run_configure_wizard(reconfigure=False)
         _ensure_tesseract()
+        _ensure_agent_desktop()
 
 
 def _configure() -> int:
@@ -318,8 +393,9 @@ def _startup_configure() -> int:
 
 
 def _setup() -> int:
-    """Check and install system dependencies (e.g. Tesseract OCR)."""
+    """Check and install system dependencies (Tesseract OCR, optional agent-desktop)."""
     _ensure_tesseract()
+    _ensure_agent_desktop()
     return 0
 
 
@@ -359,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status", help="Check whether the bot is running")
     sub.add_parser("restart", help="Restart the bot in the background")
     sub.add_parser("configure", help="Run the interactive configuration wizard")
-    sub.add_parser("setup", help="Check and install system dependencies (e.g. Tesseract OCR)")
+    sub.add_parser("setup", help="Check and install system dependencies (Tesseract OCR, optional agent-desktop)")
     startup = sub.add_parser(
         "startup",
         help="Manage automatic startup after Windows login",
