@@ -61,6 +61,7 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("🌍 Open browser", "openbrowser"),
         MenuItem("💬 Open Claude", "openclaude"),
         MenuItem("📷 Claude screenshot", "claudescreen"),
+        MenuItem("🔘 App buttons", "appbuttons", ask="Send the app name, e.g. Claude"),
     )),
     MenuArea("files", "📁 Files", (
         MenuItem("📍 Where am I", "pwd"),
@@ -82,10 +83,9 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("🆕 New AI chat", "new"),
     )),
     MenuArea("schedules", "⏰ Schedules", (
-        MenuItem("🗓 Scheduled tasks", "listschedules"),
-        MenuItem("👁 Watchers", "watchstatus"),
+        MenuItem("🗓 Tasks and watchers", "schedules"),
         MenuItem("⏹ Stop all watchers", "stopscreenwatch"),
-        MenuItem("🗑 Cancel a task", "cancelschedule", ask="Send the task ID (see Scheduled tasks)"),
+        MenuItem("🗑 Cancel a task", "cancelschedule", ask="Send the task ID (see Tasks and watchers)"),
         MenuItem("🎬 Saved commands", "listcommands"),
         MenuItem("📜 Recipes", "recipelist"),
     )),
@@ -96,6 +96,7 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("💤 Sleep", "sleep"),
         MenuItem("⏻ Shutdown", "shutdown"),
         MenuItem("⬆️ Update", "update"),
+        MenuItem("♻️ Restart bot", "restart"),
         MenuItem("🧪 Self-test", "selftest"),
         MenuItem("🔑 Sign-in status", "checkauth"),
         MenuItem("🛑 Stop bot", "stopbot"),

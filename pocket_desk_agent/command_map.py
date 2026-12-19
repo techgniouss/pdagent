@@ -20,6 +20,7 @@ COMMAND_REGISTRY = [
     ("sync", handlers.sync_commands_command, "Sync command list with Telegram"),
     ("selftest", handlers.selftest_command, "Run non-GUI functional self-checks"),
     ("update", handlers.update_command, "Upgrade and restart the bot"),
+    ("restart", handlers.restart_command, "Restart the bot process"),
     # File System Commands
     ("pwd", handlers.pwd_command, "Current directory"),
     ("cd", handlers.cd_command, "Change directory"),
@@ -78,6 +79,7 @@ COMMAND_REGISTRY = [
     ("smartclick", handlers.smartclick_command, "OCR-based smart click"),
     ("pasteenter", handlers.pasteenter_command, "Paste text and press enter"),
     ("typeenter", handlers.typeenter_command, "Type text and press enter"),
+    ("scroll", handlers.scroll_command, "Scroll up or down: /scroll up|down [amount]"),
     ("scrollup", handlers.scrollup_command, "Scroll up outside text box"),
     ("scrolldown", handlers.scrolldown_command, "Scroll down outside text box"),
     # Custom Command Recording
@@ -89,6 +91,7 @@ COMMAND_REGISTRY = [
     # Claude Desktop Commands
     ("claudescreen", handlers.claudescreen_command, "Claude app screenshot"),
     ("openclaude", handlers.openclaude_command, "Open Claude app"),
+    ("appbuttons", handlers.appbuttons_command, "Tap a desktop app's buttons (needs agent-desktop)"),
     # Antigravity / VS Code Commands
     ("openantigravity", handlers.openantigravity_command, "Open Antigravity"),
     (
@@ -121,6 +124,8 @@ COMMAND_REGISTRY = [
     ("getapk", handlers.getapk_command, "Download built APK"),
     ("stopbuildscreenshot", handlers.stopbuildscreenshot_command, "Stop build screenshot monitoring"),
     # Scheduling Commands
+    ("schedules", handlers.schedules_command, "Scheduled tasks and active watchers"),
+    ("watch", handlers.watch_command, "Start or list watchers: /watch [screen|notify|perm|stop]"),
     ("schedule", handlers.schedule_command, "Schedule custom command"),
     (
         "repeatschedule",

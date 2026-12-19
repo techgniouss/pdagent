@@ -1,0 +1,181 @@
+"""Optional backend: drive desktop apps through Vercel Labs' agent-desktop CLI.
+
+agent-desktop (https://github.com/vercel-labs/agent-desktop, Apache-2.0)
+reads an app's accessibility tree through Windows UI Automation and acts on
+elements by reference, without screenshots, OCR or the window being in
+front. Pocket Desk Agent uses it when it is installed
+(``npm install -g agent-desktop``) and falls back to the OCR / pywinauto code
+when it is not, so nothing here is required.
+
+Rules this wrapper keeps:
+- The native ``.exe`` is started directly with a list of arguments; never
+  through ``cmd.exe``, so labels or app names can't run shell commands.
+- Only reads (``find``) and clicks on a ref the bot itself just found are
+  exposed. Every click still comes from a user action in Telegram (a button
+  they tapped, or a watcher they started); the AI gets no new tools here.
+- ``--headed`` (foreground input) is only used where the existing code already
+  takes the foreground, e.g. focusing the Claude composer before pasting.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import platform
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+_TIMEOUT_SECS = 20
+# `"%~dp0\node_modules\agent-desktop\...\agent-desktop.exe" %*` in npm's .cmd shim.
+_CMD_SHIM_TARGET = re.compile(r'"%~dp0\\+([^"]+\.exe)"', re.IGNORECASE)
+
+_cached_exe: Optional[Path] = None
+_cache_checked = False
+
+
+@dataclass
+class DesktopElement:
+    ref: str
+    name: str
+    role: str
+
+
+def _enabled_setting() -> str:
+    return os.getenv("AGENT_DESKTOP_ENABLED", "auto").strip().lower()
+
+
+def _exe_from_cmd_shim(shim: Path) -> Optional[Path]:
+    """Read npm's ``agent-desktop.cmd`` and return the native exe it starts."""
+    try:
+        text = shim.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    match = _CMD_SHIM_TARGET.search(text)
+    if not match:
+        return None
+    candidate = (shim.parent / match.group(1).replace("\\", "/")).resolve()
+    try:
+        candidate.relative_to(shim.parent.resolve())
+    except ValueError:
+        return None  # a shim pointing outside its own folder is not trusted
+    return candidate if candidate.is_file() else None
+
+
+def find_executable() -> Optional[Path]:
+    """Locate the agent-desktop binary, or None when it isn't installed/enabled."""
+    global _cached_exe, _cache_checked
+    if _cache_checked:
+        return _cached_exe
+    _cache_checked = True
+    _cached_exe = None
+
+    if _enabled_setting() in {"0", "false", "no", "off"}:
+        return None
+
+    override = os.getenv("AGENT_DESKTOP_PATH", "").strip()
+    if override:
+        path = Path(os.path.expandvars(override)).expanduser()
+        if path.is_file():
+            _cached_exe = path
+            return path
+        logger.warning("AGENT_DESKTOP_PATH=%s is not a file; ignoring it", override)
+
+    found = shutil.which("agent-desktop")
+    if found:
+        path = Path(found)
+        if path.suffix.lower() == ".exe" or platform.system() != "Windows":
+            _cached_exe = path
+        elif path.suffix.lower() == ".cmd":
+            _cached_exe = _exe_from_cmd_shim(path)
+        else:
+            cmd = path.with_suffix(".cmd")
+            _cached_exe = _exe_from_cmd_shim(cmd) if cmd.is_file() else None
+    return _cached_exe
+
+
+def reset_cache() -> None:
+    """Forget the cached location (tests, or after the user installs it)."""
+    global _cached_exe, _cache_checked
+    _cached_exe = None
+    _cache_checked = False
+
+
+def is_available() -> bool:
+    return find_executable() is not None
+
+
+def run(args: list[str], *, headed: bool = False, timeout: float = _TIMEOUT_SECS) -> Optional[dict[str, Any]]:
+    """Run one agent-desktop command and return its JSON envelope, or None."""
+    exe = find_executable()
+    if exe is None:
+        return None
+    argv = [str(exe)] + (["--headed"] if headed else []) + [str(arg) for arg in args]
+    try:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("agent-desktop %s failed to run: %s", args[:1], exc)
+        return None
+    try:
+        envelope = json.loads(completed.stdout or "{}")
+    except ValueError:
+        logger.warning("agent-desktop %s returned non-JSON output", args[:1])
+        return None
+    if not isinstance(envelope, dict):
+        return None
+    if not envelope.get("ok"):
+        error = envelope.get("error") or {}
+        logger.info("agent-desktop %s: %s %s", args[:1], error.get("code"), error.get("message"))
+    return envelope
+
+
+def find_elements(app: str, *, role: Optional[str] = None, name: Optional[str] = None, limit: int = 20) -> list[DesktopElement]:
+    """Elements of ``app`` matching role/name, with refs usable by ``click``."""
+    args = ["find", "--app", app, "--limit", str(max(1, limit))]
+    if role:
+        args += ["--role", role]
+    if name:
+        args += ["--name", name]
+    envelope = run(args)
+    if not envelope or not envelope.get("ok"):
+        return []
+    matches = (envelope.get("data") or {}).get("matches") or []
+    elements = []
+    for match in matches:
+        if not isinstance(match, dict):
+            continue
+        ref = str(match.get("ref_id") or match.get("ref") or "")
+        if not ref.startswith("@"):
+            continue
+        elements.append(
+            DesktopElement(ref=ref, name=str(match.get("name") or ""), role=str(match.get("role") or role or ""))
+        )
+    return elements
+
+
+def click(ref: str, *, headed: bool = False) -> tuple[bool, str]:
+    """Click an element by ref. Headless clicks don't take the foreground."""
+    if not ref.startswith("@"):
+        return False, "Invalid element reference."
+    envelope = run(["click", ref], headed=headed)
+    if envelope is None:
+        return False, "agent-desktop is not available."
+    if envelope.get("ok"):
+        return True, ""
+    error = envelope.get("error") or {}
+    return False, f"{error.get('code', 'ERROR')}: {error.get('message', 'click failed')}"

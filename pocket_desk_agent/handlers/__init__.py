@@ -200,3 +200,10 @@ from pocket_desk_agent.handlers.workflow_recipes import (  # noqa: F401
 
 # ── Button menu ─────────────────────────────────────────────────────────────
 from pocket_desk_agent.handlers.menu import menu_command  # noqa: F401,E402
+from pocket_desk_agent.handlers.desktop_apps import appbuttons_command  # noqa: F401,E402
+from pocket_desk_agent.handlers.shortcuts import (  # noqa: F401,E402
+    restart_command,
+    schedules_command,
+    scroll_command,
+    watch_command,
+)

@@ -348,8 +348,30 @@ def _configure_tesseract():
     return pytesseract
 
 
+def _focus_claude_input_via_agent_desktop() -> bool:
+    """Click Claude's one text field through agent-desktop, when installed."""
+    from pocket_desk_agent import agent_desktop
+
+    if not agent_desktop.is_available():
+        return False
+    fields = agent_desktop.find_elements("Claude", role="textfield", limit=3)
+    if len(fields) != 1:
+        return False
+    # Headed: the prompt is pasted with the keyboard next, so the composer
+    # must really have keyboard focus (the window is already in front).
+    ok, error = agent_desktop.click(fields[0].ref, headed=True)
+    if not ok:
+        logger.info("agent-desktop could not focus the Claude composer: %s", error)
+        return False
+    time.sleep(0.3)
+    logger.info("Focused Claude input via agent-desktop")
+    return True
+
+
 def _click_claude_input(window, pyautogui) -> None:
-    """Focus Claude's composer input using UIA/OCR fallbacks."""
+    """Focus Claude's composer input using agent-desktop/UIA/OCR fallbacks."""
+    if _focus_claude_input_via_agent_desktop():
+        return
     if PYWINAUTO_AVAILABLE:
         try:
             _load_win_deps()

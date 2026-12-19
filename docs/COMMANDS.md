@@ -332,3 +332,15 @@ See [BUILD_WORKFLOW.md](BUILD_WORKFLOW.md) for the full build guide.
 - **Rate limiting:** All commands are rate-limited per user. Dangerous commands (e.g., `/shutdown`) have much stricter limits.
 - **OS requirements:** UI automation commands (`/screenshot`, `/hotkey`, `/smartclick`, etc.) require Windows.
 - **OCR requirement:** `/findtext` and `/smartclick` additionally require [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) installed on the host.
+
+## Shortcuts and desktop app buttons
+
+| Command | What it does | Example |
+|---|---|---|
+| `/restart` | Ask, then restart the bot process. | `/restart` |
+| `/scroll up\|down [amount]` | Same as `/scrollup` / `/scrolldown`. | `/scroll down 5` |
+| `/watch [screen\|notify\|perm\|stop] ...` | One entry point for watchers: no argument lists them, otherwise it runs `/watchscreen`, `/watchnotify`, `/watchperm` or `/stopscreenwatch` with the rest. | `/watch perm claude every 1m for 15m` |
+| `/schedules` | `/listschedules` and `/watchstatus` together. | `/schedules` |
+| `/appbuttons <app>` | List the buttons of a desktop app as Telegram buttons; tapping one clicks it through UI Automation without moving the mouse. Needs [agent-desktop](https://github.com/vercel-labs/agent-desktop) (`npm install -g agent-desktop`). | `/appbuttons Claude` |
+
+When agent-desktop is installed, `/watchperm` clicks approval buttons through it without bringing the window to the front, and prompts to Claude desktop focus the composer through it. Without it, the screen-reading (OCR) route is used as before. Set `AGENT_DESKTOP_ENABLED=false` to never use it, or `AGENT_DESKTOP_PATH` to point at its `.exe`.

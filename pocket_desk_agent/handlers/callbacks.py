@@ -68,9 +68,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await handle_gemini_confirmation_callback(update, context):
         return
 
+    from pocket_desk_agent.handlers.desktop_apps import handle_appbutton_callback
     from pocket_desk_agent.handlers.menu import handle_menu_callback
 
     if await handle_menu_callback(update, context):
+        return
+    if await handle_appbutton_callback(update, context):
         return
 
     if query.data.startswith("appselect_"):
@@ -158,6 +161,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "stopbot": "Bot stop cancelled. Bot is still running.",
                 "shutdown": "Shutdown cancelled. Laptop is still running.",
                 "sleep": "Sleep cancelled. The PC stays awake.",
+                "restart": "Restart cancelled.",
             }
             await query.edit_message_text(cancelled.get(action, "Cancelled."))
             return
@@ -169,6 +173,13 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception as e:
                 logger.error(f"Sleep failed: {e}")
                 await context.bot.send_message(chat_id=query.message.chat_id, text=f"Sleep failed: {e}")
+            return
+        if action == "restart":
+            from pocket_desk_agent.async_utils import spawn_background_task
+            from pocket_desk_agent.updater import restart_bot_after_delay
+
+            await query.edit_message_text("♻️ Restarting the bot…")
+            spawn_background_task(restart_bot_after_delay())
             return
         # stopbot / shutdown continue into the existing branches below.
         query_data = f"confirm_{action}"

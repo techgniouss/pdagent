@@ -216,6 +216,8 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `REMOTE_IDLE_TIMEOUT_SECS` | No | `900` | Seconds of inactivity before auto-close (min 60) |
 | `REMOTE_MAX_SESSION_SECS` | No | `14400` | Hard limit on a remote session's total length (min 600) |
 | `VSCODE_PATH` / `ANTIGRAVITY_PATH` / `CLAUDE_DESKTOP_PATH` | No | auto-discovered | Full path to the app's `.exe` when it isn't found automatically |
+| `AGENT_DESKTOP_ENABLED` | No | `auto` | Use the optional agent-desktop CLI when installed; `false` never uses it |
+| `AGENT_DESKTOP_PATH` | No | auto-discovered | Full path to `agent-desktop.exe` |
 | `REMOTE_DEFAULT_FPS` | No | `10` | Default stream frame rate (clamped 2–20) |
 | `REMOTE_JPEG_QUALITY` | No | `60` | Default JPEG quality (clamped 30–85) |
 | `REMOTE_MAX_WIDTH` | No | `1280` | Max downscale width for desktop frames (640–1920) |

@@ -1240,6 +1240,45 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
     return True, None
 
 
+_AGENT_DESKTOP_APP_NAMES = {"claude": "Claude", "antigravity": "Antigravity"}
+
+
+def _permission_click_via_agent_desktop(target: str, labels: list[str]) -> Optional[str]:
+    """Click one approval button through agent-desktop.
+
+    Returns the clicked label, "" when it decided to click nothing (several
+    candidate buttons), or None when agent-desktop isn't available or found no
+    button, so the OCR route should run.
+    """
+    from pocket_desk_agent import agent_desktop
+
+    app = _AGENT_DESKTOP_APP_NAMES.get(target)
+    if not app or not agent_desktop.is_available():
+        return None
+    candidates = {}
+    for label in labels:
+        wanted = label.strip().lower()
+        for element in agent_desktop.find_elements(app, role="button", name=label, limit=5):
+            name = element.name.strip().lower()
+            if name == wanted or name.startswith(wanted + " "):
+                candidates[element.ref] = element
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        logger.info(
+            "Permission watcher skipped %s: agent-desktop found %d possible buttons",
+            target, len(candidates),
+        )
+        return ""
+    element = next(iter(candidates.values()))
+    ok, error = agent_desktop.click(element.ref)
+    if not ok:
+        logger.warning("agent-desktop click on '%s' failed: %s", element.name, error)
+        return None
+    logger.info("Permission watcher clicked '%s' in %s via agent-desktop", element.name, target)
+    return element.name
+
+
 def _foreground_handle() -> Optional[int]:
     """Current foreground window handle (Windows), or None."""
     try:
@@ -1289,6 +1328,18 @@ async def _execute_permission_watch(
         logger.info(
             "Permission watcher skipped because %s window was not found", target
         )
+        return True, None
+
+    # agent-desktop clicks the button through UI Automation without bringing
+    # the window to the front, so try it before the screenshot + OCR route.
+    handled = await asyncio.to_thread(_permission_click_via_agent_desktop, target, labels)
+    if handled is not None:
+        clicked_label = handled
+        if clicked_label:
+            await bot.send_message(
+                chat_id=task.user_id,
+                text=f"{target.title()} permission watcher clicked '{clicked_label}'.",
+            )
         return True, None
 
     previous_foreground = _foreground_handle()
