@@ -1,0 +1,54 @@
+# Changelog
+
+All notable changes to Pocket Desk Agent are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+
+## [3.9.0] - unreleased
+
+### Added
+- Coding agents from Telegram, every approval as Approve / Decline buttons: `/codex` (Codex app-server), `/claudecode` (Claude Agent SDK, with Claude's questions as buttons), `/agy` (Antigravity through `agy acp`). Replies stream into one message.
+- `/appsend claude|codex|antigravity <message>`: message the desktop app itself, get its reply, and get its approval prompts as buttons. `/appsend <any app> <text>` types into any app.
+- `/codex` uses the command line that ships with the Codex app when the Codex CLI isn't installed (newest copy that runs).
+- `/claudecode remote`: a Remote Control link for the Claude app.
+- `/watchperm` ask mode (the default): each prompt in the Claude, Antigravity or Codex app window comes as buttons and is clicked only after your tap, including Claude's "More allow options → Allow once".
+- `/agents`: app by app, what works on this PC.
+- Optional `/deskdive` (DeskDive) and `/t3` (T3 Code).
+- `pdagent setup` reports the coding agents and offers the optional installs, each after a typed yes.
+- `APPROVAL_TIMEOUT_MINUTES` (default 15).
+- `/recipe`, `/remote stop|status`; `/pasteimage` pastes a whole album.
+
+### Changed
+- 20 commands folded into `/recipe`, `/remote`, `/watch`, `/scroll`, `/schedules` and `/pasteimage` (82 commands left). The old names still work in 3.9.0 and say what replaced them; they will be removed in a later release. See [Renamed commands](docs/COMMANDS.md#renamed-commands).
+- Agent conversations continue after a restart or `/update`.
+
+### Fixed
+- Approval taps are never rate limited, so an agent is never left waiting.
+- Open approvals are withdrawn when a turn ends and closed when the bot stops; an old window-prompt message can never click a newer prompt.
+
+### Security
+- "Always allow" options are never chosen. Claude Code loads a folder's project settings only if you already trusted that folder in Claude Code.
+
+## [3.8.0] - 2026-12-19
+
+### Added
+- Buttons for every command: `/start` and `/menu` open a button menu; commands that need text ask for it with a reply prompt.
+- Live remote desktop on a phone: faster stream with automatic quality, long-press drag, two-finger scroll and right-click, special keys, clipboard both ways, multi-monitor, Telegram Mini App support.
+- Separate Google logins per allowed user; login and recipe buttons; list buttons for saved commands and schedules.
+- agent-desktop (optional): `/appbuttons` taps a desktop app's buttons; `pdagent setup` offers to install it.
+- `/restart`, `/scroll`, `/watch`, `/schedules`.
+
+### Changed
+- `/wakeup` wakes the display.
+
+### Fixed
+- Claude desktop (including the Microsoft Store install), Claude CLI and Antigravity open reliably and report success only when a window appears.
+- `/update` on Windows no longer fails with WinError 32 when `pdagent.exe` is in use.
+
+### Security
+- Confirmations expire, a wider list of files the AI may not read, and tasks of removed users stop.
+
+## Earlier versions
+
+See the [GitHub releases](https://github.com/techgniouss/pdagent/releases) for 3.7.0 and before.
+
+[3.9.0]: https://github.com/techgniouss/pdagent/compare/v3.8.0...HEAD
+[3.8.0]: https://github.com/techgniouss/pdagent/compare/v3.7.0...v3.8.0

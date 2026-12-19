@@ -57,12 +57,22 @@ For the full local development guide (virtual environments, live reloader, make 
    ("mycommand", handlers.mycommand_command, "Short description"),
    ```
 
-4. **Document it** in `docs/COMMANDS.md` and the README quick reference.
+4. **Give it a button** in `pocket_desk_agent/handlers/menu.py` so it's reachable from `/menu` without typing (a test checks this).
 
-5. *(Optional)* If the command is expensive or sensitive, add a custom rate limit in `rate_limiter.py`:
+5. **Document it** in `docs/COMMANDS.md`, the README quick reference and `CHANGELOG.md`.
+
+6. *(Optional)* If the command is expensive or sensitive, add a custom rate limit in `rate_limiter.py`:
    ```python
    rate_limiter.set_limit("mycommand", calls=3, window=60)
    ```
+
+### Renaming or removing a command
+
+Move the old name to `RETIRED_COMMANDS` in `command_map.py` with what replaces it. It stays hidden from Telegram's list but keeps working for one release and tells users the new form; remove it in the release after.
+
+## Adding a Coding Agent
+
+Agents live in `pocket_desk_agent/integrations/`. Use the agent's official interface (a JSON-RPC protocol, an SDK or a CLI), never screen clicking when a protocol exists. Every approval the agent asks for must go through `integrations/approvals.py` (`ask()` for agents that wait, `offer()` for prompts found on screen), and the "always allow" kind of option must never be chosen. Test it with a fake agent process under `tests/fakes/`.
 
 ## Adding a New Gemini AI Tool
 
@@ -77,6 +87,8 @@ Run the test suite with:
 ```bash
 make test
 ```
+
+CI runs the tests on Windows and Linux, Python 3.11 and 3.12, for every push and pull request. Things that need a real Windows desktop are listed in [docs/PC_TEST_PLAN.md](docs/PC_TEST_PLAN.md).
 
 UI automation features require Windows with Tesseract OCR installed, as `pywinauto` and `pytesseract` are platform-specific.
 
