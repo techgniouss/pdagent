@@ -62,13 +62,13 @@ class CodexBackend:
 
     @staticmethod
     def available() -> bool:
-        return tools.which("codex") is not None
+        return tools.find_codex() is not None
 
     async def _ensure(self) -> StdioJsonRpc:
         async with self._start_lock:
             if self.rpc is not None and self.rpc.running:
                 return self.rpc
-            exe = tools.which("codex")
+            exe = tools.find_codex()
             if not exe:
                 raise RpcError("Codex isn't installed on this PC.")
             from pocket_desk_agent import __version__

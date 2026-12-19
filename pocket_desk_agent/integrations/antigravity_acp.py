@@ -62,7 +62,7 @@ class AntigravityBackend:
 
     @staticmethod
     def available() -> bool:
-        return tools.which("agy") is not None
+        return tools.find_agy() is not None
 
     async def _ensure(self, cwd: str) -> StdioJsonRpc:
         async with self._start_lock:
@@ -75,7 +75,7 @@ class AntigravityBackend:
             # Sessions belonged to the old process.
             self._prompts.clear()
             self._active.clear()
-            exe = tools.which("agy")
+            exe = tools.find_agy()
             if not exe:
                 raise RpcError("The Antigravity CLI (agy) isn't installed on this PC.")
             self.rpc = StdioJsonRpc(

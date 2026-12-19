@@ -35,7 +35,7 @@ _sessions: dict[int, RemoteSession] = {}
 
 
 def available() -> bool:
-    return tools.which("claude") is not None
+    return tools.find_claude_cli() is not None
 
 
 def find_url(text: str) -> Optional[str]:
@@ -56,7 +56,7 @@ async def start(user_id: int, folder: str, name: str) -> tuple[bool, str]:
     existing = current(user_id)
     if existing:
         return True, existing.url
-    exe = tools.which("claude")
+    exe = tools.find_claude_cli()
     if not exe:
         return False, "Claude Code isn't installed on this PC."
     argv = tools.checked_argv(exe, ["remote-control", "--name", name])

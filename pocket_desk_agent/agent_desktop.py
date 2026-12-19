@@ -214,3 +214,31 @@ def last_text(app: str, *, max_chars: int = 3500) -> str:
             break
     joined = "\n".join(reversed(pieces))
     return joined[-max_chars:]
+
+
+def _result(envelope: Optional[dict[str, Any]], what: str) -> tuple[bool, str]:
+    if envelope is None:
+        return False, "agent-desktop is not available."
+    if envelope.get("ok"):
+        return True, ""
+    error = envelope.get("error") or {}
+    return False, f"{error.get('code', 'ERROR')}: {error.get('message', what + ' failed')}"
+
+
+def type_text(ref: str, text: str, *, headed: bool = False) -> tuple[bool, str]:
+    """Type ``text`` into the element ``ref`` (an app's chat box, say).
+
+    agent-desktop is started as its own .exe with an argument list, never
+    through a shell, so the text needs no escaping.
+    """
+    if not ref.startswith("@"):
+        return False, "Invalid element reference."
+    return _result(run(["type", ref, text], headed=headed), "type")
+
+
+def press(combo: str, *, app: Optional[str] = None, headed: bool = False) -> tuple[bool, str]:
+    """Press a key combo such as ``return`` or ``shift+return``, sent to ``app``'s process."""
+    args = ["press", combo]
+    if app:
+        args += ["--app", app]
+    return _result(run(args, headed=headed), "press")

@@ -136,6 +136,21 @@ _INSTALL = {
 }
 
 
+_APP_KEYS = {CODEX: "codex", CLAUDE: "claude", AGY: "antigravity"}
+
+
+def _missing_message(key: str) -> str:
+    """What to say when the command line route is missing, pointing to the app when it's there."""
+    app_key = _APP_KEYS[key]
+    if tools.desktop_apps().get(app_key):
+        app = {"codex": "Codex", "claude": "Claude", "antigravity": "Antigravity"}[app_key]
+        return (
+            f"The {app} app is installed, so you can message it with /appsend {app_key} <message>; "
+            f"its approval prompts come here as buttons. {_INSTALL[key]}"
+        ).replace("isn't installed on this PC.", "command line isn't on this PC; with it, every approval would come here with its exact command.")
+    return _INSTALL[key]
+
+
 class LiveMessage:
     """One Telegram message that shows the reply as it streams in."""
 
@@ -331,7 +346,7 @@ async def _agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE, key
         await _claude_remote(update, stop=len(args) > 1 and args[1].lower() == "stop")
         return
     if not _available(key):
-        await update.message.reply_text(_INSTALL[key])
+        await update.message.reply_text(await asyncio.to_thread(_missing_message, key))
         return
     if not args:
         await _show_sessions(update, key)
@@ -543,19 +558,137 @@ async def t3_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     spawn_background_task(run())
 
 
+# ── The desktop apps themselves ────────────────────────────────────────
+_app_runs: dict[int, tuple["asyncio.Task[Any]", asyncio.Event]] = {}
+
+APPSEND_USAGE = (
+    "Send a message to a desktop app and get its reply here:\n"
+    "/appsend claude <message>\n/appsend codex <message>\n/appsend antigravity <message>\n\n"
+    "Approval prompts the app shows meanwhile come here as buttons. /appsend stop stops waiting for the reply."
+)
+
+
+async def _app_turn(bot, spec, user_id: int, chat_id: int, text: str, stop: asyncio.Event) -> None:
+    from pocket_desk_agent import agent_desktop
+    from pocket_desk_agent.handlers import scheduling
+    from pocket_desk_agent.integrations import app_chat
+
+    live = LiveMessage(bot, chat_id, f"{spec.title} app")
+    try:
+        before = await asyncio.to_thread(agent_desktop.last_text, spec.app, max_chars=6000)
+        ok, error = await asyncio.to_thread(app_chat.send, spec, text)
+        if not ok:
+            await bot.send_message(chat_id=chat_id, text=error)
+            return
+        await live.open()
+        task = SimpleTask(id=f"appsend_{spec.key}_{user_id}", user_id=user_id)
+
+        async def check_prompts() -> bool:
+            await scheduling._permission_ask_via_telegram(task, bot, spec.key, list(scheduling.DEFAULT_PERMISSION_LABELS))
+            entry = scheduling._asked_permission_prompts.get(spec.key)
+            return bool(entry) and entry[1] != scheduling._ANSWERED
+
+        reply, status = await app_chat.follow_reply(spec, before, on_text=live.update, check_prompts=check_prompts, stop=stop)
+        note = [] if reply else [f"I couldn't read a reply in the {spec.title} window. /appread {spec.app} shows what it shows now."]
+        await live.finish(TurnResult(session_id=None, text=reply, status=status, notes=note))
+    except Exception as exc:
+        logger.exception("%s app turn failed", spec.title)
+        await live.finish(TurnResult(session_id=None, text=f"{type(exc).__name__}: {exc}", status="failed"))
+    finally:
+        _app_runs.pop(user_id, None)
+
+
+@dataclass
+class SimpleTask:
+    id: str
+    user_id: int
+
+
+async def appsend_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from pocket_desk_agent import agent_desktop
+    from pocket_desk_agent.integrations import app_chat
+
+    if not update.message or not update.effective_user:
+        return
+    user_id = update.effective_user.id
+    args = list(context.args or [])
+    if args and args[0].lower() == "stop" and len(args) == 1:
+        running = _app_runs.get(user_id)
+        if running:
+            running[1].set()
+        await update.message.reply_text("Stopped waiting for the reply." if running else "Nothing is waiting for an app's reply.")
+        return
+    spec = app_chat.resolve(args[0]) if args else None
+    if spec is None or len(args) < 2:
+        await update.message.reply_text(APPSEND_USAGE)
+        return
+    if not await asyncio.to_thread(agent_desktop.is_available):
+        await update.message.reply_text(
+            "Talking to the desktop apps needs agent-desktop on the PC: npm install -g agent-desktop (or run: pdagent setup)."
+        )
+        return
+    if user_id in _app_runs:
+        await update.message.reply_text("I'm still waiting for the last reply. Send /appsend stop to stop waiting.")
+        return
+    raw = _raw_args(update, "appsend")
+    text = raw.split(None, 1)[1] if raw and len(raw.split(None, 1)) > 1 else " ".join(args[1:])
+    stop = asyncio.Event()
+    task = spawn_background_task(_app_turn(context.bot, spec, user_id, update.effective_chat.id, text, stop))
+    _app_runs[user_id] = (task, stop)
+
+
 # ── Status ─────────────────────────────────────────────────────────────
+_APP_ROUTES = {
+    "claude": ("Claude", "/appsend claude, /appread Claude, /watchperm claude"),
+    "codex": ("Codex", "/appsend codex, /appread Codex, /watchperm codex"),
+    "antigravity": ("Antigravity", "/appsend antigravity, /appread Antigravity, /watchperm antigravity"),
+}
+
+
+def agents_report(apps: dict[str, bool], infos: list, agent_desktop_found: bool) -> str:
+    """What works on this PC, app by app, then the optional extras."""
+    by_key = {info.key: info for info in infos}
+    lines = ["What works on this PC:\n"]
+    cli_adds = {
+        "claude": [("claudecode", "/claudecode with approvals from the Agent SDK"), ("claude", "/claudecode remote for the Claude phone app")],
+        "codex": [("codex", "/codex with each command and file change approved here")],
+        "antigravity": [("agy", "/agy with approvals from agy acp")],
+    }
+    for key, (title, routes) in _APP_ROUTES.items():
+        app = apps.get(key, False)
+        clis = [(by_key[k], what) for k, what in cli_adds[key] if k in by_key]
+        found_clis = [what for info, what in clis if info.found]
+        if app and agent_desktop_found:
+            lines.append(f"✅ {title} app: {routes}")
+        elif app:
+            lines.append(f"🟡 {title} app is installed; install agent-desktop to message it and get its prompts here")
+        else:
+            lines.append(f"➖ {title} app not found")
+        if found_clis:
+            lines.append("    Also: " + "; ".join(found_clis))
+        elif not app:
+            lines.append("    " + "; or ".join(f"{info.install_hint}" for info, _ in clis[:1]))
+    lines.append("")
+    ad = by_key.get("agentdesktop")
+    if ad is not None:
+        lines.append(("✅ " if ad.found else "➖ ") + ad.label + ("" if ad.found else f"\n    {ad.install_hint}"))
+    for key in ("deskdive", "t3"):
+        info = by_key.get(key)
+        if info is not None:
+            lines.append(("✅ " if info.found else "➖ ") + info.label + ("" if info.found else f"\n    {info.install_hint}"))
+    lines.append(
+        "\nEvery approval comes here as Approve / Decline buttons, whether it comes from an app window or a command line."
+    )
+    return "\n".join(lines)
+
+
 async def agents_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message:
         return
-    lines = ["Agents and tools on this PC:\n"]
-    for info in await asyncio.to_thread(tools.status):
-        mark = "✅" if info.found else "➖"
-        lines.append(f"{mark} {info.label}" + ("" if info.found else f"\n    {info.install_hint}"))
-    lines.append(
-        "\nApprovals from Codex, Claude Code and Antigravity come here as Approve / Decline buttons. "
-        "For prompts in the Claude or Antigravity windows, start /watchperm."
-    )
-    await update.message.reply_text("\n".join(lines))
+    infos = await asyncio.to_thread(tools.status)
+    apps = await asyncio.to_thread(tools.desktop_apps)
+    ad = next((i.found for i in infos if i.key == "agentdesktop"), False)
+    await update.message.reply_text(agents_report(apps, infos, ad))
 
 
 # ── Shutdown ───────────────────────────────────────────────────────────

@@ -790,3 +790,152 @@ def test_codex_window_can_only_be_watched_in_ask_mode() -> None:
 
     assert "codex" in scheduling.ASK_ONLY_TARGETS
     assert scheduling._AGENT_DESKTOP_APP_NAMES["codex"] == "Codex"
+
+
+# ── Desktop apps alone (no separate command line tool) ─────────────────
+def test_newest_working_codex_copy_is_picked_and_windowsapps_is_skipped() -> None:
+    versions = {
+        r"C:\Users\me\AppData\Local\OpenAI\Codex\bin\codex.exe": "codex-cli 0.130.0",
+        r"C:\Users\me\AppData\Local\OpenAI\Codex\bin\79f2a96ec42073e9\codex.exe": "codex-cli 0.174.0-alpha.17",
+        r"C:\Users\me\AppData\Local\OpenAI\Codex\bin\deadbeef\codex.exe": None,  # doesn't run
+        r"C:\Program Files\WindowsApps\OpenAI.Codex_1.0\app\codex.exe": "codex-cli 9.9.9",
+    }
+    probed = []
+
+    def probe(path):
+        probed.append(path)
+        text = versions[path]
+        return tools._version_key(text) if text else None
+
+    best = tools.newest_working(list(versions), probe)
+    assert best.endswith(r"79f2a96ec42073e9\codex.exe")
+    assert not any("WindowsApps" in p for p in probed), "the app-package copy is never run"
+
+
+def test_versions_sort_pre_releases_below_releases() -> None:
+    assert tools._version_key("codex-cli 0.174.0") > tools._version_key("codex-cli 0.174.0-alpha.17")
+    assert tools._version_key("0.174.0-alpha.17") > tools._version_key("0.174.0-alpha.9")
+    assert tools._version_key("0.130.0") < tools._version_key("0.174.0-alpha.1")
+    assert tools._version_key("no version here") is None
+
+
+def test_codex_falls_back_to_the_copy_inside_the_codex_app(monkeypatch) -> None:
+    monkeypatch.setattr(tools, "which", lambda name: None)
+    monkeypatch.setattr(tools.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(tools.glob, "glob", lambda pattern: [pattern.replace("*", "abc123")])
+    monkeypatch.setattr(tools.os.path, "isfile", lambda p: True)
+    monkeypatch.setattr(tools, "_probe_version", lambda p: tools._version_key("0.174.0"))
+    tools.reset_cache()
+    try:
+        found = tools.find_codex()
+        assert found and found.endswith("codex.exe") and "OpenAI" in found and "Codex" in found
+    finally:
+        tools.reset_cache()
+
+
+def _app_screen(monkeypatch, fields):
+    from pocket_desk_agent import agent_desktop
+
+    actions = []
+    monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
+    monkeypatch.setattr(
+        agent_desktop, "find_elements",
+        lambda app, role=None, name=None, limit=20: [f for f in fields if name is None or name.lower() in f.name.lower()],
+    )
+    monkeypatch.setattr(agent_desktop, "click", lambda ref, headed=False: (actions.append(("click", ref)) or True, ""))
+    monkeypatch.setattr(agent_desktop, "type_text", lambda ref, text, headed=False: (actions.append(("type", text)) or True, ""))
+    monkeypatch.setattr(agent_desktop, "press", lambda combo, app=None, headed=False: (actions.append(("press", combo, app)) or True, ""))
+    return actions
+
+
+def test_message_is_typed_into_the_app_and_sent(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop
+    from pocket_desk_agent.integrations import app_chat
+
+    actions = _app_screen(monkeypatch, [agent_desktop.DesktopElement("@s:e9", "Ask Codex anything", "textfield")])
+    ok, error = app_chat.send(app_chat.resolve("codex"), "fix the build\nthen run tests")
+    assert ok, error
+    assert actions == [
+        ("click", "@s:e9"), ("type", "fix the build"), ("press", "shift+return", "Codex"),
+        ("type", "then run tests"), ("press", "return", "Codex"),
+    ]
+
+
+def test_no_message_box_means_nothing_is_typed(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop
+    from pocket_desk_agent.integrations import app_chat
+
+    two = [agent_desktop.DesktopElement("@s:e1", "Search", "textfield"), agent_desktop.DesktopElement("@s:e2", "Find", "textfield")]
+    actions = _app_screen(monkeypatch, two)
+    ok, error = app_chat.send(app_chat.resolve("agy"), "hello")
+    assert not ok and "message box" in error and "/openantigravity" in error
+    assert actions == []
+
+
+def test_reply_is_the_text_that_appeared_after_sending() -> None:
+    from pocket_desk_agent.integrations.app_chat import new_text
+
+    assert new_text("Hi\nOld reply", "Hi\nOld reply\nfix the build\nDone, 3 files changed.") == "fix the build\nDone, 3 files changed."
+    assert new_text("a\nb\nlast seen line", "b\nlast seen line\nNew answer") == "New answer"
+
+
+def test_reply_waits_while_an_approval_prompt_is_showing(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop
+    from pocket_desk_agent.integrations import app_chat
+
+    window = ["before"]
+    clock = [0.0]
+    prompt_showing = [True]
+    updates = []
+    script = iter(["before\nWorking…", "before\nWorking…", "before\nWorking…", "before\nWorking…\nDone."] + ["before\nWorking…\nDone."] * 20)
+
+    monkeypatch.setattr(agent_desktop, "last_text", lambda app, max_chars=6000: window[0])
+
+    async def fake_sleep(secs):
+        clock[0] += secs
+        window[0] = next(script)
+        if clock[0] > 12:
+            prompt_showing[0] = False  # the user answered the approval
+
+    async def check_prompts():
+        return prompt_showing[0]
+
+    async def on_text(text):
+        updates.append(text)
+
+    reply, status = asyncio.run(app_chat.follow_reply(
+        app_chat.resolve("claude"), "before", on_text=on_text, check_prompts=check_prompts,
+        sleep=fake_sleep, clock=lambda: clock[0], quiet_secs=9,
+    ))
+    assert status == "completed" and reply == "Working…\nDone."
+    assert updates == ["Working…", "Working…\nDone."]
+
+
+def test_agents_report_counts_an_installed_app_as_available() -> None:
+    from pocket_desk_agent.handlers import agents
+
+    infos = [
+        tools.ToolInfo("codex", "Codex command line", False, "", "Comes with the Codex app"),
+        tools.ToolInfo("claudecode", "Claude Code (Agent SDK)", False, "", "pip install claude-agent-sdk"),
+        tools.ToolInfo("claude", "Claude Code command line", False, "", "Install Claude Code"),
+        tools.ToolInfo("agy", "Antigravity command line", False, "", "Install agy"),
+        tools.ToolInfo("agentdesktop", "agent-desktop", True, "x", ""),
+    ]
+    text = agents.agents_report({"claude": True, "codex": True, "antigravity": False}, infos, True)
+    assert "✅ Claude app: /appsend claude" in text
+    assert "✅ Codex app: /appsend codex" in text
+    assert "➖ Antigravity app not found" in text
+    assert "missing" not in text.lower()
+    # With the app but without agent-desktop, it says what to add.
+    text = agents.agents_report({"claude": False, "codex": True, "antigravity": False}, infos, False)
+    assert "🟡 Codex app is installed; install agent-desktop" in text
+
+
+def test_codex_without_its_command_line_points_to_the_app(monkeypatch) -> None:
+    from pocket_desk_agent.handlers import agents
+
+    monkeypatch.setattr(tools, "desktop_apps", lambda: {"codex": True, "claude": False, "antigravity": False})
+    message = agents._missing_message(agents.CODEX)
+    assert "/appsend codex" in message and "isn't installed" not in message
+    monkeypatch.setattr(tools, "desktop_apps", lambda: {"codex": False, "claude": False, "antigravity": False})
+    assert agents._missing_message(agents.CODEX) == agents._INSTALL[agents.CODEX]

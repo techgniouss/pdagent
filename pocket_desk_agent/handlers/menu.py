@@ -74,6 +74,9 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("🔘 App buttons", "appbuttons", ask="Send the app name, e.g. Claude"),
     )),
     MenuArea("agents", "🤝 Coding agents", (
+        MenuItem("💬 Message the Claude app", "appsend", args=("claude",), ask="Send your message for the Claude app"),
+        MenuItem("💬 Message the Codex app", "appsend", args=("codex",), ask="Send your message for the Codex app"),
+        MenuItem("💬 Message the Antigravity app", "appsend", args=("antigravity",), ask="Send your message for the Antigravity app"),
         MenuItem("🧬 Ask Codex", "codex", ask="Send your message for Codex"),
         MenuItem("🗂 Codex threads", "codex"),
         MenuItem("🤖 Ask Claude Code", "claudecode", ask="Send your message for Claude Code"),
@@ -84,7 +87,7 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("⏹ Stop Claude Code", "claudecode", args=("stop",)),
         MenuItem("⏹ Stop Antigravity", "agy", args=("stop",)),
         MenuItem("📖 Read app text", "appread", ask="Send the app name, e.g. Claude"),
-        MenuItem("🛂 Approvals from app windows", "watchperm", ask="Send: claude every 1m for 30m (or antigravity …)"),
+        MenuItem("🛂 Approvals from app windows", "watchperm", ask="Send: claude every 1m for 30m (or codex, antigravity …)"),
         MenuItem("🖱 DeskDive task", "deskdive", ask="Describe what DeskDive should do on screen"),
         MenuItem("🧵 T3 Code", "t3", ask="Send your message for T3 Code"),
         MenuItem("🧰 What's installed", "agents"),

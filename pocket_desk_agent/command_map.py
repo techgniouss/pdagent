@@ -94,7 +94,8 @@ COMMAND_REGISTRY = [
     ("appbuttons", handlers.appbuttons_command, "Tap a desktop app's buttons (needs agent-desktop)"),
     ("appread", handlers.appread_command, "Read the latest text an app shows (needs agent-desktop)"),
     # Coding agents (each needs its own tool installed; /agents shows which)
-    ("agents", handlers.agents_command, "Which coding agents and tools are installed"),
+    ("agents", handlers.agents_command, "What works with Claude, Codex and Antigravity here"),
+    ("appsend", handlers.appsend_command, "Message the Claude, Codex or Antigravity app; reply comes here"),
     ("codex", handlers.codex_command, "Talk to Codex; approvals come as buttons"),
     ("claudecode", handlers.claudecode_command, "Talk to Claude Code; approvals come as buttons"),
     ("agy", handlers.agy_command, "Talk to Antigravity; approvals come as buttons"),

@@ -203,6 +203,7 @@ from pocket_desk_agent.handlers.menu import menu_command  # noqa: F401,E402
 from pocket_desk_agent.handlers.desktop_apps import appbuttons_command, appread_command  # noqa: F401,E402
 from pocket_desk_agent.handlers.agents import (  # noqa: F401,E402
     agents_command,
+    appsend_command,
     agy_command,
     claudecode_command,
     codex_command,
