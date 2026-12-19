@@ -72,6 +72,9 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("💬 Open Claude", "openclaude"),
         MenuItem("📷 Claude screenshot", "claudescreen"),
         MenuItem("🔘 App buttons", "appbuttons", ask="Send the app name, e.g. Claude"),
+        MenuItem("📖 Read an app", "appread", ask="Send the app name, e.g. Codex"),
+        MenuItem("⌨️ Type into an app", "appsend", ask="Send the app name, then the text, e.g. Notepad hello"),
+        MenuItem("🧰 What works here", "agents"),
     )),
     MenuArea("agents", "🤝 Coding agents", (
         MenuItem("💬 Message the Claude app", "appsend", args=("claude",), ask="Send your message for the Claude app"),
