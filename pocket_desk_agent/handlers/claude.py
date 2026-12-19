@@ -348,13 +348,27 @@ def _configure_tesseract():
     return pytesseract
 
 
+CLAUDE_COMPOSER_NAME = "Prompt"
+
+
 def _focus_claude_input_via_agent_desktop() -> bool:
-    """Click Claude's one text field through agent-desktop, when installed."""
+    """Click Claude's composer (the "Prompt" text field) through agent-desktop, when installed."""
     from pocket_desk_agent import agent_desktop
 
     if not agent_desktop.is_available():
         return False
-    fields = agent_desktop.find_elements("Claude", role="textfield", limit=3)
+    # Claude Desktop names its composer "Prompt" (agent-desktop 1.4.1, Windows).
+    # Other text fields (sidebar search, find bar) can be open at the same time,
+    # so match that name first and only fall back to "the one text field".
+    fields = [
+        field
+        for field in agent_desktop.find_elements(
+            "Claude", role="textfield", name=CLAUDE_COMPOSER_NAME, limit=5
+        )
+        if field.name.strip().lower() == CLAUDE_COMPOSER_NAME.lower()
+    ]
+    if not fields:
+        fields = agent_desktop.find_elements("Claude", role="textfield", limit=3)
     if len(fields) != 1:
         return False
     # Headed: the prompt is pasted with the keyboard next, so the composer

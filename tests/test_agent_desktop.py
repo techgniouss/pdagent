@@ -117,6 +117,59 @@ def test_appbuttons_without_agent_desktop_explains_how_to_install(monkeypatch) -
     assert "npm install -g agent-desktop" in msg.replies[0][0]
 
 
+def test_claude_composer_is_found_by_its_name_among_other_text_fields(monkeypatch) -> None:
+    from pocket_desk_agent.handlers import claude
+
+    def fake_find(app, role=None, name=None, limit=5):
+        fields = [
+            agent_desktop.DesktopElement("@s:e1", "Search chats", "textfield"),
+            agent_desktop.DesktopElement("@s:e2", "Prompt", "textfield"),
+        ]
+        return [f for f in fields if name is None or name.lower() in f.name.lower()]
+
+    monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
+    monkeypatch.setattr(agent_desktop, "find_elements", fake_find)
+    monkeypatch.setattr(claude.time, "sleep", lambda _s: None)
+    clicked = []
+    monkeypatch.setattr(agent_desktop, "click", lambda ref, headed=False: (clicked.append((ref, headed)) or (True, "")))
+    assert claude._focus_claude_input_via_agent_desktop() is True
+    assert clicked == [("@s:e2", True)]
+
+
+def test_permission_watcher_looks_past_substring_matches(monkeypatch) -> None:
+    from pocket_desk_agent.handlers import scheduling
+
+    noise = [agent_desktop.DesktopElement(f"@s:n{i}", f"Rerun step {i}", "button") for i in range(10)]
+    real = agent_desktop.DesktopElement("@s:real", "Run", "button")
+    seen_limits = []
+
+    def fake_find(app, role=None, name=None, limit=5):
+        seen_limits.append(limit)
+        return (noise + [real])[:limit] if name == "Run" else []
+
+    monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
+    monkeypatch.setattr(agent_desktop, "find_elements", fake_find)
+    monkeypatch.setattr(agent_desktop, "click", lambda ref, headed=False: (True, ""))
+    assert scheduling._permission_click_via_agent_desktop("antigravity", ["Run"]) == "Run"
+    assert seen_limits and seen_limits[0] > len(noise)
+
+
+def test_appbuttons_leaves_out_the_window_title_bar_buttons(monkeypatch) -> None:
+    names = ["Minimize", "Maximize", "Restore", "Close", "New", "Search"]
+    monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
+    monkeypatch.setattr(
+        agent_desktop, "find_elements",
+        lambda app, role=None, name=None, limit=5: [
+            agent_desktop.DesktopElement(f"@s:e{i}", n, "button") for i, n in enumerate(names)
+        ],
+    )
+    msg = _Msg()
+    update = SimpleNamespace(message=msg, effective_user=SimpleNamespace(id=1))
+    asyncio.run(desktop_apps.appbuttons_command(update, SimpleNamespace(args=["Claude"])))
+    keyboard = msg.replies[0][1]["reply_markup"].inline_keyboard
+    assert [row[0].text for row in keyboard] == ["New", "Search"]
+
+
 def test_scroll_routes_to_the_existing_commands(monkeypatch) -> None:
     routed = []
 

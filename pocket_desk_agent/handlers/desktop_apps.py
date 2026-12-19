@@ -19,6 +19,8 @@ from telegram.ext import ContextTypes
 APPBUTTON_PREFIX = "apb"
 _LIST_TTL_SECS = 300
 _MAX_BUTTONS = 24
+# Window title-bar buttons as agent-desktop names them on Windows.
+_WINDOW_CHROME = frozenset({"minimize", "maximize", "restore", "close"})
 
 
 @dataclass
@@ -60,9 +62,15 @@ async def appbuttons_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     elements = await asyncio.to_thread(
-        agent_desktop.find_elements, app, role="button", limit=_MAX_BUTTONS
+        agent_desktop.find_elements, app, role="button", limit=_MAX_BUTTONS + len(_WINDOW_CHROME)
     )
-    named = [element for element in elements if element.name.strip()]
+    # The title-bar buttons come first in every window and would take four of
+    # the slots; "Close" would also quit the app from a single tap.
+    named = [
+        element
+        for element in elements
+        if element.name.strip() and element.name.strip().lower() not in _WINDOW_CHROME
+    ][:_MAX_BUTTONS]
     if not named:
         await update.message.reply_text(
             f"No buttons found in '{app}'. Check the app is open and the name matches its window "

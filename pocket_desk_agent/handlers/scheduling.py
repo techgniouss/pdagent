@@ -1252,6 +1252,7 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
 
 
 _AGENT_DESKTOP_APP_NAMES = {"claude": "Claude", "antigravity": "Antigravity"}
+_PERMISSION_FIND_LIMIT = 50
 
 
 def _permission_click_via_agent_desktop(target: str, labels: list[str]) -> Optional[str]:
@@ -1269,7 +1270,12 @@ def _permission_click_via_agent_desktop(target: str, labels: list[str]) -> Optio
     candidates = {}
     for label in labels:
         wanted = label.strip().lower()
-        for element in agent_desktop.find_elements(app, role="button", name=label, limit=5):
+        # agent-desktop's --name is a case-insensitive substring match, so
+        # "Run" also hits e.g. "Rerun" or a title containing "run"; a small
+        # limit could cut the real button off before the filter below sees it.
+        for element in agent_desktop.find_elements(
+            app, role="button", name=label, limit=_PERMISSION_FIND_LIMIT
+        ):
             name = element.name.strip().lower()
             if name == wanted or name.startswith(wanted + " "):
                 candidates[element.ref] = element
