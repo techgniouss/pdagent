@@ -218,7 +218,7 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `VSCODE_PATH` / `ANTIGRAVITY_PATH` / `CLAUDE_DESKTOP_PATH` | No | auto-discovered | Full path to the app's `.exe` when it isn't found automatically |
 | `AGENT_DESKTOP_ENABLED` | No | `auto` | Use the optional agent-desktop CLI when installed; `false` never uses it |
 | `AGENT_DESKTOP_PATH` | No | auto-discovered | Full path to `agent-desktop.exe` |
-| `REMOTE_DEFAULT_FPS` | No | `10` | Default stream frame rate (clamped 2–20) |
+| `REMOTE_DEFAULT_FPS` | No | `10` | Default stream frame rate (clamped 2–30) |
 | `REMOTE_JPEG_QUALITY` | No | `60` | Default JPEG quality (clamped 30–85) |
 | `REMOTE_MAX_WIDTH` | No | `1280` | Max downscale width for desktop frames (640–1920) |
 | `CLOUDFLARED_PATH` | No | auto-discovered | Override path to the `cloudflared` binary used by `/remote` |

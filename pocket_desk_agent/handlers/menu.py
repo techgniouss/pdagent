@@ -245,8 +245,13 @@ async def _run_command(
     user: Any,
     chat: Any,
     context: ContextTypes.DEFAULT_TYPE,
+    raw_args: Optional[str] = None,
 ) -> None:
-    """Run a registered command as if the user had typed ``/command args``."""
+    """Run a registered command as if the user had typed ``/command args``.
+
+    ``raw_args`` is the argument text exactly as typed; commands that read the
+    message text (not ``context.args``) then keep newlines and spacing.
+    """
     from pocket_desk_agent.rate_limiter import rate_limiter
 
     handler = _handler_for(command)
@@ -257,7 +262,8 @@ async def _run_command(
         await message.reply_text(f"⏳ Rate limited — please wait before using /{command} again.")
         return
 
-    line = "/" + command + (" " + " ".join(args) if args else "")
+    arg_text = raw_args if raw_args is not None else " ".join(args)
+    line = "/" + command + (" " + arg_text if arg_text else "")
     proxy_update = SimpleNamespace(
         message=_MessageProxy(message, line),
         effective_message=_MessageProxy(message, line),
@@ -346,5 +352,6 @@ async def consume_menu_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         user=update.effective_user,
         chat=update.effective_chat,
         context=context,
+        raw_args=" ".join(prefix_args + [text]),
     )
     return True

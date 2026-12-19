@@ -99,17 +99,10 @@ async def handle_list_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             callback_query=None,
         )
         await execute_custom_command(proxy, context, item)
-    elif action == "cd":
-        await query.edit_message_text(
-            f"Delete the saved command /{item}? This can't be undone.",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🗑 Yes, delete", callback_data=f"{LIST_PREFIX}:cy:{raw_index}"),
-                InlineKeyboardButton("❌ Keep it", callback_data=f"{LIST_PREFIX}:cn:{raw_index}"),
-            ]]),
-        )
-    elif action == "cy":
+    elif action in ("cd", "cy"):
+        # /deletecommand asks for confirmation itself; asking here too meant
+        # two questions, and the list stopped working even after a Cancel.
         await run("deletecommand", [item])
-        _lists.pop((user_id, "cmd"), None)
     elif action == "cn":
         await query.edit_message_text(f"Kept /{item}.")
     elif action == "tc":

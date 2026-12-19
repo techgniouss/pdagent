@@ -115,19 +115,24 @@ class InputDispatcher:
 
         etype = str(event.get("type", "")).lower()
 
-        if etype == "ping":
-            return self._pong(event)
-        if etype == "config":
-            self.session.update_config(
-                fps=event.get("fps"),
-                quality=event.get("quality"),
-                max_width=event.get("width"),
-                monitor=event.get("monitor"),
-            )
-            self.session.touch()
-            return self._pong(event) if event.get("monitor") is not None else None
-        if etype == "clipboard_get":
-            return self._clipboard_get()
+        try:
+            if etype == "ping":
+                return self._pong(event)
+            if etype == "config":
+                self.session.update_config(
+                    fps=event.get("fps"),
+                    quality=event.get("quality"),
+                    max_width=event.get("width"),
+                    monitor=event.get("monitor"),
+                )
+                self.session.touch()
+                return self._pong(event) if event.get("monitor") is not None else None
+            if etype == "clipboard_get":
+                return self._clipboard_get()
+        except Exception as exc:
+            # A malformed value (e.g. fps "abc") must not end the input loop.
+            logger.debug("[remote] %s event ignored: %s", etype, exc)
+            return None
 
         try:
             import pyautogui  # type: ignore

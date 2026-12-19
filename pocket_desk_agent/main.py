@@ -376,6 +376,18 @@ async def scheduler_loop(application: Application):
                     await _skip_missed_task(application, registry, task, lateness)
                     continue
 
+                if task.user_id not in Config.AUTHORIZED_USER_IDS:
+                    # Its owner was removed from AUTHORIZED_USER_IDS: stop the
+                    # task for good and send that user nothing.
+                    logger.warning(
+                        "Stopping scheduled task %s: owner %s is no longer authorized",
+                        task.id,
+                        task.user_id,
+                    )
+                    registry.update_task_status(task.id, "failed", "owner no longer authorized")
+                    cleanup_scheduled_task_artifacts(task)
+                    continue
+
                 logger.info(f"🚀 Executing scheduled task {task.id}: {task.command}")
                 
                 # Execute the task. An exception must still finalize the run,

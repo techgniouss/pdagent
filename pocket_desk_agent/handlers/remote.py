@@ -445,8 +445,13 @@ async def handle_install_cloudflared_callback(update: Update, context: ContextTy
     )
 
     success, message = await start_remote_session(user_id, chat_id, context.bot)
+    # Telegram accepts Web App buttons in private chats only.
+    chat = getattr(query.message, "chat", None) if query.message else None
+    is_private = getattr(chat, "type", "private") == "private"
     await context.bot.send_message(
-        chat_id=chat_id, text=message, reply_markup=mini_app_markup(user_id) if success else None
+        chat_id=chat_id,
+        text=message,
+        reply_markup=mini_app_markup(user_id) if success and is_private else None,
     )
     if not success:
         logger.info(

@@ -160,7 +160,7 @@ async def openclaude_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     await update.message.reply_text("🚀 Opening Claude desktop app...")
-    window, message = await asyncio.to_thread(launch_claude_desktop)
+    window, message = await asyncio.to_thread(open_claude_in_front)
     await update.message.reply_text(("✅ " if window else "❌ ") + message)
 
 
@@ -225,22 +225,35 @@ def find_claude_window():
         return None
 
 
-def ensure_claude_open():
-    """Ensure Claude desktop is open, visible, and return the window (or None)."""
-    if not PYWINAUTO_AVAILABLE or platform.system() != "Windows":
-        return find_claude_window()
-    window, message = launch_claude_desktop()
-    if window is None:
-        logger.error(message)
-        return None
+def _bring_to_front(window) -> bool:
+    """Restore a minimized Claude window and activate it. Returns success."""
     try:
         if window.isMinimized:
             window.restore()
             time.sleep(0.5)
         window.activate()
         time.sleep(0.3)
+        return True
     except Exception as e:
         logger.error(f"Error restoring/activating window: {e}")
+        return False
+
+
+def open_claude_in_front():
+    """Open Claude desktop if needed and bring it to the front: (window, message)."""
+    window, message = launch_claude_desktop()
+    if window is not None and not _bring_to_front(window):
+        message = "Claude desktop is open, but Windows didn't let me bring it to the front."
+    return window, message
+
+
+def ensure_claude_open():
+    """Ensure Claude desktop is open, visible, and return the window (or None)."""
+    if not PYWINAUTO_AVAILABLE or platform.system() != "Windows":
+        return find_claude_window()
+    window, message = open_claude_in_front()
+    if window is None:
+        logger.error(message)
     return window
 
 

@@ -145,9 +145,9 @@ async def frame_iter(session: RemoteSession) -> AsyncIterator[bytes]:
     while not session.torn_down:
         target_interval = 1.0 / max(2, session.fps)
         next_t = loop.time() + target_interval
-        # A new monitor, quality or width must show at once, even if the
+        # A new monitor, chosen quality or width must show at once, even if the
         # pixels on screen did not change.
-        settings = (session.monitor_index, session.quality, session.max_width)
+        settings = (session.monitor_index, session.target_quality, session.max_width)
         force_keyframe = (
             last_hash is None
             or settings != last_settings

@@ -218,10 +218,13 @@ def safe_command(func):
         message = getattr(update, "message", None)
         text = getattr(message, "text", None) if message is not None else None
         is_command = isinstance(text, str) and text.startswith("/") and func.__name__ != "handle_message"
-        if is_command:
+        # A button tap abandons a waiting prompt too; a button that asks for
+        # input sets a fresh one while it runs.
+        if is_command or getattr(update, "callback_query", None) is not None:
             from pocket_desk_agent.handlers.menu import pending_menu_input
 
             pending_menu_input.pop(user_id, None)
+        if is_command:
 
             # 👀 on the command right away, so the user sees it arrived even
             # when the work takes a while (a standard, non-Premium reaction).
