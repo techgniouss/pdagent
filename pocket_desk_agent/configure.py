@@ -93,6 +93,10 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("credentials", "default", "qubo_username"):        "QUBO_USERNAME",
     ("credentials", "default", "qubo_password"):        "QUBO_PASSWORD",
     ("credentials", "default", "nvidia_api_key"):       "NVIDIA_API_KEY",
+    ("credentials", "default", "local_ai_api_key"):     "LOCAL_AI_API_KEY",
+    ("credentials", "default", "openrouter_api_key"):   "PDAGENT_OPENROUTER_API_KEY",
+    ("credentials", "default", "openai_api_key"):       "PDAGENT_OPENAI_API_KEY",
+    ("credentials", "default", "anthropic_api_key"):    "PDAGENT_ANTHROPIC_API_KEY",
     # config [bot] section
     ("config", "bot", "authorized_user_ids"):   "AUTHORIZED_USER_IDS",
     ("config", "bot", "telegram_bot_username"): "TELEGRAM_BOT_USERNAME",
@@ -104,6 +108,15 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("config", "bot", "nvidia_vision_model"):   "NVIDIA_VISION_MODEL",
     ("config", "bot", "nvidia_base_url"):       "NVIDIA_BASE_URL",
     ("config", "bot", "ai_provider_order"):     "AI_PROVIDER_ORDER",
+    ("config", "bot", "local_ai_base_url"):     "LOCAL_AI_BASE_URL",
+    ("config", "bot", "local_ai_model"):        "LOCAL_AI_MODEL",
+    ("config", "bot", "local_ai_vision_model"): "LOCAL_AI_VISION_MODEL",
+    ("config", "bot", "openrouter_model"):      "PDAGENT_OPENROUTER_MODEL",
+    ("config", "bot", "openrouter_base_url"):   "PDAGENT_OPENROUTER_BASE_URL",
+    ("config", "bot", "openai_model"):          "PDAGENT_OPENAI_MODEL",
+    ("config", "bot", "openai_base_url"):       "PDAGENT_OPENAI_BASE_URL",
+    ("config", "bot", "anthropic_model"):       "PDAGENT_ANTHROPIC_MODEL",
+    ("config", "bot", "anthropic_base_url"):    "PDAGENT_ANTHROPIC_BASE_URL",
     ("config", "bot", "max_tokens_per_request"): "MAX_TOKENS_PER_REQUEST",
     ("config", "bot", "system_prompt"):         "SYSTEM_PROMPT",
     ("config", "bot", "google_project_id"):     "GOOGLE_PROJECT_ID",
@@ -206,7 +219,7 @@ def _validate_allowed_users(raw: str) -> str | None:
     return None
 
 
-_VALID_AI_PROVIDER_TOKENS = ("gemini", "nvidia")
+_VALID_AI_PROVIDER_TOKENS = ("gemini", "nvidia", "local", "openrouter", "openai", "anthropic")
 
 
 def _validate_provider_order(raw: str) -> str | None:
@@ -595,6 +608,37 @@ def _run_full_wizard() -> None:
             "Telegram, or the NVIDIA_API_KEY env var."
         )
 
+    print("\n  Optional: your own AI model (Ollama, LM Studio or any OpenAI-compatible server)")
+    print("  Lets the bot use a model you run yourself, with no Gemini or NVIDIA account.")
+    local_ai_base_url = ""
+    local_ai_model = ""
+    local_ai_api_key = ""
+    if input("  Configure now? [y/N]: ").strip().lower() in ("y", "yes"):
+        from pocket_desk_agent import ai_providers as local_ai
+
+        while True:
+            local_ai_base_url = _prompt_optional(
+                "Server address", hint="Ollama: http://localhost:11434/v1, LM Studio: http://localhost:1234/v1",
+                default=local_ai.DEFAULT_BASE_URL,
+            )
+            error = local_ai.validate_base_url(local_ai_base_url)
+            if not error:
+                break
+            print(f"  Error: {error}")
+        local_ai_base_url = local_ai.normalize_base_url(local_ai_base_url)
+        found, error = local_ai.list_models(local_ai_base_url)
+        if found:
+            print("  Models on that server: " + ", ".join(found[:15]))
+        elif error:
+            print(f"  Couldn't list models there ({error}). You can still type the name.")
+        local_ai_model = _prompt_optional("Model name", hint="e.g. qwen3.8:27b", default=found[0] if found else "")
+        local_ai_api_key = _prompt_optional("API key", hint="Only if the server needs one", default="", secret=True)
+        if local_ai_model:
+            ai_provider_order += ",local"
+    else:
+        print("  Skipped. Set it later with 'pdagent configure' or /aimodel local in Telegram.")
+    print("  OpenAI, Claude and OpenRouter keys can be added later with 'pdagent configure' or /aimodel.")
+
     # ------------------------------------------------------------------
     # [3/3] Optional Settings
     # ------------------------------------------------------------------
@@ -678,6 +722,7 @@ def _run_full_wizard() -> None:
         "qubo_username": smart_plug_fields["qubo_username"],
         "qubo_password": smart_plug_fields["qubo_password"],
         "nvidia_api_key": nvidia_api_key,
+        "local_ai_api_key": local_ai_api_key,
     }
     _write_credentials_file(cred_parser)
 
@@ -698,6 +743,8 @@ def _run_full_wizard() -> None:
         "gemini_model": DEFAULT_GEMINI_MODEL,
         "nvidia_model": DEFAULT_NVIDIA_MODEL,
         "ai_provider_order": ai_provider_order,
+        "local_ai_base_url": local_ai_base_url,
+        "local_ai_model": local_ai_model,
         "max_tokens_per_request": "8000",
         "system_prompt": "",
         "google_project_id": "",
@@ -1155,7 +1202,7 @@ def _update_nvidia_fallback(
     while True:
         new_order_raw = _prompt_optional(
             "New Provider Order",
-            hint="Comma-separated: gemini,nvidia or nvidia,gemini",
+            hint="Comma-separated, e.g. gemini,nvidia,local or local,gemini",
             default=current_order,
         )
         error = _validate_provider_order(new_order_raw)
@@ -1171,6 +1218,88 @@ def _update_nvidia_fallback(
     _write_parsers(cred_parser, cfg_parser)
 
 
+def _update_local_model(
+    cred_parser: configparser.ConfigParser,
+    cfg_parser: configparser.ConfigParser,
+) -> None:
+    """Point the bot at your own model on any OpenAI-compatible server."""
+    from pocket_desk_agent import ai_providers as local_ai
+
+    current_url = cfg_parser.get("bot", "local_ai_base_url", fallback=local_ai.DEFAULT_BASE_URL)
+    current_model = cfg_parser.get("bot", "local_ai_model", fallback="")
+    current_key = cred_parser.get("default", "local_ai_api_key", fallback="")
+    print("\n  Your own model: any server that speaks the OpenAI chat format, such as")
+    print("  Ollama (http://localhost:11434/v1) or LM Studio (http://localhost:1234/v1).")
+    print(f"  Current address : {current_url}")
+    print(f"  Current model   : {current_model or '(not set)'}")
+    print(f"  Current API key : {_mask(current_key) if current_key else '(none)'}")
+    while True:
+        url = _prompt_optional("Server address", hint="Enter to keep current", default=current_url)
+        error = local_ai.validate_base_url(url)
+        if error:
+            print(f"  Error: {error}")
+            continue
+        break
+    url = local_ai.normalize_base_url(url)
+    found, error = local_ai.list_models(url, current_key)
+    if found:
+        print("  Models on that server: " + ", ".join(found[:15]))
+    elif error:
+        print(f"  Couldn't list models there ({error}). You can still type the name.")
+    model = _prompt_optional("Model name", hint="e.g. qwen3.8:27b. Empty turns it off.", default=current_model)
+    key = _prompt_optional("API key", hint="Only if the server needs one. Enter to keep current.", default=current_key, secret=True)
+    if not cred_parser.has_section("default"):
+        cred_parser["default"] = {}
+    cfg_parser["bot"]["local_ai_base_url"] = url
+    cfg_parser["bot"]["local_ai_model"] = model.strip()
+    cred_parser["default"]["local_ai_api_key"] = key.strip()
+    order = [p.strip() for p in cfg_parser.get("bot", "ai_provider_order", fallback="gemini,nvidia").split(",") if p.strip()]
+    if model.strip() and "local" not in order:
+        order.append("local")
+        cfg_parser["bot"]["ai_provider_order"] = ",".join(order)
+        print("  Added 'local' to the end of the provider order; change it with /aiprovider.")
+    _write_parsers(cred_parser, cfg_parser)
+
+
+def _update_cloud_providers(
+    cred_parser: configparser.ConfigParser,
+    cfg_parser: configparser.ConfigParser,
+) -> None:
+    """Set the API key and model for OpenAI, Claude or OpenRouter."""
+    from pocket_desk_agent import ai_providers
+
+    choices = ["openai", "anthropic", "openrouter"]
+    for i, provider in enumerate(choices, start=1):
+        spec = ai_providers.PROVIDERS[provider]
+        has_key = bool(cred_parser.get("default", f"{spec.ini_prefix}_api_key", fallback=""))
+        print(f"  {i}) {spec.label}{' (key saved)' if has_key else ''}")
+    picked = input("  Which one? [1-3, Enter to cancel]: ").strip()
+    if picked not in ("1", "2", "3"):
+        return
+    provider = choices[int(picked) - 1]
+    spec = ai_providers.PROVIDERS[provider]
+    current_key = cred_parser.get("default", f"{spec.ini_prefix}_api_key", fallback="")
+    current_model = cfg_parser.get("bot", f"{spec.ini_prefix}_model", fallback=spec.default_model)
+    key = _prompt_optional(
+        f"{spec.label} API key", hint=f"Get one at {spec.key_url}. Enter to keep current; '-' removes it.",
+        default=current_key, secret=True,
+    )
+    key = "" if key.strip() == "-" else key.strip()
+    model = _prompt_optional(f"{spec.label} model", hint=f"e.g. {spec.default_model}", default=current_model)
+    if not cred_parser.has_section("default"):
+        cred_parser["default"] = {}
+    cred_parser["default"][f"{spec.ini_prefix}_api_key"] = key
+    cfg_parser["bot"][f"{spec.ini_prefix}_model"] = model.strip()
+    order = [p.strip() for p in cfg_parser.get("bot", "ai_provider_order", fallback="gemini,nvidia,local").split(",") if p.strip()]
+    if key and provider not in order:
+        order.append(provider)
+        print(f"  Added '{provider}' to the end of the provider order; change it with /aiprovider.")
+    if not key:
+        order = [p for p in order if p != provider]
+    cfg_parser["bot"]["ai_provider_order"] = ",".join(order) or "gemini"
+    _write_parsers(cred_parser, cfg_parser)
+
+
 # Menu items: (label shown to user, handler function)
 _SELECTIVE_MENU: list[tuple[str, object]] = [
     ("Authorized User IDs        — who can control this bot", _update_authorized_user_ids),
@@ -1178,6 +1307,8 @@ _SELECTIVE_MENU: list[tuple[str, object]] = [
     ("Telegram Bot Token         — bot credential from @BotFather", _update_bot_token),
     ("Gemini Auth Mode           — OAuth vs API key", _update_gemini_auth),
     ("NVIDIA AI Fallback         — API key, model, and provider order", _update_nvidia_fallback),
+    ("Your Own / Local AI Model  — Ollama, LM Studio or any OpenAI-compatible server", _update_local_model),
+    ("OpenAI, Claude, OpenRouter — API key and model", _update_cloud_providers),
     ("Telegram Bot Username      — your bot's @username", _update_bot_username),
     ("Default Projects Directory — used by /build, /getapk, /claudecli and similar", _update_projects_directory),
     ("Dropbox Access Token       — for large file uploads", _update_dropbox_token),

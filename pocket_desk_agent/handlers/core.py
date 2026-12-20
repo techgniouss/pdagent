@@ -281,7 +281,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(status_text.replace("*", "").replace("`", ""))
 
 
-_VALID_AI_PROVIDER_TOKENS = ("gemini", "nvidia")
+_VALID_AI_PROVIDER_TOKENS = ("gemini", "nvidia", "local", "openrouter", "openai", "anthropic")
 
 
 async def aiprovider_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -301,18 +301,22 @@ async def aiprovider_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text(
             "🤖 *Current AI provider order:*\n\n"
             + "\n".join(lines)
-            + "\n\nTo change it: `/aiprovider nvidia,gemini`",
+            + "\n\nTo change it: `/aiprovider local,gemini`\n"
+            "Set up providers with /aimodel (OpenAI, Claude, OpenRouter, NVIDIA, your own model).",
             parse_mode="Markdown",
         )
         return
 
-    raw_tokens = [t.strip().lower() for chunk in context.args for t in chunk.split(",") if t.strip()]
+    raw_tokens = [
+        {"claude": "anthropic", "ollama": "local", "chatgpt": "openai"}.get(t.strip().lower(), t.strip().lower())
+        for chunk in context.args for t in chunk.split(",") if t.strip()
+    ]
     invalid = [t for t in raw_tokens if t not in _VALID_AI_PROVIDER_TOKENS]
     if invalid or not raw_tokens:
         await update.message.reply_text(
             f"❌ Invalid provider(s): {', '.join(invalid) or '(none given)'}.\n\n"
             f"Valid providers: {', '.join(_VALID_AI_PROVIDER_TOKENS)}.\n"
-            "Example: `/aiprovider nvidia,gemini`",
+            "Example: `/aiprovider local,gemini`",
             parse_mode="Markdown",
         )
         return

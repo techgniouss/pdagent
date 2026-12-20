@@ -130,8 +130,8 @@ def _backend(key: str):
 
 
 _INSTALL = {
-    CODEX: "Codex isn't installed on this PC. Install the Codex CLI (npm install -g @openai/codex), sign in once with: codex, then try again.",
-    CLAUDE: "Claude Code control needs the Claude Agent SDK on this PC: pip install claude-agent-sdk, and sign in once with: claude. Or use /claudecode remote with Claude Code installed.",
+    CODEX: "Codex isn't installed on this PC. Install the Codex CLI (npm install -g @openai/codex), sign in from here with /codex login, then try again.",
+    CLAUDE: "Claude Code control needs the Claude Agent SDK on this PC: pip install claude-agent-sdk, and sign in from here with /claudecode login. Or use /claudecode remote with Claude Code installed.",
     AGY: "The Antigravity CLI (agy) isn't installed on this PC. Install it from antigravity.google, sign in once with: agy, then try again.",
 }
 
@@ -344,6 +344,13 @@ async def _agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE, key
     sub = args[0].lower() if args else ""
     if key == CLAUDE and sub == "remote":
         await _claude_remote(update, stop=len(args) > 1 and args[1].lower() == "stop")
+        return
+    if key in (CODEX, CLAUDE) and sub == "login" and len(args) == 1:
+        from pocket_desk_agent.handlers import ai_models
+
+        ai_models._bot_for_announce = context.bot
+        text, markup = await ai_models.start_subscription_signin(update.effective_user.id, "codex" if key == CODEX else "claude")
+        await update.message.reply_text(text, reply_markup=markup)
         return
     if not _available(key):
         await update.message.reply_text(await asyncio.to_thread(_missing_message, key))

@@ -11,7 +11,8 @@ def test_nvidia_defaults(monkeypatch) -> None:
     assert config.Config.NVIDIA_API_KEY == ""
     assert config.Config.NVIDIA_BASE_URL == "https://integrate.api.nvidia.com/v1"
     assert config.Config.NVIDIA_MODEL == "nvidia/nemotron-3-super-120b-a12b"
-    assert config.Config.AI_PROVIDER_ORDER == ["gemini", "nvidia"]
+    # "local" is tried only once a local model is set.
+    assert config.Config.AI_PROVIDER_ORDER == ["gemini", "nvidia", "local"]
 
 
 def test_ai_provider_order_parses_valid_csv(monkeypatch) -> None:
@@ -29,7 +30,7 @@ def test_ai_provider_order_drops_unknown_tokens(monkeypatch) -> None:
 def test_ai_provider_order_falls_back_when_empty_after_filtering(monkeypatch) -> None:
     monkeypatch.setenv("AI_PROVIDER_ORDER", "bogus,also_bogus")
     config.Config.load()
-    assert config.Config.AI_PROVIDER_ORDER == ["gemini", "nvidia"]
+    assert config.Config.AI_PROVIDER_ORDER == ["gemini", "nvidia", "local"]
 
 
 def test_ini_env_map_covers_nvidia_fields() -> None:

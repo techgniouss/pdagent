@@ -10,6 +10,7 @@ COMMAND_REGISTRY = [
     ("help", handlers.help_command, "Show help menu"),
     ("status", handlers.status_command, "Check session status"),
     ("aiprovider", handlers.aiprovider_command, "View or set AI provider fallback order"),
+    ("aimodel", handlers.aimodel_command, "Use OpenAI, Claude, OpenRouter, NVIDIA or your own model"),
     ("login", handlers.login_command, "Get login link"),
     ("authcode", handlers.authcode_command, "Enter auth code"),
     ("checkauth", handlers.checkauth_command, "Check auth status"),

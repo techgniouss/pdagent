@@ -150,6 +150,7 @@ AREAS: tuple[MenuArea, ...] = (
     MenuArea("account", "🔐 AI & account", (
         MenuItem("🆕 New AI chat", "new"),
         MenuItem("✨ Improve a prompt", "enhance", ask="Send the prompt to improve"),
+        MenuItem("🧠 AI models and keys", "aimodel"),
         MenuItem("🔀 AI provider order", "aiprovider"),
         MenuItem("🔑 Sign in", "login"),
         MenuItem("✅ Sign-in status", "checkauth"),

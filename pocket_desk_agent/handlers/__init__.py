@@ -217,3 +217,4 @@ from pocket_desk_agent.handlers.shortcuts import (  # noqa: F401,E402
     watch_command,
     recipe_command,
 )
+from pocket_desk_agent.handlers.ai_models import aimodel_command  # noqa: F401,E402
