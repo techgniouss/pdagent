@@ -25,6 +25,8 @@ _SECRET_PATTERNS = (
     # Google OAuth access and refresh tokens
     re.compile(r"\bya29\.[0-9A-Za-z._-]{20,}"),
     re.compile(r"\b1//[0-9A-Za-z_-]{20,}"),
+    # Cloudflare tunnel tokens and JWTs (base64 JSON starting {"a or {"al)
+    re.compile(r"\beyJh[A-Za-z0-9+/=_-]{60,}"),
     # x-api-key header values
     re.compile(r"(?i)(x-api-key['\"]?\s*[:=]\s*['\"]?)[^\s'\",}]+"),
     # Authorization headers / bearer tokens

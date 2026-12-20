@@ -114,6 +114,9 @@ def _parse_provider_order(raw_value: str) -> list[str]:
 _load_config_files()
 
 
+REMOTE_TUNNEL_MODES = ("quick", "cloudflare", "tailscale", "tailscale-private")
+
+
 class Config:
     """Bot configuration.
 
@@ -172,6 +175,22 @@ class Config:
     REMOTE_JPEG_QUALITY: int = 60
     REMOTE_MAX_WIDTH: int = 1280
     CLOUDFLARED_PATH: str = ""
+    # How the phone reaches the PC: "quick" (a new trycloudflare.com link each
+    # time, the default), "cloudflare" (your own Cloudflare Tunnel and fixed
+    # address), "tailscale" (Tailscale Funnel) or "tailscale-private" (only
+    # devices on your tailnet).
+    REMOTE_TUNNEL: str = "quick"
+    REMOTE_PUBLIC_URL: str = ""
+    CLOUDFLARE_TUNNEL_TOKEN: str = ""
+    TAILSCALE_PATH: str = ""
+    # Local port for the viewer; 0 picks a free one. A Cloudflare Tunnel needs
+    # a fixed port (8765 when this is 0).
+    REMOTE_PORT: int = 0
+    # A "Remote" button by the chat box while a session runs.
+    REMOTE_MENU_BUTTON: bool = True
+    # "mss" (default) or "dxcam" (faster on Windows when installed).
+    REMOTE_CAPTURE: str = "mss"
+    REMOTE_UPLOAD_MAX_MB: int = 100
 
     # ── Qubo smart plug (/qubo, /autobattery) ───────────────────────
     QUBO_USERNAME: str = ""
@@ -348,6 +367,25 @@ class Config:
         except ValueError:
             cls.REMOTE_MAX_WIDTH = 1280
         cls.CLOUDFLARED_PATH = os.getenv("CLOUDFLARED_PATH", "").strip()
+        tunnel = os.getenv("REMOTE_TUNNEL", "quick").strip().lower()
+        cls.REMOTE_TUNNEL = tunnel if tunnel in REMOTE_TUNNEL_MODES else "quick"
+        cls.REMOTE_PUBLIC_URL = os.getenv("REMOTE_PUBLIC_URL", "").strip().rstrip("/")
+        cls.CLOUDFLARE_TUNNEL_TOKEN = os.getenv("PDAGENT_CLOUDFLARE_TUNNEL_TOKEN", "").strip()
+        cls.TAILSCALE_PATH = os.getenv("TAILSCALE_PATH", "").strip()
+        try:
+            port = int(os.getenv("REMOTE_PORT", "0"))
+            cls.REMOTE_PORT = port if 1024 <= port <= 65535 else 0
+        except ValueError:
+            cls.REMOTE_PORT = 0
+        cls.REMOTE_MENU_BUTTON = (
+            os.getenv("REMOTE_MENU_BUTTON", "true").strip().lower() != "false"
+        )
+        capture_mode = os.getenv("REMOTE_CAPTURE", "mss").strip().lower()
+        cls.REMOTE_CAPTURE = capture_mode if capture_mode in ("mss", "dxcam") else "mss"
+        try:
+            cls.REMOTE_UPLOAD_MAX_MB = max(1, min(2048, int(os.getenv("REMOTE_UPLOAD_MAX_MB", "100"))))
+        except ValueError:
+            cls.REMOTE_UPLOAD_MAX_MB = 100
 
         # ── Qubo smart plug (/qubo, /autobattery) ──────────────────
         cls.QUBO_USERNAME = os.getenv("QUBO_USERNAME", "").strip()

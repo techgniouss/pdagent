@@ -75,6 +75,15 @@ Open `/remote` on the phone (once in the browser, once with "Open inside Telegra
 10. **Lock the phone for a minute:** the PC stops sending frames (CPU falls); unlock and the picture is back within a second.
 11. **End:** asks once; the page says ended, does not reconnect, and the link no longer opens. `/remote` gives a fresh link.
 12. **Settings:** set 30 fps and 1920 px on Wi-Fi; reopen the viewer and the settings are kept.
+13. **Buttons:** under the message, New link gives a link that opens once; Status shows no old link; Stop ends it. While it runs, the Remote button next to the message box opens the viewer; after Stop the bot's usual button is back.
+14. **Changed parts:** with typing in Notepad, the KB figure stays small (a few KB); scrolling a long page still looks right, with no stale strips.
+15. **Apps:** the list shows your open apps; tapping one brings it to the front. "Show only the app in front" crops to it and taps land in the right place; switching apps follows.
+16. **Blocked taps:** open Registry Editor (admin) with the bot not running as admin: the red note names it. Lock the PC (Win+L): the note says the PC is locked.
+17. **Files:** list a folder, Download a file (browser and inside Telegram), Send to my chat, Add from phone (a photo), and check a .exe can't be sent.
+18. **More keys:** F5 refreshes a browser, Snap ← / → snap a window, Task Mgr opens Task Manager, Close app closes Notepad.
+19. **Sound (after `pip install soundcard`):** Sound plays a YouTube video's audio on the phone within about a second; Sound off stops it. Without the add-on the viewer says what to install.
+20. **Fixed link:** in `/remote setup` choose your Cloudflare tunnel (token and address) and check `/remote` opens at your address; then Tailscale Funnel; then back to Quick link.
+21. **dxcam (optional):** with `REMOTE_CAPTURE=dxcam` and `pip install dxcam`, the picture works and capture_ms in the log is lower.
 
 ## 6. Coding agents and approvals (PR: app control)
 

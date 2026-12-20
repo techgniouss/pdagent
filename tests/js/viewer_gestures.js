@@ -11,6 +11,7 @@ function check(name, cond, extra) { if (cond) console.log('ok   ' + name); else 
 async function makePage() {
   const sockets = [];
   const draws = [];
+  const fetches = [];
   const dom = new JSDOM(html, {
     url: 'https://example.trycloudflare.com/?t=x', runScripts: 'dangerously', pretendToBeVisual: true,
     beforeParse(w) {
@@ -18,6 +19,12 @@ async function makePage() {
       w.HTMLElement.prototype.getBoundingClientRect = function(){ return {left:0, top:0, width:400, height:225, right:400, bottom:225}; };
       w.createImageBitmap = () => Promise.resolve({width:1280, height:720, close(){}});
       w.confirm = () => true;
+      w.fetch = (url, opts) => {
+        fetches.push([url, opts || {}]);
+        let body = {ok:true, message:'Sent'};
+        if (String(url).startsWith('/files')) body = {ok:true, path:'C:\\work', parent:'', dirs:[{name:'sub', path:'C:\\work\\sub'}], files:[{name:'a.txt', path:'C:\\work\\a.txt', size:10, blocked:false}, {name:'x.exe', path:'C:\\work\\x.exe', size:5, blocked:true}]};
+        return Promise.resolve({json: () => Promise.resolve(body)});
+      };
       w.WebSocket = class { constructor(url){ this.url=url; this.sent=[]; this.readyState=0; sockets.push(this); setTimeout(()=>{ this.readyState=1; this.onopen && this.onopen(); },0);} send(d){ this.sent.push(JSON.parse(d)); } close(){ this.readyState=3; this.closed=true; setTimeout(()=>this.onclose && this.onclose(),0);} };
     }
   });
@@ -32,7 +39,7 @@ async function makePage() {
     ev.changedTouches = list;
     el.dispatchEvent(ev);
   }
-  return {w, d, sockets, draws, input, video, touch};
+  return {w, d, sockets, draws, fetches, input, video, touch};
 }
 const sentTypes = (s, from) => s.sent.slice(from).filter(m => m.type !== 'ping' && m.type !== 'config');
 
@@ -174,6 +181,68 @@ const sentTypes = (s, from) => s.sent.slice(from).filter(m => m.type !== 'ping' 
   ev = sentTypes(input(), n).map(m=>m.type + (m.x!==undefined?'@xy':''));
   check('touchpad long-press then move drags from the pointer', ev[0]==='down' && ev.includes('relmove') && ev[ev.length-1]==='up', ev);
   d.getElementById('mouseBtn').click();
+
+  // a frame with only the changed parts paints them where they belong
+  function patch(width, height, x, y) {
+    const buf = new ArrayBuffer(10 + 12 + 4), v = new DataView(buf);
+    [80, 68, 84, 49].forEach((b, i) => v.setUint8(i, b));
+    v.setUint16(4, 1); v.setUint16(6, width); v.setUint16(8, height);
+    v.setUint16(10, x); v.setUint16(12, y); v.setUint16(14, 64); v.setUint16(16, 64); v.setUint32(18, 4);
+    return buf;
+  }
+  p.draws.length = 0;
+  p.video().onmessage({data: patch(1280, 720, 64, 128)});
+  await sleep(30);
+  check('changed part is painted at its place', p.draws.some(a => a.length === 3 && a[1] === 64 && a[2] === 128), p.draws.map(a => a.length));
+  n = input().sent.length;
+  p.video().onmessage({data: patch(100, 50, 0, 0)});
+  await sleep(30);
+  check('a part for another picture size asks for a whole picture', input().sent.slice(n).some(m => m.type === 'keyframe'));
+
+  // apps
+  n = input().sent.length;
+  d.getElementById('appsBtn').click();
+  check('apps panel asks the PC for its apps', input().sent.slice(n).some(m => m.type === 'windows') && d.getElementById('appsPanel').classList.contains('show'));
+  input().onmessage({data: JSON.stringify({type:'windows', items:[{id:42, title:'<b>Mail</b>', active:false, minimized:true}]})});
+  const appButton = d.querySelector('#appsList button');
+  check('app titles are shown as text', appButton && appButton.textContent.indexOf('<b>Mail</b>') === 0 && !d.querySelector('#appsList b'));
+  n = input().sent.length;
+  appButton.click();
+  check('tapping an app switches to it', input().sent.slice(n).some(m => m.type === 'focus_window' && m.id === 42));
+  n = input().sent.length;
+  d.getElementById('appsBtn').click(); d.getElementById('appViewBtn').click();
+  check('window view is asked for', input().sent.slice(n).some(m => m.type === 'config' && m.window === true));
+  input().onmessage({data: JSON.stringify({type:'pong', t:1, stats:{}, monitor:1, monitors:1, screen:[800,600], view:'window', title:'Notepad', blocked:{reason:'admin', app:'regedit.exe'}})});
+  check('window view shows the app name', d.getElementById('viewTitle').textContent === 'Notepad' && !d.getElementById('viewTitle').hidden);
+  check('a warning shows when Windows ignores taps', d.getElementById('blocked').classList.contains('show') && /regedit\.exe/.test(d.getElementById('blocked').textContent));
+  input().onmessage({data: JSON.stringify({type:'pong', t:1, stats:{}, monitor:1, monitors:1, screen:[800,600], view:'screen', blocked:null})});
+  check('the warning goes away', !d.getElementById('blocked').classList.contains('show') && d.getElementById('viewTitle').hidden);
+  d.getElementById('appsCloseBtn').click();
+
+  // files
+  d.getElementById('filesBtn').click();
+  await sleep(20);
+  const fileButtons = Array.from(d.querySelectorAll('#filesList button'));
+  check('files panel lists folders and files', fileButtons.length === 3 && /sub/.test(fileButtons[0].textContent) && p.fetches[0][0] === '/files?path=', fileButtons.map(b => b.textContent));
+  fileButtons[1].click();
+  check('tapping a file offers download or send', d.getElementById('fileActions').classList.contains('show'));
+  d.getElementById('fileChatBtn').click();
+  await sleep(10);
+  const sendCall = p.fetches.find(f => f[0] === '/sendfile');
+  check('send to chat posts the file path', sendCall && JSON.parse(sendCall[1].body).path === 'C:\\work\\a.txt' && sendCall[1].method === 'POST');
+  fileButtons[2].click();
+  check('programs are not offered for download', !d.getElementById('fileActions').classList.contains('show'));
+  d.getElementById('filesCloseBtn').click();
+
+  // sound without a sound-capable browser
+  d.getElementById('soundBtn').click();
+  check('sound button explains when the browser cannot play sound', /sound/i.test(d.getElementById('statusText').textContent) && p.sockets.every(s => !s.url.endsWith('/ws/audio')));
+
+  // more keys
+  n = input().sent.length;
+  d.querySelector('[data-combo="ctrl+shift+esc"]').click(); d.querySelector('[data-key="f12"]').click();
+  ev = sentTypes(input(), n);
+  check('Task Manager and F12 keys', ev.length === 2 && ev[0].keys.join('+') === 'ctrl+shift+esc' && ev[1].key === 'f12', ev);
 
   // hidden page pauses the video
   Object.defineProperty(d, 'hidden', {configurable:true, get:()=>true});

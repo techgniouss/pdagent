@@ -33,6 +33,18 @@ Phone browser ──https──▶ cloudflared ──ws──▶ aiohttp
   app open) and resumes the moment you come back.
 - Multi-monitor: switch screens from the viewer; clicks land on the screen
   you see.
+- Only what changed: after the first whole picture, a frame carries just the
+  parts of the screen that changed, so typing or a blinking cursor costs a
+  few KB. A whole picture goes out when much changes at once.
+- Window view: show only the app in front (it follows the app you switch to),
+  plus a list of open apps to switch to.
+- A warning in the viewer when Windows ignores taps: an administrator app in
+  front while the bot isn't one, or a locked PC / UAC prompt.
+- Files: browse your approved folders, download a file, send it to your
+  Telegram chat, or add files from the phone.
+- Sound (optional): hear the PC on the phone.
+- Buttons under the message (Open inside Telegram, New link, Status, Stop)
+  and, while a session runs, a **Remote** button next to the message box.
 
 ---
 
@@ -56,6 +68,36 @@ If the binary lives outside `PATH`, point the config at it:
 # ~/.pdagent/config
 CLOUDFLARED_PATH = C:\tools\cloudflared\cloudflared.exe
 ```
+
+---
+
+## Your own fixed link (optional)
+
+The default quick link needs no account but gets a new random address each
+time and takes a few seconds to open. If you have a free Cloudflare or
+Tailscale account you can use a fixed address that opens faster. Choose in
+Telegram with `/remote setup` (or Menu → Screen → Remote link setup).
+The one-time link codes and cookie work exactly the same in every mode.
+
+| Mode | Address | What you need |
+| :--- | :--- | :--- |
+| Quick link (default) | new `*.trycloudflare.com` each time | `cloudflared` |
+| My Cloudflare | your own hostname, e.g. `https://remote.example.com` | `cloudflared`, a Cloudflare account with a domain |
+| Tailscale Funnel | `https://<pc>.<tailnet>.ts.net` | Tailscale on the PC, signed in; Funnel turned on for the PC |
+| Tailscale private | `https://<pc>.<tailnet>.ts.net`, only on your devices | Tailscale on the PC and the phone, same account |
+
+**Cloudflare:** in the Cloudflare dashboard open Zero Trust → Networks →
+Tunnels and create a tunnel (Cloudflared). Copy the token from the install
+command it shows, add a public hostname pointing at
+`http://localhost:8765`, then in `/remote setup` tap Paste token and Set
+address. The token is kept in `~/.pdagent/credentials`, the message that
+carried it is deleted, and it reaches `cloudflared` through its environment,
+never its command line. Use `[remote] port` to pick another local port.
+
+**Tailscale:** the bot runs `tailscale funnel <port>` (or `tailscale serve
+<port>` for private) in the foreground, so the address goes away when the
+session ends. The first time, Tailscale may ask you to turn on Funnel or
+HTTPS for the PC; the bot passes on the page it names.
 
 ---
 
@@ -147,6 +189,14 @@ All variables live in `~/.pdagent/config` (INI) or as environment variables.
 | `REMOTE_JPEG_QUALITY` | `60` | 30..85 | Initial JPEG quality. |
 | `REMOTE_MAX_WIDTH` | `1280` | 640..1920 | Downscale wider screens to this width before JPEG encode. |
 | `CLOUDFLARED_PATH` | `""` | path | Override PATH lookup when the binary is not on `PATH`. |
+| `REMOTE_TUNNEL` (`[remote] tunnel`) | `quick` | `quick`, `cloudflare`, `tailscale`, `tailscale-private` | Which link the phone uses. Set it with `/remote setup`. |
+| `REMOTE_PUBLIC_URL` (`[remote] public_url`) | `""` | `https://host` | The hostname of your Cloudflare tunnel. |
+| `cloudflare_tunnel_token` (credentials file) | `""` | token | Your Cloudflare tunnel token. |
+| `REMOTE_PORT` (`[remote] port`) | `0` | 1024..65535 | Local port; `0` picks a free one (8765 for a Cloudflare tunnel). |
+| `TAILSCALE_PATH` (`[remote] tailscale_path`) | `""` | path | Where `tailscale.exe` is, when not on `PATH`. |
+| `REMOTE_MENU_BUTTON` (`[remote] menu_button`) | `true` | bool | The Remote button next to the message box while a session runs. |
+| `REMOTE_CAPTURE` (`[remote] capture`) | `mss` | `mss`, `dxcam` | `dxcam` uses Windows' faster Desktop Duplication (install `pocket-desk-agent[remote]`). |
+| `REMOTE_UPLOAD_MAX_MB` (`[remote] upload_max_mb`) | `100` | 1..2048 | Largest file the viewer can add to the PC. |
 
 Changes take effect on next bot start.
 
@@ -162,14 +212,16 @@ Changes take effect on next bot start.
 | Fingerprint | On first hit, `(User-Agent, sha256(remote IP))` is recorded. Later WS upgrades must match — a different phone or a second browser is rejected with 401. |
 | Input rate limit | The server caps mouse/key events at 200/sec per session. Overflow is dropped. |
 | Bind host | aiohttp binds `127.0.0.1`. cloudflared is the single ingress. |
-| Teardown | `/stopremote`, idle timeout, or bot shutdown close both WebSockets, stop the aiohttp runner, kill cloudflared, and delete all session state. Stale tokens 404 afterwards. |
+| Remote button by the chat box | Its address has no code. The page signs in with the launch data Telegram signs with the bot token for your user id (checked with HMAC, under 10 minutes old, usable once), then gets the same cookie. |
+| Files | Only your approved folders, never the bot's own or other credential folders, and no programs or scripts. Changes need the viewer's own origin. Telegram's downloader gets a link for one file that works once, for two minutes. |
+| Teardown | `/remote stop`, idle timeout, or bot shutdown close every WebSocket, stop the aiohttp runner, stop the tunnel, put the chat's menu button back, and delete all session state. Stale tokens 404 afterwards. |
 | AI safety | Gemini can only **request** a session via an inline-keyboard confirmation. It never starts or stops one directly and never sees the raw token. |
 
 What a leaked URL can NOT do:
 
 - It cannot bypass `AUTHORIZED_USER_IDS` — they control `/remote` creation in the first place.
 - After the first browser has opened it, the token is tied to that phone; a second opener gets 401.
-- After `/stopremote` or idle timeout, the URL is gone.
+- After `/remote stop` or idle timeout, the URL is gone.
 
 ---
 
@@ -227,14 +279,23 @@ Tuning knobs when resources are tight:
 
 ---
 
-## Known limitations (v1)
+## Sound (optional)
 
-- Audio is not streamed.
-- File drag-and-drop between phone and PC is not supported.
+Tap **Sound** in the viewer to hear the PC. It needs the optional add-on on
+the PC: `pip install "pocket-desk-agent[remote]"` (or `pip install
+soundcard`). The sound is sent as 24 kHz mono (about 24 KB/s) and only while
+Sound is on.
+
+---
+
+## Known limitations
+
+- Files are moved with the Files panel, not by drag and drop.
 - Clipboard is copied on request with the Paste to PC / Copy from PC
   buttons (text only), not synced automatically.
-- UAC prompts and the Windows login screen will not receive clicks (OS
-  security boundary).
+- UAC prompts, the lock screen and apps running as administrator (when the
+  bot isn't) will not receive clicks (OS security boundary). The viewer says
+  so when it happens.
 - Games with anti-cheat may refuse synthetic input.
 - A single authorized user can have at most one active session at a time.
 

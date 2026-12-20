@@ -154,6 +154,15 @@ async def post_init(application: Application):
     except Exception as exc:
         logger.warning(f"[post_init] Failed to sync command menu: {exc}")
 
+    # A Remote button left by the chat box when the bot last stopped without
+    # ending its remote session points at an address that is gone.
+    try:
+        from pocket_desk_agent.handlers.remote import clear_stale_menu_buttons
+
+        await clear_stale_menu_buttons(application.bot, Config.AUTHORIZED_USER_IDS)
+    except Exception as exc:
+        logger.debug("[post_init] remote button check failed: %s", exc)
+
     # ── Tesseract OCR check ───────────────────────────────────────────────
     if not _tesseract_available():
         logger.warning(
@@ -192,8 +201,18 @@ async def post_init(application: Application):
     except Exception as exc:
         logger.debug("[post_init] old launcher cleanup failed: %s", exc)
     startup_text = f"✅ Bot started — {get_version_string()}"
-    if update_result:
+    try:
+        from pocket_desk_agent.updater import VERSION
+        from pocket_desk_agent.whats_new import just_updated_message
+
+        whats_new = just_updated_message(VERSION, updated=bool(update_result and update_result.get("ok")))
+    except Exception as exc:
+        logger.debug("[post_init] what's new check failed: %s", exc)
+        whats_new = None
+    if update_result and not (update_result.get("ok") and whats_new):
         startup_text += "\n\n" + format_update_result(update_result)
+    if whats_new:
+        startup_text += "\n\n" + whats_new
     try:
         from pocket_desk_agent import agent_desktop
 
@@ -209,6 +228,15 @@ async def post_init(application: Application):
             await application.bot.send_message(chat_id=user_id, text=startup_text)
         except Exception:
             pass
+
+    # The quick tour, once per user (also offered at /start).
+    try:
+        from pocket_desk_agent.handlers.guide import offer_tour
+
+        for user_id in Config.AUTHORIZED_USER_IDS:
+            await offer_tour(application.bot, user_id, user_id)
+    except Exception as exc:
+        logger.debug("[post_init] tour not offered: %s", exc)
 
     # ── Update check (run in thread so the event loop is never blocked) ─────
     try:

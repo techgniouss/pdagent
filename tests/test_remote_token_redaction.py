@@ -44,19 +44,28 @@ def test_ai_tool_results_never_contain_the_token(monkeypatch) -> None:
         ACTIVE_SESSIONS.pop(77, None)
 
 
-def test_remoteinfo_still_shows_the_full_link_to_the_owner(monkeypatch) -> None:
+def test_remote_status_offers_a_fresh_link_instead_of_an_old_one(monkeypatch) -> None:
+    """Links work once, so status hands out a new one (a button) and never
+    repeats one that may already be used up."""
     session = _session()
-    sent: list[str] = []
+    old_link = session.tunnel_url
+    sent: list[tuple[str, object]] = []
 
     class Msg:
         async def reply_text(self, text, **kwargs):
-            sent.append(text)
+            sent.append((text, kwargs.get("reply_markup")))
 
     from types import SimpleNamespace
 
     update = SimpleNamespace(message=Msg(), effective_user=SimpleNamespace(id=77))
     try:
         asyncio.run(remote.remoteinfo_command(update, SimpleNamespace()))
+        text, markup = sent[0]
+        assert old_link not in text and TOKEN not in text
+        assert "/remote stop" in text and "/stopremote" not in text
+        buttons = [b for row in markup.inline_keyboard for b in row]
+        opener = [b for b in buttons if b.web_app is not None]
+        assert opener and session.is_unused_link_token(remote._extract_link_token(opener[0].web_app.url))
+        assert {b.callback_data for b in buttons if b.callback_data} == {"rmt:new", "rmt:status", "rmt:stop"}
     finally:
         ACTIVE_SESSIONS.pop(77, None)
-    assert TOKEN in sent[0]  # the human owner needs the working link

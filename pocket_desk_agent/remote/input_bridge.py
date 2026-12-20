@@ -42,7 +42,7 @@ _MAX_SCROLL_UNITS = 1000
 _MAX_CLIPBOARD_CHARS = 10000
 
 # Events that answer the viewer instead of driving the mouse or keyboard.
-REPLY_EVENT_TYPES = {"ping", "clipboard_get", "clipboard_set"}
+REPLY_EVENT_TYPES = {"ping", "clipboard_get", "clipboard_set", "windows", "focus_window"}
 
 Reply = Union[str, dict, None]
 
@@ -124,11 +124,23 @@ class InputDispatcher:
                     quality=event.get("quality"),
                     max_width=event.get("width"),
                     monitor=event.get("monitor"),
+                    window=event.get("window"),
                 )
                 self.session.touch()
-                return self._pong(event) if event.get("monitor") is not None else None
+                changed_view = event.get("monitor") is not None or event.get("window") is not None
+                return self._pong(event) if changed_view else None
             if etype == "clipboard_get":
                 return self._clipboard_get()
+            if etype == "windows":
+                from pocket_desk_agent.remote import winstate
+
+                return {"type": "windows", "items": winstate.open_windows()}
+            if etype == "focus_window":
+                from pocket_desk_agent.remote import winstate
+
+                ok = winstate.focus_window(int(event.get("id", 0)))
+                self.session.touch()
+                return {"type": "focus_window", "ok": ok}
         except Exception as exc:
             # A malformed value (e.g. fps "abc") must not end the input loop.
             logger.debug("[remote] %s event ignored: %s", etype, exc)
@@ -230,7 +242,21 @@ class InputDispatcher:
             # Host pixels of the streamed monitor, so the viewer can move its
             # drawn pointer by the right amount in touchpad mode.
             "screen": list(self._rect()[2:]),
+            "view": "window" if self.session.window_mode else "screen",
+            "title": self.session.capture_title if self.session.capture_rect else "",
+            # Why Windows would ignore clicks right now (admin app in front,
+            # locked PC), so the viewer can say so instead of looking broken.
+            "blocked": self._input_block(),
         }
+
+    @staticmethod
+    def _input_block() -> Optional[dict]:
+        try:
+            from pocket_desk_agent.remote import winstate
+
+            return winstate.input_block()
+        except Exception:
+            return None
 
     def _clipboard_get(self) -> dict:
         try:
@@ -289,8 +315,8 @@ class InputDispatcher:
         }
 
     def _rect(self) -> tuple[int, int, int, int]:
-        """The streamed monitor as (left, top, width, height) in host pixels."""
-        rect = self.session.monitor_rect
+        """What the viewer shows (a window or the monitor) as (left, top, width, height)."""
+        rect = self.session.input_rect()
         if rect:
             return rect
         width, height = self._screen()

@@ -305,6 +305,29 @@ async def mycommand_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 ---
 
+## Changelog (every change a user can notice)
+
+Every pull request that changes something a user can notice adds a line to
+`CHANGELOG.md` under `## [Unreleased]` (or the version being prepared), in
+the same PR. This applies to every AI and every person working on the repo.
+
+- Write it in plain, high-level user words: what the user can now do, not how
+  it works. "Remote desktop: show only the app in front." not "Add FrameStream
+  crop via DWMWA_EXTENDED_FRAME_BOUNDS".
+- One short line per change, a few lines per release. No file names, function
+  names, PR numbers or internal detail.
+- Use `### Added`, `### Changed`, `### Fixed` or `### Removed`.
+- The bot shows the first lines of a version's section to users in its
+  "update available" and "you're now on vX" messages, so put the most useful
+  change first.
+- Changes nobody can notice (tests, refactors, CI, comments) skip it: add the
+  `no-changelog` label to the PR or put `[no changelog]` in its title.
+- The `Changelog` check (`.github/workflows/changelog.yml`,
+  `scripts/check_changelog.py`) fails a PR that changes `pocket_desk_agent/`
+  without touching `CHANGELOG.md` and isn't marked as above.
+
+---
+
 ## Security Rules
 
 - All file operations **must** go through `FileManager._is_safe_path()`.

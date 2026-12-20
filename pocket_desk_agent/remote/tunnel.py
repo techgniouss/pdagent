@@ -1,8 +1,21 @@
-"""Cloudflared quick-tunnel supervisor.
+"""Tunnel supervisor: how the phone reaches the viewer on this PC.
 
-Spawns ``cloudflared tunnel --url http://127.0.0.1:<port> --no-autoupdate``
-and captures the ``trycloudflare.com`` URL from its output. Free, no
-account, HTTPS, supports WebSocket upgrades — ideal for /remote.
+The default spawns ``cloudflared tunnel --url http://127.0.0.1:<port>
+--no-autoupdate`` and captures the ``trycloudflare.com`` URL from its output.
+Free, no account, HTTPS, supports WebSocket upgrades.
+
+Two opt-in modes give a fixed address that opens faster, using the user's
+own free account (``REMOTE_TUNNEL``):
+
+* ``cloudflare`` runs the user's Cloudflare Tunnel (``cloudflared tunnel run``
+  with the tunnel token passed in the environment, never on the command line)
+  and uses the hostname they set up for it (``REMOTE_PUBLIC_URL``).
+* ``tailscale`` / ``tailscale-private`` run ``tailscale funnel <port>`` or
+  ``tailscale serve <port>`` in the foreground, so stopping the process takes
+  the address down again; the address is the PC's ``*.ts.net`` name.
+
+Every mode keeps the same one-time link codes and cookie, so a fixed address
+is no easier to open for someone else than the random one.
 
 The binary itself is NOT bundled or downloaded. Users install it once
 via ``winget install Cloudflare.cloudflared`` or point ``CLOUDFLARED_PATH``
@@ -54,6 +67,185 @@ _LOG_DRAIN_TASKS: dict[int, asyncio.Task[None]] = {}
 
 class CloudflaredMissingError(RuntimeError):
     """Raised when the cloudflared binary cannot be found."""
+
+
+class TunnelSetupError(RuntimeError):
+    """A fixed-address mode is chosen but not set up; the text says what to do."""
+
+
+class TailscaleMissingError(TunnelSetupError):
+    """Raised when the tailscale command cannot be found."""
+
+
+_TS_URL_PATTERN = re.compile(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net", re.IGNORECASE)
+_TS_ADMIN_PATTERN = re.compile(r"https://login\.tailscale\.com/[^\s\"'<>]+")
+_TS_CANDIDATE_PATHS = (
+    r"C:\Program Files\Tailscale\tailscale.exe",
+    r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+)
+_FIXED_WAIT_SECS = 20.0
+CLOUDFLARE_DEFAULT_PORT = 8765
+
+
+def tunnel_mode() -> str:
+    return Config.REMOTE_TUNNEL if Config.REMOTE_TUNNEL in ("cloudflare", "tailscale", "tailscale-private") else "quick"
+
+
+def local_port_for_mode() -> int:
+    """The port to listen on: a Cloudflare Tunnel points at a fixed one."""
+    if Config.REMOTE_PORT:
+        return Config.REMOTE_PORT
+    if tunnel_mode() == "cloudflare":
+        return CLOUDFLARE_DEFAULT_PORT
+    return 0
+
+
+def resolve_tailscale() -> str:
+    """Return the path to the tailscale command or raise."""
+    configured = Config.TAILSCALE_PATH
+    if configured and (Path(configured).is_file() or shutil.which(configured)):
+        return configured
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    for candidate in _TS_CANDIDATE_PATHS:
+        if Path(candidate).is_file():
+            return candidate
+    raise TailscaleMissingError(
+        "Tailscale isn't installed on this PC. Install it from tailscale.com, sign in, "
+        "then try again, or switch back to the quick link with /remote setup."
+    )
+
+
+def _child_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """The tunnel process gets none of the bot's own keys."""
+    try:
+        from pocket_desk_agent.integrations.tools import child_env
+
+        return child_env(extra)
+    except Exception:
+        env = dict(os.environ)
+        env.update(extra or {})
+        return env
+
+
+async def start_tunnel(port: int) -> tuple[asyncio.subprocess.Process, str]:
+    """Open the tunnel the user chose and return (process, public https URL)."""
+    mode = tunnel_mode()
+    if mode == "cloudflare":
+        return await start_named_cloudflare_tunnel(port)
+    if mode in ("tailscale", "tailscale-private"):
+        return await start_tailscale(port, public=(mode == "tailscale"))
+    return await start_quick_tunnel(port)
+
+
+def _check_public_url(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url or "")
+    if parts.scheme != "https" or not parts.hostname or parts.path not in ("", "/") or parts.query:
+        raise TunnelSetupError(
+            "Your Cloudflare address isn't set. Send /remote setup and add the address "
+            "you gave the tunnel, like https://remote.example.com."
+        )
+    return f"https://{parts.netloc}"
+
+
+async def start_named_cloudflare_tunnel(port: int) -> tuple[asyncio.subprocess.Process, str]:
+    """Run the user's own Cloudflare Tunnel; its public hostname must point at ``port``."""
+    if not Config.CLOUDFLARE_TUNNEL_TOKEN:
+        raise TunnelSetupError(
+            "Your Cloudflare tunnel token isn't saved. Send /remote setup to add it, "
+            "or switch back to the quick link there."
+        )
+    url = _check_public_url(Config.REMOTE_PUBLIC_URL)
+    binary = resolve_binary()
+    proc = await asyncio.create_subprocess_exec(
+        binary,
+        "tunnel",
+        "--no-autoupdate",
+        "run",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        # cloudflared reads TUNNEL_TOKEN itself; on the command line the
+        # token would show in every process list.
+        env=_child_env({"TUNNEL_TOKEN": Config.CLOUDFLARE_TUNNEL_TOKEN}),
+    )
+    try:
+        ready = await _wait_for(proc, _line_has_ready_signal, _FIXED_WAIT_SECS)
+    except Exception:
+        await stop_tunnel(proc)
+        raise
+    if proc.returncode is not None:
+        await stop_tunnel(proc)
+        raise RuntimeError("cloudflared stopped at once. Check the tunnel token in /remote setup.")
+    if not ready:
+        logger.warning("[remote] named tunnel did not confirm a connection in time; continuing")
+    _start_log_drain(proc)
+    return proc, url
+
+
+async def start_tailscale(port: int, public: bool) -> tuple[asyncio.subprocess.Process, str]:
+    """Run ``tailscale funnel|serve <port>`` in the foreground and return its address."""
+    binary = resolve_tailscale()
+    verb = "funnel" if public else "serve"
+    proc = await asyncio.create_subprocess_exec(
+        binary,
+        verb,
+        str(int(port)),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        env=_child_env(),
+    )
+    found: dict[str, str] = {}
+
+    def _scan(line: str) -> bool:
+        admin = _TS_ADMIN_PATTERN.search(line)
+        if admin:
+            found["admin"] = admin.group(0)
+            return True
+        match = _TS_URL_PATTERN.search(line)
+        if match:
+            found["url"] = match.group(0).lower()
+            return True
+        return False
+
+    try:
+        await _wait_for(proc, _scan, _FIXED_WAIT_SECS)
+    except Exception:
+        await stop_tunnel(proc)
+        raise
+    if "admin" in found and "url" not in found:
+        await stop_tunnel(proc)
+        what = "Funnel" if public else "HTTPS"
+        raise TunnelSetupError(
+            f"Tailscale asks you to turn on {what} for this PC first. Open this page, "
+            f"turn it on, then send /remote again:\n{found['admin']}"
+        )
+    if proc.returncode is not None or "url" not in found:
+        await stop_tunnel(proc)
+        raise RuntimeError(
+            f"tailscale {verb} didn't start. Check that Tailscale is running and signed in on this PC."
+        )
+    _start_log_drain(proc)
+    return proc, found["url"]
+
+
+async def _wait_for(proc: asyncio.subprocess.Process, match, timeout_secs: float) -> bool:
+    """Read output lines until ``match(line)`` is true; False on timeout."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_secs
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return False
+        line = await _read_output_line(proc, max(0.1, remaining))
+        if line is None:
+            continue
+        if line == "":
+            return False
+        if match(line):
+            return True
 
 
 def _discover_binary() -> Optional[str]:
@@ -169,6 +361,7 @@ async def _spawn_tunnel_process(binary: str, port: int) -> asyncio.subprocess.Pr
         "--no-autoupdate",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        env=_child_env(),
     )
 
 
@@ -183,6 +376,7 @@ async def _read_output_line(proc: asyncio.subprocess.Process, timeout_secs: floa
     Returns:
     - ``None`` on timeout
     - ``""`` on EOF
+    - ``" "`` for a blank line
     - decoded line otherwise
     """
     assert proc.stdout is not None
@@ -193,8 +387,10 @@ async def _read_output_line(proc: asyncio.subprocess.Process, timeout_secs: floa
     if not line_bytes:
         return ""
     line = line_bytes.decode("utf-8", errors="replace").strip()
-    if line:
-        logger.debug("[remote][cloudflared] %s", line)
+    if not line:
+        # A blank line (tailscale prints some) is not the end of output.
+        return " "
+    logger.debug("[remote][tunnel] %s", line)
     return line
 
 

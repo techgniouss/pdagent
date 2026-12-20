@@ -172,6 +172,7 @@ def check_pypi_version() -> UpdateInfo:
             remote_author="",
             remote_date="",
             commits_behind=0 if up_to_date else 1,
+            changelog=[] if up_to_date else _whats_new(latest),
         )
     except requests.exceptions.ConnectionError:
         result = UpdateInfo(
@@ -199,6 +200,22 @@ def check_pypi_version() -> UpdateInfo:
     _last_check_result = result
     _last_check_time = datetime.now(timezone.utc)
     return result
+
+
+_whats_new_cache: dict[str, List[str]] = {}
+
+
+def _whats_new(version: str) -> List[str]:
+    """The new version's top changelog lines (fetched once per version)."""
+    if version not in _whats_new_cache:
+        try:
+            from pocket_desk_agent.whats_new import fetch_highlights
+
+            _whats_new_cache[version] = fetch_highlights(version)
+        except Exception as exc:
+            logger.debug("[updater] what's new unavailable: %s", exc)
+            return []
+    return _whats_new_cache[version]
 
 
 def check_for_updates() -> UpdateInfo:
@@ -415,7 +432,14 @@ def format_update_notification(info: UpdateInfo) -> str:
         f"📦 Installed: `v{VERSION}`\n"
         f"🆕 Latest: `v{info.remote_sha}`\n\n"
     )
-    if info.remote_message:
+    if info.changelog:
+        msg += "*What's new:*\n" + "\n".join(f"• {_md_escape(line)}" for line in info.changelog) + "\n\n"
+    elif info.remote_message:
         msg += f"💬 _{info.remote_message}_\n\n"
     msg += "⬆️ Use /update to upgrade and restart the bot."
     return msg
+
+
+def _md_escape(text: str) -> str:
+    """Escape Telegram's legacy Markdown marks so a changelog line can't break the message."""
+    return re.sub(r"([_*`\[])", r"\\\1", text)

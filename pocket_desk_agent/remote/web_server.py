@@ -1,12 +1,21 @@
 """aiohttp server that streams video and accepts input for the remote session.
 
 Lazy-imports ``aiohttp`` inside ``start`` so the idle bot never pays the cost.
-Three routes behind a single token+cookie+fingerprint check:
+Routes, all but healthz behind the session cookie (or the one-time link that
+sets it):
 
 * ``GET /?t=<token>``      — serves the mobile viewer HTML, sets the
   ``pdremote`` cookie, records ``(User-Agent, sha256(ip))`` on first hit.
 * ``GET /ws/video``        — MJPEG over WebSocket frames from ``frame_iter``.
 * ``GET /ws/input``        — JSON events dispatched via ``InputDispatcher``.
+* ``GET /ws/audio``        — the PC's sound, when the optional library is
+  installed and the viewer turns Sound on.
+* ``GET /files``, ``GET /download``, ``POST /upload``, ``POST /sendfile``,
+  ``POST /dlkey`` —
+  move files between the phone and the PC's approved folders.
+* ``POST /tgauth``          — sign-in for the Remote button by the chat box:
+  Telegram signs the Mini App's launch data with the bot token, so that
+  button needs no code in its address.
 * ``GET /healthz``          — liveness probe (no auth).
 
 The HTML viewer is kept inline (no separate file, no static dir) so the
@@ -115,7 +124,14 @@ def _origin_allowed(request: Any) -> bool:
         return True
     from urllib.parse import urlsplit
 
-    return urlsplit(origin).netloc.lower() == (request.host or "").lower()
+    netloc = urlsplit(origin).netloc.lower()
+    if netloc == (request.host or "").lower():
+        return True
+    # A proxy that rewrites Host to 127.0.0.1 (as some tunnel setups do)
+    # passes the public name on here. A page can't set this header on a
+    # browser's WebSocket handshake, so it can't be used to slip past.
+    forwarded = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip().lower()
+    return bool(forwarded) and netloc == forwarded
 
 
 def _authorize_ws(session: RemoteSession, request: Any) -> Optional[str]:
@@ -153,6 +169,10 @@ async def _handle_root(request: Any) -> Any:
 
     cookie_ok = _token_matches(cookie_token, session.token)
     link_ok = session.is_unused_link_token(token)
+    if not (cookie_ok or link_ok) and request.query.get("tg") == "1":
+        # Opened from the Remote button by the chat box: the page signs in
+        # with Telegram's signed launch data (see /tgauth).
+        return web.Response(text=_TG_BOOT_HTML, content_type="text/html")
     if not (cookie_ok or link_ok):
         logger.info("[remote] root request rejected: bad or already-used link")
         return web.Response(
@@ -180,6 +200,12 @@ async def _handle_root(request: Any) -> Any:
         logger.info("[remote] refreshed root fingerprint for user %s", session.user_id)
 
     response = web.Response(text=_VIEWER_HTML, content_type="text/html")
+    _set_session_cookie(response, session)
+    session.touch()
+    return response
+
+
+def _set_session_cookie(response: Any, session: RemoteSession) -> None:
     response.set_cookie(
         COOKIE_NAME,
         session.token,
@@ -189,8 +215,82 @@ async def _handle_root(request: Any) -> Any:
         path="/",
         max_age=max(60, int(session.idle_seconds() + 3600)),
     )
+
+
+_TG_AUTH_MAX_AGE_SECS = 600
+
+
+def check_telegram_init_data(init_data: str, bot_token: str, user_id: int, now: Optional[float] = None) -> Optional[str]:
+    """Return the launch data's hash when Telegram signed it for ``user_id``.
+
+    Telegram signs a Mini App's launch data with a key made from the bot
+    token (HMAC-SHA256 of the token with the key "WebAppData"), so only
+    Telegram can produce it, and it names the user who opened the app.
+    """
+    from urllib.parse import parse_qsl
+
+    if not init_data or not bot_token or len(init_data) > 8192:
+        return None
+    try:
+        pairs = parse_qsl(init_data, keep_blank_values=True, strict_parsing=True)
+    except ValueError:
+        return None
+    fields = dict(pairs)
+    received = fields.pop("hash", "")
+    if not received or len(fields) + 1 != len(pairs):
+        return None
+    check = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+    secret = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+    expected = hmac.new(secret, check.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, received.lower()):
+        return None
+    try:
+        auth_date = int(fields.get("auth_date", "0"))
+        user = json.loads(fields.get("user", "{}"))
+        signed_user = int(user.get("id", 0))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    now = time.time() if now is None else now
+    if abs(now - auth_date) > _TG_AUTH_MAX_AGE_SECS or signed_user != int(user_id):
+        return None
+    return received.lower()
+
+
+async def _handle_tgauth(request: Any) -> Any:
+    from aiohttp import web  # type: ignore
+
+    from pocket_desk_agent.config import Config
+
+    session: RemoteSession = request.app["session"]
+    if session.torn_down or not _origin_allowed(request):
+        return web.Response(status=403, text="Not allowed.")
+    try:
+        body = await request.text()
+    except Exception:
+        return web.Response(status=400, text="Bad request.")
+    signed = check_telegram_init_data(body.strip(), Config.TELEGRAM_BOT_TOKEN, session.user_id)
+    if signed is None or signed in session.used_init_data:
+        logger.info("[remote] Telegram sign-in refused for user %s", session.user_id)
+        return web.Response(status=403, text="Not allowed.")
+    session.used_init_data.add(signed)
+    session.bound_fingerprint = _fingerprint(request)
+    response = web.Response(text="ok")
+    _set_session_cookie(response, session)
     session.touch()
     return response
+
+
+def _authorize_http(session: RemoteSession, request: Any, write: bool = False) -> Optional[str]:
+    """Cookie check for the file routes; changes also need the viewer's origin."""
+    if session.torn_down:
+        return "session gone"
+    if not _token_matches(_cookie_token(request), session.token):
+        return "bad cookie"
+    if write:
+        origin = request.headers.get("Origin")
+        if not origin or not _origin_allowed(request):
+            return "bad origin"
+    return None
 
 
 async def _handle_favicon(request: Any) -> Any:
@@ -237,13 +337,14 @@ async def _handle_ws_video(request: Any) -> Any:
     session.active_ws.add(ws)
     session.touch()
 
-    from pocket_desk_agent.remote.capture import frame_iter
+    from pocket_desk_agent.remote import capture
 
+    stream = capture.FrameStream(session)
     sent_frames = 0
     smooth_frames = 0
     reader = asyncio.create_task(_discard_incoming(ws))
     try:
-        async for jpeg in frame_iter(session):
+        async for jpeg in capture.frame_iter(session, stream):
             if ws.closed or session.torn_down or reader.done():
                 break
             if not jpeg:
@@ -259,6 +360,9 @@ async def _handle_ws_video(request: Any) -> Any:
                         # next ones smaller, so the picture stays current
                         # instead of lagging seconds behind.
                         session.adapt_quality(congested=True)
+                        # The dropped frame may have held changed parts the
+                        # phone never gets, so the next one is whole.
+                        stream.request_keyframe()
                         smooth_frames = 0
                         continue
                 except Exception:
@@ -337,6 +441,10 @@ async def _handle_ws_input(request: Any) -> Any:
                     _END_TASKS.add(task)
                     task.add_done_callback(_END_TASKS.discard)
                     break
+                if etype == "keyframe":
+                    # The viewer fell behind and dropped parts of the picture.
+                    session.keyframe_requests += 1
+                    continue
                 # pyautogui and the clipboard block; run them off the event
                 # loop (which the Telegram bot shares). Awaiting each event
                 # in turn keeps their order.
@@ -389,7 +497,71 @@ def build_app(session: RemoteSession):
     app.router.add_get("/favicon.ico", _handle_favicon)
     app.router.add_get("/ws/video", _handle_ws_video)
     app.router.add_get("/ws/input", _handle_ws_input)
+    app.router.add_get("/ws/audio", _handle_ws_audio)
+    app.router.add_post("/tgauth", _handle_tgauth)
+    from pocket_desk_agent.remote import files as _files
+
+    app.router.add_get("/files", _files.handle_list)
+    app.router.add_get("/download", _files.handle_download)
+    app.router.add_post("/upload", _files.handle_upload)
+    app.router.add_post("/sendfile", _files.handle_send_to_chat)
+    app.router.add_post("/dlkey", _files.handle_download_key)
     return app
+
+
+async def _handle_ws_audio(request: Any) -> Any:
+    """The PC's sound as 8-bit mu-law, 24 kHz mono, in small chunks."""
+    from aiohttp import web  # type: ignore
+
+    session: RemoteSession = request.app["session"]
+    reject = _authorize_ws(session, request)
+    if reject:
+        return web.Response(status=401, text="Unauthorized.")
+    from pocket_desk_agent.remote import audio
+
+    ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=4096)
+    await ws.prepare(request)
+    _disable_nagle(request)
+    problem = audio.unavailable_reason()
+    if problem:
+        try:
+            await ws.send_json({"type": "audio", "ok": False, "message": problem})
+        finally:
+            await ws.close()
+        return ws
+    session.active_ws.add(ws)
+    reader = asyncio.create_task(_discard_incoming(ws))
+    try:
+        await ws.send_json({"type": "audio", "ok": True, "rate": audio.RATE})
+        async for chunk in audio.chunks(session, lambda: ws.closed or reader.done()):
+            if ws.closed or reader.done() or session.torn_down:
+                break
+            writer = getattr(ws, "_writer", None)
+            transport = getattr(writer, "transport", None) if writer else None
+            try:
+                if transport is not None and transport.get_write_buffer_size() > _BACKPRESSURE_BYTES // 4:
+                    continue  # a late sound is worse than a gap
+            except Exception:
+                pass
+            try:
+                await ws.send_bytes(chunk)
+            except Exception:
+                break
+    except Exception as exc:
+        logger.info("[remote] sound stream stopped: %s", exc)
+        try:
+            await ws.send_json({"type": "audio", "ok": False, "message": "The PC's sound stopped."})
+        except Exception:
+            pass
+    finally:
+        reader.cancel()
+        session.active_ws.discard(ws)
+        if not ws.closed:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+    return ws
 
 
 async def start(session: RemoteSession, host: str) -> tuple[Any, Any]:
@@ -450,6 +622,19 @@ _VIEWER_HTML = r"""<!doctype html>
   #clipPanel textarea { width:100%; box-sizing:border-box; min-height:90px; background:#0a0a0a; color:var(--text); border:1px solid #404040; border-radius:10px; font:15px system-ui; padding:8px; }
   #clipPanel .row { display:flex; gap:8px; justify-content:flex-end; margin-top:8px; }
   #clipPanel button { min-height:44px; padding:0 14px; border-radius:12px; border:1px solid #4b5563; background:var(--btn-bg); color:var(--text); font:inherit; }
+  .panel { position:fixed; left:10px; right:10px; top:calc(env(safe-area-inset-top,0) + 48px); max-height:62vh; overflow:auto; z-index:12; display:none; background:#171717; border:1px solid #404040; border-radius:14px; padding:10px; -webkit-overflow-scrolling:touch; }
+  .panel.show { display:block; }
+  .panel h2 { font-size:14px; margin:0 0 8px; color:var(--muted); font-weight:600; word-break:break-all; }
+  .panel .row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px; }
+  .panel button { min-height:44px; padding:0 14px; border-radius:12px; border:1px solid #4b5563; background:var(--btn-bg); color:var(--text); font:inherit; }
+  .panel button[aria-pressed="true"] { background:var(--btn-on); border-color:#60a5fa; }
+  .panel button:disabled { opacity:.45; }
+  .panel ul { list-style:none; margin:0; padding:0; }
+  .panel li button { width:100%; text-align:left; margin:3px 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .panel li.note { color:var(--muted); font-size:13px; padding:6px 2px; }
+  #blocked { position:fixed; left:10px; right:10px; bottom:calc(env(safe-area-inset-bottom,0) + 72px); z-index:11; display:none; background:#7f1d1d; color:#fee2e2; border:1px solid #b91c1c; border-radius:12px; padding:10px 12px; font-size:14px; pointer-events:none; }
+  #blocked.show { display:block; }
+  #viewTitle { max-width:40vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
 </style>
 </head>
@@ -457,6 +642,7 @@ _VIEWER_HTML = r"""<!doctype html>
   <div id="stage"><canvas id="view" role="img" aria-label="Live view of your PC screen. Tap to click, long-press to right-click, long-press then move to drag, two fingers to scroll, pinch to zoom."></canvas></div>
   <div id="hud" aria-hidden="true">
     <span id="conn" class="pill">connecting...</span>
+    <span id="viewTitle" class="pill" hidden></span>
     <span id="meter" class="pill">--</span>
   </div>
   <div id="status" role="status" aria-live="polite"><span id="statusText"></span></div>
@@ -470,6 +656,33 @@ _VIEWER_HTML = r"""<!doctype html>
       <button id="clipCloseBtn" type="button">Close</button>
     </div>
   </div>
+  <div id="appsPanel" class="panel" role="dialog" aria-label="Open apps">
+    <div class="row">
+      <button id="appViewBtn" type="button" aria-pressed="false">Show only the app in front</button>
+      <button id="appsRefreshBtn" type="button">Refresh</button>
+      <button id="appsCloseBtn" type="button">Close</button>
+    </div>
+    <ul id="appsList"></ul>
+  </div>
+  <div id="filesPanel" class="panel" role="dialog" aria-label="Files on the PC">
+    <h2 id="filesPath"></h2>
+    <div class="row">
+      <button id="filesUpBtn" type="button">&uarr; Up</button>
+      <button id="filesAddBtn" type="button">Add from phone</button>
+      <button id="filesCloseBtn" type="button">Close</button>
+    </div>
+    <ul id="filesList"></ul>
+    <input id="filePick" type="file" multiple hidden />
+  </div>
+  <div id="fileActions" class="panel" role="dialog" aria-label="File actions">
+    <h2 id="fileActName"></h2>
+    <div class="row">
+      <button id="fileDownloadBtn" type="button">Download to phone</button>
+      <button id="fileChatBtn" type="button">Send to my chat</button>
+      <button id="fileCancelBtn" type="button">Cancel</button>
+    </div>
+  </div>
+  <div id="blocked" role="alert"></div>
   <div id="bottom">
     <div id="settings" class="bar" role="group" aria-label="Stream settings">
       <label>Max quality <input id="slider" type="range" min="30" max="85" value="60" aria-label="Maximum picture quality" /></label>
@@ -521,8 +734,27 @@ _VIEWER_HTML = r"""<!doctype html>
       <button type="button" data-combo="win+d" aria-label="Show desktop, Win D">Desktop</button>
       <button type="button" data-key="win" aria-label="Start menu">Start</button>
       <span class="sep"></span>
+      <button type="button" data-combo="win+left" aria-label="Snap window left, Win Left">Snap &larr;</button>
+      <button type="button" data-combo="win+right" aria-label="Snap window right, Win Right">Snap &rarr;</button>
+      <button type="button" data-combo="win+up" aria-label="Maximize window, Win Up">Maximize</button>
+      <button type="button" data-combo="win+down" aria-label="Restore or minimize window, Win Down">Minimize</button>
+      <button type="button" data-combo="alt+f4" aria-label="Close app, Alt F4">Close app</button>
+      <button type="button" data-combo="ctrl+shift+esc" aria-label="Task Manager, Ctrl Shift Esc">Task Mgr</button>
+      <button type="button" data-combo="ctrl+t" aria-label="New tab, Ctrl T">New tab</button>
+      <button type="button" data-combo="ctrl+w" aria-label="Close tab, Ctrl W">Close tab</button>
+      <span class="sep"></span>
+      <button type="button" data-key="f1">F1</button>
+      <button type="button" data-key="f2">F2</button>
+      <button type="button" data-key="f3">F3</button>
+      <button type="button" data-key="f4">F4</button>
       <button type="button" data-key="f5">F5</button>
+      <button type="button" data-key="f6">F6</button>
+      <button type="button" data-key="f7">F7</button>
+      <button type="button" data-key="f8">F8</button>
+      <button type="button" data-key="f9">F9</button>
+      <button type="button" data-key="f10">F10</button>
       <button type="button" data-key="f11">F11</button>
+      <button type="button" data-key="f12">F12</button>
     </div>
     <div id="toolbar" class="bar" role="toolbar" aria-label="Remote controls">
       <button id="kbBtn" type="button" aria-pressed="false" aria-label="Keyboard and special keys">&#9000; Keys</button>
@@ -533,6 +765,9 @@ _VIEWER_HTML = r"""<!doctype html>
       <button id="modeBtn" type="button" aria-pressed="false" aria-label="Move the zoomed view">Pan</button>
       <button id="pasteBtn" type="button" aria-label="Paste phone clipboard on PC">Paste to PC</button>
       <button id="copyBtn" type="button" aria-label="Copy PC clipboard to phone">Copy from PC</button>
+      <button id="appsBtn" type="button" aria-label="Open apps and window view">Apps</button>
+      <button id="filesBtn" type="button" aria-label="Files on the PC">Files</button>
+      <button id="soundBtn" type="button" aria-pressed="false" aria-label="Hear the PC's sound">Sound</button>
       <button id="monBtn" type="button" aria-label="Switch monitor" hidden>Screen 1/1</button>
       <button id="setBtn" type="button" aria-pressed="false" aria-label="Stream settings">&#9881;</button>
       <button id="endBtn" type="button" aria-label="End remote session">End</button>
@@ -557,15 +792,24 @@ _VIEWER_HTML = r"""<!doctype html>
   var keyrow = $('keyrow'), settings = $('settings');
   var cursorEl = $('cursor'), padSurface = $('padSurface'), tapDot = $('tapDot'), ime = $('ime');
   var clipPanel = $('clipPanel'), clipText = $('clipText');
+  var appsBtn = $('appsBtn'), appsPanel = $('appsPanel'), appsList = $('appsList'), appViewBtn = $('appViewBtn');
+  var filesBtn = $('filesBtn'), filesPanel = $('filesPanel'), filesList = $('filesList'), filesPathEl = $('filesPath');
+  var filesUpBtn = $('filesUpBtn'), filePick = $('filePick'), fileActions = $('fileActions'), fileActName = $('fileActName');
+  var soundBtn = $('soundBtn'), blockedEl = $('blocked'), viewTitle = $('viewTitle');
 
   var vw = 1280, vh = 720;
   var frameCount = 0, frameWindow = Date.now(), shownFps = 0;
   var rttMs = null, lastStats = {};
   var stopped = false;
-  var lastFrame = null;           // last decoded frame, kept to redraw on zoom/pan
+  // The whole picture lives on an off-screen canvas: a frame either replaces
+  // it or paints only the parts that changed. It also redraws zoom and pan.
+  var screenCanvas = document.createElement('canvas');
+  var screenCtx = screenCanvas.getContext('2d');
+  var haveFrame = false;
   var redrawQueued = false;
   var rightClickMode = false, dragMode = false, mouseMode = false, panMode = false;
-  var renderBusy = false, queuedData = null;
+  var renderBusy = false, frameQueue = [], MAX_QUEUED = 30;
+  var windowView = false;
   var viewZoom = 1.0, viewPanX = 0, viewPanY = 0, panDrag = null;
   var ZOOM_STEPS = [1.0, 1.5, 2.0, 3.0];
   var monitor = 1, monitorCount = 1, hostW = 0, hostH = 0;
@@ -686,10 +930,10 @@ _VIEWER_HTML = r"""<!doctype html>
 
   // ── Drawing ───────────────────────────────────────────────────────
   function draw() {
-    if (!lastFrame) return;
+    if (!haveFrame) return;
     if (canvas.width !== vw || canvas.height !== vh) { canvas.width = vw; canvas.height = vh; resize(); }
     var vp = getViewport();
-    ctx.drawImage(lastFrame, vp.x, vp.y, vp.w, vp.h, 0, 0, vw, vh);
+    ctx.drawImage(screenCanvas, vp.x, vp.y, vp.w, vp.h, 0, 0, vw, vh);
     if (mouseMode) updateCursorOverlay();
   }
 
@@ -701,39 +945,98 @@ _VIEWER_HTML = r"""<!doctype html>
     requestAnimationFrame(function(){ redrawQueued = false; draw(); });
   }
 
-  function setFrame(image, width, height) {
-    if (lastFrame && lastFrame !== image && lastFrame.close) lastFrame.close();
-    lastFrame = image;
-    vw = width || vw;
-    vh = height || vh;
-    draw();
-    frameCount++;
-  }
-
-  function decodeFrame(data, done) {
+  function decodeImage(data, done) {
     var blob = new Blob([data], {type:'image/jpeg'});
     if (window.createImageBitmap) {
-      createImageBitmap(blob).then(function(bitmap){
-        setFrame(bitmap, bitmap.width, bitmap.height);
-        done();
-      }, function(){ done(); });
+      createImageBitmap(blob).then(done, function(){ done(null); });
       return;
     }
     var url = URL.createObjectURL(blob);
     var img = new Image();
-    img.onload = function(){ URL.revokeObjectURL(url); setFrame(img, img.naturalWidth, img.naturalHeight); done(); };
-    img.onerror = function(){ URL.revokeObjectURL(url); done(); };
+    img.onload = function(){ URL.revokeObjectURL(url); done(img); };
+    img.onerror = function(){ URL.revokeObjectURL(url); done(null); };
     img.src = url;
   }
+  function imageSize(img) { return {w: img.naturalWidth || img.width, h: img.naturalHeight || img.height}; }
+  function releaseImage(img) { if (img && img.close) { try { img.close(); } catch (e) {} } }
 
-  // Only the newest frame is decoded; older ones that arrive while decoding
-  // are dropped so the picture never falls behind the PC.
+  // "PDT1" starts a message with only the changed parts (see capture.py).
+  function isPatch(data) {
+    if (!data || data.byteLength < 10) return false;
+    var b = new Uint8Array(data, 0, 4);
+    return b[0] === 80 && b[1] === 68 && b[2] === 84 && b[3] === 49;
+  }
+
+  var lastKeyframeAsk = 0;
+  function requestKeyframe() {
+    var now = Date.now();
+    if (now - lastKeyframeAsk < 1000) return;
+    lastKeyframeAsk = now;
+    send({type:'keyframe'});
+  }
+
+  function applyFull(data, done) {
+    decodeImage(data, function(img){
+      if (img) {
+        var size = imageSize(img);
+        if (screenCanvas.width !== size.w || screenCanvas.height !== size.h) { screenCanvas.width = size.w; screenCanvas.height = size.h; }
+        screenCtx.drawImage(img, 0, 0);
+        releaseImage(img);
+        vw = size.w; vh = size.h;
+        haveFrame = true;
+        draw();
+        frameCount++;
+      }
+      done();
+    });
+  }
+
+  function applyPatch(data, done) {
+    var view = new DataView(data);
+    var count = view.getUint16(4), w = view.getUint16(6), h = view.getUint16(8);
+    if (!haveFrame || w !== screenCanvas.width || h !== screenCanvas.height) { requestKeyframe(); done(); return; }
+    var parts = [], off = 10;
+    for (var i = 0; i < count && off + 12 <= data.byteLength; i++) {
+      var len = view.getUint32(off + 8);
+      parts.push({x:view.getUint16(off), y:view.getUint16(off + 2), data:data.slice(off + 12, off + 12 + len)});
+      off += 12 + len;
+    }
+    var left = parts.length, images = new Array(parts.length);
+    if (!left) { done(); return; }
+    parts.forEach(function(part, index){
+      decodeImage(part.data, function(img){
+        images[index] = img;
+        if (--left) return;
+        for (var j = 0; j < parts.length; j++) {
+          if (images[j]) { screenCtx.drawImage(images[j], parts[j].x, parts[j].y); releaseImage(images[j]); }
+          else requestKeyframe();
+        }
+        draw();
+        frameCount++;
+        done();
+      });
+    });
+  }
+
+  // Frames are painted in order. A whole picture makes anything older
+  // pointless, so it replaces the queue; parts must all be painted, and if
+  // the phone falls too far behind it drops them and asks for a whole one.
   function pumpFrames() {
-    if (renderBusy || !queuedData) return;
+    if (renderBusy || !frameQueue.length) return;
     renderBusy = true;
-    var data = queuedData;
-    queuedData = null;
-    decodeFrame(data, function(){ renderBusy = false; if (queuedData) pumpFrames(); });
+    var data = frameQueue.shift();
+    var finish = function(){ renderBusy = false; pumpFrames(); };
+    if (isPatch(data)) applyPatch(data, finish); else applyFull(data, finish);
+  }
+  function onFrame(data) {
+    if (!data || !data.byteLength) return;
+    if (isPatch(data)) {
+      if (frameQueue.length >= MAX_QUEUED) { frameQueue = []; requestKeyframe(); return; }
+      frameQueue.push(data);
+    } else {
+      frameQueue = [data];
+    }
+    pumpFrames();
   }
 
   function updateMeter() {
@@ -769,7 +1072,7 @@ _VIEWER_HTML = r"""<!doctype html>
       videoRetry = Math.min(videoRetry + 1, 4);
       setTimeout(connectVideo, videoRetry === 1 ? 300 : 1000 * (videoRetry - 1));
     };
-    ws.onmessage = function(ev){ queuedData = ev.data; pumpFrames(); };
+    ws.onmessage = function(ev){ onFrame(ev.data); };
   }
 
   // ── Input WebSocket ───────────────────────────────────────────────
@@ -801,11 +1104,17 @@ _VIEWER_HTML = r"""<!doctype html>
         if (data.screen && data.screen.length === 2) { hostW = data.screen[0]; hostH = data.screen[1]; }
         monBtn.hidden = monitorCount < 2;
         monBtn.textContent = 'Screen ' + monitor + '/' + monitorCount;
+        updateViewState(data);
+        updateBlocked(data.blocked);
         updateMeter();
       } else if (data.type === 'clipboard') {
         onClipboardFromPc(data);
       } else if (data.type === 'clipboard_set') {
         showStatus(data.ok ? (data.pasted ? 'Pasted on PC' : 'Copied to PC clipboard') : 'Could not reach the PC clipboard');
+      } else if (data.type === 'windows') {
+        renderApps(data.items || []);
+      } else if (data.type === 'focus_window') {
+        showStatus(data.ok ? 'Switched' : 'Windows did not switch to that app');
       } else if (data.type === 'status' && data.message === 'failsafe') {
         showStatus('Pointer is in a screen corner (safety stop). Move it away and try again.');
       }
@@ -828,10 +1137,12 @@ _VIEWER_HTML = r"""<!doctype html>
   document.addEventListener('visibilitychange', function(){
     if (document.hidden) {
       if (videoWs) { try { videoWs.close(); } catch (e) {} }
+      if (audioWs) { try { audioWs.close(); } catch (e) {} }
     } else if (!stopped) {
       requestWakeLock();
       connectVideo();
       connectInput();
+      connectAudio();
       ping();
     }
   });
@@ -1390,6 +1701,7 @@ _VIEWER_HTML = r"""<!doctype html>
   monBtn.addEventListener('click', function(){
     var next = monitor >= monitorCount ? 1 : monitor + 1;
     send({type:'config', monitor: next});
+    windowView = false; setPressed(appViewBtn, false);
     viewZoom = 1.0; updateZoomUi();
     showStatus('Switching to screen ' + next);
   });
@@ -1415,6 +1727,7 @@ _VIEWER_HTML = r"""<!doctype html>
     if (!window.confirm('End the remote session? You will need a new link from the bot to connect again.')) return;
     send({type:'end'});
     stopped = true;
+    stopSound();
     setTimeout(function(){
       try { videoWs && videoWs.close(); } catch (e) {}
       try { inputWs && inputWs.close(); } catch (e) {}
@@ -1424,7 +1737,270 @@ _VIEWER_HTML = r"""<!doctype html>
     document.body.innerHTML = '<div style="color:#d4d4d4;font:16px system-ui;padding:32px;text-align:center">Remote session ended. You can close this page.</div>';
   });
 
+  // ── Apps and window view ──────────────────────────────────────────
+  function closePanels(except) {
+    [appsPanel, filesPanel, fileActions, clipPanel].forEach(function(p){ if (p !== except) p.classList.remove('show'); });
+  }
+  function listNote(list, text) {
+    list.textContent = '';
+    var li = document.createElement('li');
+    li.className = 'note';
+    li.textContent = text;
+    list.appendChild(li);
+  }
+  function renderApps(items) {
+    appsList.textContent = '';
+    if (!items.length) { listNote(appsList, 'No apps to show. The app list works on Windows.'); return; }
+    items.forEach(function(item){
+      var li = document.createElement('li');
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = (item.active ? '\u25b6 ' : '') + item.title + (item.minimized ? ' (minimized)' : '');
+      b.addEventListener('click', function(){
+        send({type:'focus_window', id:item.id});
+        appsPanel.classList.remove('show');
+        showStatus('Switching to ' + item.title);
+      });
+      li.appendChild(b);
+      appsList.appendChild(li);
+    });
+  }
+  function loadApps() { listNote(appsList, 'Loading...'); send({type:'windows'}); }
+  function updateViewState(data) {
+    windowView = data.view === 'window';
+    setPressed(appViewBtn, windowView);
+    var title = windowView ? (data.title || '') : '';
+    viewTitle.textContent = title;
+    viewTitle.hidden = !title;
+  }
+  appsBtn.addEventListener('click', function(){
+    var on = !appsPanel.classList.contains('show');
+    closePanels(appsPanel);
+    appsPanel.classList.toggle('show', on);
+    if (on) loadApps();
+  });
+  $('appsRefreshBtn').addEventListener('click', loadApps);
+  $('appsCloseBtn').addEventListener('click', function(){ appsPanel.classList.remove('show'); });
+  appViewBtn.addEventListener('click', function(){
+    windowView = !windowView;
+    setPressed(appViewBtn, windowView);
+    send({type:'config', window: windowView});
+    viewZoom = 1.0; updateZoomUi();
+    showStatus(windowView ? 'Showing only the app in front' : 'Showing the whole screen');
+  });
+
+  // ── Windows ignoring clicks ───────────────────────────────────────
+  function updateBlocked(block) {
+    var text = '';
+    if (block && block.reason === 'admin') {
+      text = 'Windows is ignoring taps in ' + (block.app || 'this app') + ' because it runs as administrator and the bot does not. ' +
+        'Switch to another app, or start the bot as administrator.';
+    } else if (block && block.reason === 'locked') {
+      text = 'The PC is locked or showing a Windows security prompt. Windows does not allow remote control there; finish it at the PC.';
+    }
+    blockedEl.textContent = text;
+    blockedEl.classList.toggle('show', !!text);
+  }
+
+  // ── Files ─────────────────────────────────────────────────────────
+  var filesPath = '', filesParent = '', fileChosen = null;
+  function api(url, options) {
+    var opts = options || {};
+    opts.credentials = 'same-origin';
+    return fetch(url, opts).then(function(r){
+      return r.json().catch(function(){ return {ok:false, message:'The PC did not answer.'}; });
+    }, function(){ return {ok:false, message:'Could not reach the PC.'}; });
+  }
+  function sizeText(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return Math.round(n / 1024) + ' KB';
+    return (n / 1048576).toFixed(1) + ' MB';
+  }
+  function openFiles(path) {
+    closePanels(filesPanel);
+    filesPanel.classList.add('show');
+    listNote(filesList, 'Loading...');
+    api('/files?path=' + encodeURIComponent(path || '')).then(renderFiles);
+  }
+  function fileButton(label, onClick) {
+    var li = document.createElement('li');
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.addEventListener('click', onClick);
+    li.appendChild(b);
+    filesList.appendChild(li);
+  }
+  function renderFiles(res) {
+    if (!res.ok) { listNote(filesList, res.message || 'That folder cannot be opened.'); return; }
+    filesPath = res.path; filesParent = res.parent || '';
+    filesPathEl.textContent = res.path;
+    filesUpBtn.disabled = !filesParent;
+    filesList.textContent = '';
+    (res.dirs || []).forEach(function(dir){ fileButton('\ud83d\udcc1 ' + dir.name, function(){ openFiles(dir.path); }); });
+    (res.files || []).forEach(function(file){
+      fileButton('\ud83d\udcc4 ' + file.name + '  ' + sizeText(file.size), function(){
+        if (file.blocked) { showStatus('Programs and scripts cannot be sent from here'); return; }
+        fileChosen = file;
+        fileActName.textContent = file.name + ' (' + sizeText(file.size) + ')';
+        fileActions.classList.add('show');
+      });
+    });
+    if (!(res.dirs || []).length && !(res.files || []).length) listNote(filesList, 'This folder is empty.');
+    if (res.more) listNote(filesList, 'Only the first items are shown.');
+  }
+  filesBtn.addEventListener('click', function(){
+    if (filesPanel.classList.contains('show')) { filesPanel.classList.remove('show'); return; }
+    openFiles(filesPath);
+  });
+  filesUpBtn.addEventListener('click', function(){ if (filesParent) openFiles(filesParent); });
+  $('filesCloseBtn').addEventListener('click', function(){ filesPanel.classList.remove('show'); });
+  $('fileCancelBtn').addEventListener('click', function(){ fileActions.classList.remove('show'); });
+  $('filesAddBtn').addEventListener('click', function(){ filePick.click(); });
+  filePick.addEventListener('change', function(){
+    var files = Array.prototype.slice.call(filePick.files || []);
+    filePick.value = '';
+    var i = 0;
+    function next() {
+      if (i >= files.length) { showStatus('Saved ' + files.length + (files.length === 1 ? ' file' : ' files') + ' on the PC'); openFiles(filesPath); return; }
+      var f = files[i++];
+      statusText.textContent = 'Sending ' + f.name + ' (' + i + ' of ' + files.length + ')...';
+      api('/upload?path=' + encodeURIComponent(filesPath), {
+        method:'POST',
+        headers:{'X-File-Name': encodeURIComponent(f.name), 'Content-Type':'application/octet-stream'},
+        body:f
+      }).then(function(res){ if (!res.ok) { showStatus(res.message || 'The file was not saved'); return; } next(); });
+    }
+    if (files.length) next();
+  });
+  $('fileChatBtn').addEventListener('click', function(){
+    if (!fileChosen) return;
+    fileActions.classList.remove('show');
+    showStatus('Sending to your chat...');
+    api('/sendfile', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path:fileChosen.path})})
+      .then(function(res){ showStatus(res.message || (res.ok ? 'Sent' : 'Not sent')); });
+  });
+  $('fileDownloadBtn').addEventListener('click', function(){
+    if (!fileChosen) return;
+    var file = fileChosen;
+    fileActions.classList.remove('show');
+    if (inTelegram) {
+      // Telegram downloads the file itself, without this page's cookie, so
+      // it gets a link that works once for this file.
+      api('/dlkey', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path:file.path})})
+        .then(function(res){
+          if (!res.ok) { showStatus(res.message || 'Download not available'); return; }
+          tgPost('web_app_request_file_download', {url: location.origin + res.url, file_name: file.name});
+          showStatus('If nothing happens, use Send to my chat');
+        });
+      return;
+    }
+    var a = document.createElement('a');
+    a.href = '/download?path=' + encodeURIComponent(file.path);
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+
+  // ── PC sound ──────────────────────────────────────────────────────
+  var audioCtx = null, audioWs = null, audioOn = false, audioNext = 0, audioRate = 24000, MU_TABLE = null;
+  function muTable() {
+    if (MU_TABLE) return MU_TABLE;
+    MU_TABLE = new Float32Array(256);
+    for (var i = 0; i < 256; i++) {
+      var y = i / 127.5 - 1;
+      MU_TABLE[i] = (y < 0 ? -1 : 1) * (Math.pow(256, Math.abs(y)) - 1) / 255;
+    }
+    return MU_TABLE;
+  }
+  function playChunk(buffer) {
+    var bytes = new Uint8Array(buffer), table = muTable();
+    if (!bytes.length) return;
+    var ab = audioCtx.createBuffer(1, bytes.length, audioRate);
+    var channel = ab.getChannelData(0);
+    for (var i = 0; i < bytes.length; i++) channel[i] = table[bytes[i]];
+    var src = audioCtx.createBufferSource();
+    src.buffer = ab;
+    src.connect(audioCtx.destination);
+    var now = audioCtx.currentTime;
+    // Keep about 80 ms in hand; if sound runs far behind, skip ahead.
+    if (audioNext < now + 0.02 || audioNext > now + 0.6) audioNext = now + 0.08;
+    src.start(audioNext);
+    audioNext += ab.duration;
+  }
+  function connectAudio() {
+    if (!audioOn || stopped || document.hidden || audioWs) return;
+    var proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    var ws = new WebSocket(proto + '://' + location.host + '/ws/audio');
+    audioWs = ws;
+    ws.binaryType = 'arraybuffer';
+    ws.onmessage = function(ev){
+      if (typeof ev.data === 'string') {
+        var m;
+        try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (m.type !== 'audio') return;
+        if (m.ok) { audioRate = m.rate || 24000; showStatus('Sound on'); }
+        else { showStatus(m.message || 'No sound from the PC'); stopSound(); }
+        return;
+      }
+      if (audioCtx) playChunk(ev.data);
+    };
+    ws.onclose = function(){
+      if (audioWs === ws) audioWs = null;
+      if (audioOn && !stopped && !document.hidden) setTimeout(connectAudio, 1500);
+    };
+  }
+  function stopSound() {
+    audioOn = false;
+    setPressed(soundBtn, false);
+    if (audioWs) { var ws = audioWs; audioWs = null; try { ws.close(); } catch (e) {} }
+  }
+  soundBtn.addEventListener('click', function(){
+    if (audioOn) { stopSound(); showStatus('Sound off'); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { showStatus('This browser cannot play sound'); return; }
+    if (!audioCtx) { try { audioCtx = new AC(); } catch (e) { showStatus('This browser cannot play sound'); return; } }
+    if (audioCtx.resume) audioCtx.resume();
+    audioOn = true;
+    setPressed(soundBtn, true);
+    connectAudio();
+  });
+
   updateZoomUi();
+})();
+</script>
+</body>
+</html>
+"""
+
+
+# Opened from the Remote button by the chat box: no code in the address, so
+# this page signs in with the launch data Telegram adds after "#" (the
+# browser never sends that part to a server by itself) and then loads the
+# viewer with the cookie it gets back.
+_TG_BOOT_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Pocket Desk Remote</title>
+<style>body{margin:0;background:#000;color:#d4d4d4;font:16px system-ui,sans-serif;padding:32px;text-align:center}</style>
+</head>
+<body>
+<p id="msg" role="status">Connecting to your PC...</p>
+<script>
+(function(){
+  'use strict';
+  var msg = document.getElementById('msg');
+  function fail() {
+    msg.textContent = 'This button works in your chat with the bot while a remote session runs. Send /remote there for a link.';
+  }
+  var data = '';
+  try { data = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData') || ''; } catch (e) {}
+  if (!data) { fail(); return; }
+  fetch('/tgauth', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'text/plain'}, body:data})
+    .then(function(r){ if (r.ok) location.replace('/' + location.hash); else fail(); }, fail);
 })();
 </script>
 </body>

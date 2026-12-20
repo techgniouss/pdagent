@@ -230,6 +230,14 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `REMOTE_JPEG_QUALITY` | No | `60` | Default JPEG quality (clamped 30–85) |
 | `REMOTE_MAX_WIDTH` | No | `1280` | Max downscale width for desktop frames (640–1920) |
 | `CLOUDFLARED_PATH` | No | auto-discovered | Override path to the `cloudflared` binary used by `/remote` |
+| `REMOTE_TUNNEL` | No | `quick` | `quick`, `cloudflare`, `tailscale` or `tailscale-private` (set with `/remote setup`) |
+| `REMOTE_PUBLIC_URL` | No | — | Hostname of your own Cloudflare tunnel |
+| `PDAGENT_CLOUDFLARE_TUNNEL_TOKEN` | No | — | Cloudflare tunnel token (credentials file: `cloudflare_tunnel_token`) |
+| `REMOTE_PORT` | No | `0` | Fixed local port for the viewer (8765 for a Cloudflare tunnel when 0) |
+| `TAILSCALE_PATH` | No | auto-discovered | Path to `tailscale.exe` |
+| `REMOTE_MENU_BUTTON` | No | `true` | Remote button next to the message box while a session runs |
+| `REMOTE_CAPTURE` | No | `mss` | `dxcam` for faster capture on Windows (optional extra) |
+| `REMOTE_UPLOAD_MAX_MB` | No | `100` | Largest file the viewer can add to the PC |
 
 ### Secrets — never commit
 
@@ -340,6 +348,29 @@ Once a tool is allowlisted and dispatched this way, **both** `GeminiClient` and 
 - **Logging:** use `logger = logging.getLogger(__name__)`, never `print()`
 - **Windows guard:** wrap Windows-only imports with `if platform.system() == "Windows":`
 - **No raw path strings:** use `pathlib.Path` throughout
+
+---
+
+## Changelog (every change a user can notice)
+
+Every pull request that changes something a user can notice adds a line to
+`CHANGELOG.md` under `## [Unreleased]` (or the version being prepared), in
+the same PR. This applies to every AI and every person working on the repo.
+
+- Write it in plain, high-level user words: what the user can now do, not how
+  it works. "Remote desktop: show only the app in front." not "Add FrameStream
+  crop via DWMWA_EXTENDED_FRAME_BOUNDS".
+- One short line per change, a few lines per release. No file names, function
+  names, PR numbers or internal detail.
+- Use `### Added`, `### Changed`, `### Fixed` or `### Removed`.
+- The bot shows the first lines of a version's section to users in its
+  "update available" and "you're now on vX" messages, so put the most useful
+  change first.
+- Changes nobody can notice (tests, refactors, CI, comments) skip it: add the
+  `no-changelog` label to the PR or put `[no changelog]` in its title.
+- The `Changelog` check (`.github/workflows/changelog.yml`,
+  `scripts/check_changelog.py`) fails a PR that changes `pocket_desk_agent/`
+  without touching `CHANGELOG.md` and isn't marked as above.
 
 ---
 
