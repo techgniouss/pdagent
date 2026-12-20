@@ -75,9 +75,16 @@ You start a coding agent on your PC, walk away, and it stops to ask "may I run t
 
 ## Screenshots
 
-> **Placeholder:** real screenshots are still to come. To add them, put the images in `assets/` and link them here, for example the button menu, an approval message, `/remote` on a phone and `/agents`.
+The remote desktop from `/remote`, in a phone-sized browser: tap an app, type from the phone, switch apps and show only the app in front.
 
-![Pocket Desk Agent demo](assets/demo.gif)
+![Remote desktop demo: typing in Notepad from the phone, then switching to Calculator](assets/remote-demo.gif)
+
+[Watch the clip as MP4](assets/remote-demo.mp4)
+
+<p>
+  <img src="assets/remote-keys.png" alt="Remote viewer with Notepad open and the Keys row showing Ctrl, Alt, Shift, Win, Esc, Tab and Enter" width="300">
+  <img src="assets/remote-apps.png" alt="Remote viewer with the Apps panel listing Notepad, the demo folder and Calculator" width="300">
+</p>
 
 ## Quick start
 
