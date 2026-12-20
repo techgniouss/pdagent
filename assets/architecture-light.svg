@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="940" viewBox="0 0 1280 940" role="img" aria-label="How Pocket Desk Agent works: your phone talks to the bot on your PC through Telegram; the bot runs AI, coding agents with approval buttons, PC control, remote desktop and schedules.">
+<defs><marker id="head" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8c959f"/></marker></defs>
+<rect x="0" y="0" width="1280" height="940" rx="18" fill="#f6f8fa"/>
+<text x="40" y="58" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="26" font-weight="800" fill="#1f2328" text-anchor="start">How Pocket Desk Agent works</text>
+<text x="40" y="84" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14" font-weight="400" fill="#59636e" text-anchor="start">The bot runs on your PC and only connects out to Telegram: no open ports, no account, only your Telegram user.</text>
+<rect x="36" y="120" width="222" height="620" rx="30" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<rect x="117.0" y="132" width="60" height="6" rx="3" fill="#d0d7de"/>
+<text x="147.0" y="166" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">Your phone</text>
+<text x="147.0" y="186" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">Telegram app</text>
+<rect x="50" y="206" width="194" height="124" rx="14" fill="#f0f4f8" stroke="#d0d7de" stroke-width="1"/>
+<text x="64" y="230" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#229ed9" text-anchor="start">Chat and buttons</text>
+<text x="64" y="252" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Type a message for the AI,</text>
+<text x="64" y="270" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">or tap /menu: every feature</text>
+<text x="64" y="288" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">as buttons, with a Guide.</text>
+<rect x="50" y="346" width="194" height="150" rx="14" fill="#f0f4f8" stroke="#d0d7de" stroke-width="1"/>
+<text x="64" y="370" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#f97316" text-anchor="start">An agent asks first</text>
+<text x="64" y="392" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">"Codex wants to run:</text>
+<text x="64" y="410" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">npm test"</text>
+<rect x="64" y="436" width="82" height="22" rx="11" fill="#22c55e" fill-opacity="0.16"/><rect x="64" y="436" width="82" height="22" rx="11" fill="none" stroke="#22c55e" stroke-width="1"/><text x="105.0" y="451" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#22c55e" text-anchor="middle">Approve</text><rect x="154" y="436" width="82" height="22" rx="11" fill="#ef4444" fill-opacity="0.16"/><rect x="154" y="436" width="82" height="22" rx="11" fill="none" stroke="#ef4444" stroke-width="1"/><text x="195.0" y="451" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#ef4444" text-anchor="middle">Decline</text>
+<text x="64" y="480" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Your tap answers it on the PC.</text>
+<rect x="50" y="560" width="194" height="140" rx="14" fill="#f0f4f8" stroke="#d0d7de" stroke-width="1"/>
+<text x="64" y="584" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#14b8a6" text-anchor="start">Remote desktop</text>
+<text x="64" y="606" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">See and control the PC in</text>
+<text x="64" y="624" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">the browser or inside</text>
+<text x="64" y="642" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Telegram (Mini App).</text>
+<rect x="300" y="186" width="128" height="300" rx="18" fill="#229ed9" fill-opacity="0.12"/><rect x="300" y="186" width="128" height="300" rx="18" fill="none" stroke="#229ed9" stroke-width="1.5"/>
+<circle cx="364.0" cy="234" r="22" fill="#229ed9"/>
+<path d="M357,235 l22,-10 l-6,22 l-5,-7 l-6,3 l1,-6 z" fill="#ffffff"/>
+<text x="364.0" y="282" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="middle">Telegram</text>
+<text x="364.0" y="310" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">Bot API relays</text>
+<text x="364.0" y="329" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">your messages</text>
+<text x="364.0" y="348" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">and button taps</text>
+<text x="364.0" y="400" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="600" fill="#1f2328" text-anchor="middle">No Premium</text>
+<text x="364.0" y="418" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="600" fill="#1f2328" text-anchor="middle">needed</text>
+<line x1="260" y1="268" x2="296" y2="268" stroke="#8c959f" stroke-width="2" marker-end="url(#head)" marker-start="url(#head)"/>
+<line x1="260" y1="420" x2="296" y2="420" stroke="#8c959f" stroke-width="2" marker-end="url(#head)" marker-start="url(#head)"/>
+<circle cx="281" cy="252" r="11" fill="#229ed9"/><text x="281" y="256.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+<circle cx="281" cy="404" r="11" fill="#229ed9"/><text x="281" y="408.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+<rect x="490" y="120" width="754" height="620" rx="22" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1.5"/>
+<text x="512" y="154" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#1f2328" text-anchor="start">Your Windows PC</text>
+<text x="662" y="154" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">pdagent  ·  Python, python-telegram-bot</text>
+<line x1="488" y1="298" x2="432" y2="298" stroke="#8c959f" stroke-width="2" marker-end="url(#head)" marker-start="url(#head)"/>
+<text x="459.0" y="282" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#59636e" text-anchor="middle">polls</text>
+<text x="459.0" y="268" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#59636e" text-anchor="middle">bot</text>
+<circle cx="459.0" cy="326" r="11" fill="#229ed9"/><text x="459.0" y="330.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+<rect x="510" y="172" width="714" height="40" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<rect x="510" y="172" width="5" height="40" rx="2" fill="#22c55e"/>
+<text x="528" y="197" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1f2328" text-anchor="start">Gatekeeper (safe_command)</text>
+<text x="724" y="197" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">only your Telegram account  ·  rate limits  ·  errors reported back</text>
+<rect x="510" y="220" width="714" height="40" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<rect x="510" y="220" width="5" height="40" rx="2" fill="#229ed9"/>
+<text x="528" y="245" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1f2328" text-anchor="start">Menu and commands</text>
+<text x="724" y="245" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">89 commands in command_map  ·  button menu  ·  Guide and tour</text>
+<circle cx="1210" cy="192" r="11" fill="#229ed9"/><text x="1210" y="196.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+<rect x="510" y="278" width="228" height="212" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<rect x="510" y="278" width="228" height="5" rx="2" fill="#8b5cf6"/>
+<circle cx="528" cy="305" r="5" fill="#8b5cf6"/>
+<text x="540" y="310" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" font-weight="700" fill="#1f2328" text-anchor="start">AI chat and computer use</text>
+<text x="526" y="330" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="start">ai_router: tried in your order</text>
+<circle cx="529" cy="350" r="2" fill="#59636e"/>
+<text x="538" y="354" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Asks before it clicks, types</text>
+<circle cx="529" cy="370" r="2" fill="#59636e"/>
+<text x="538" y="374" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">or changes anything.</text>
+<rect x="526" y="396" width="57.599999999999994" height="22" rx="11" fill="#8b5cf6" fill-opacity="0.16"/><rect x="526" y="396" width="57.599999999999994" height="22" rx="11" fill="none" stroke="#8b5cf6" stroke-width="1"/><text x="554.8" y="411" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#8b5cf6" text-anchor="middle">Gemini</text>
+<rect x="589.6" y="396" width="57.599999999999994" height="22" rx="11" fill="#8b5cf6" fill-opacity="0.16"/><rect x="589.6" y="396" width="57.599999999999994" height="22" rx="11" fill="none" stroke="#8b5cf6" stroke-width="1"/><text x="618.4" y="411" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#8b5cf6" text-anchor="middle">NVIDIA</text>
+<rect x="653.2" y="396" width="57.599999999999994" height="22" rx="11" fill="#8b5cf6" fill-opacity="0.16"/><rect x="653.2" y="396" width="57.599999999999994" height="22" rx="11" fill="none" stroke="#8b5cf6" stroke-width="1"/><text x="682.0" y="411" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#8b5cf6" text-anchor="middle">OpenAI</text>
+<rect x="526" y="424" width="57.599999999999994" height="22" rx="11" fill="#8b5cf6" fill-opacity="0.16"/><rect x="526" y="424" width="57.599999999999994" height="22" rx="11" fill="none" stroke="#8b5cf6" stroke-width="1"/><text x="554.8" y="439" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#8b5cf6" text-anchor="middle">Claude</text>
+<rect x="589.6" y="424" width="84.0" height="22" rx="11" fill="#8b5cf6" fill-opacity="0.16"/><rect x="589.6" y="424" width="84.0" height="22" rx="11" fill="none" stroke="#8b5cf6" stroke-width="1"/><text x="631.6" y="439" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#8b5cf6" text-anchor="middle">OpenRouter</text>
+<rect x="526" y="452" width="110.39999999999999" height="22" rx="11" fill="#8b5cf6" fill-opacity="0.16"/><rect x="526" y="452" width="110.39999999999999" height="22" rx="11" fill="none" stroke="#8b5cf6" stroke-width="1"/><text x="581.2" y="467" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#8b5cf6" text-anchor="middle">Your own model</text>
+<rect x="751" y="278" width="228" height="212" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<rect x="751" y="278" width="228" height="5" rx="2" fill="#f97316"/>
+<circle cx="769" cy="305" r="5" fill="#f97316"/>
+<text x="781" y="310" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" font-weight="700" fill="#1f2328" text-anchor="start">Coding agents</text>
+<text x="767" y="330" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="start">integrations/</text>
+<circle cx="770" cy="350" r="2" fill="#59636e"/>
+<text x="779" y="354" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Codex  ·  app-server</text>
+<circle cx="770" cy="370" r="2" fill="#59636e"/>
+<text x="779" y="374" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Claude Code  ·  Agent SDK</text>
+<circle cx="770" cy="390" r="2" fill="#59636e"/>
+<text x="779" y="394" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Antigravity  ·  agy acp</text>
+<circle cx="770" cy="410" r="2" fill="#59636e"/>
+<text x="779" y="414" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Desktop apps  ·  /appsend</text>
+<rect x="767" y="436" width="130.2" height="22" rx="11" fill="#f97316" fill-opacity="0.16"/><rect x="767" y="436" width="130.2" height="22" rx="11" fill="none" stroke="#f97316" stroke-width="1"/><text x="832.1" y="451" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#f97316" text-anchor="middle">Approve / Decline</text>
+<rect x="767" y="464" width="136.8" height="22" rx="11" fill="#f97316" fill-opacity="0.16"/><rect x="767" y="464" width="136.8" height="22" rx="11" fill="none" stroke="#f97316" stroke-width="1"/><text x="835.4" y="479" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#f97316" text-anchor="middle">never Always allow</text>
+<rect x="992" y="278" width="228" height="212" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<rect x="992" y="278" width="228" height="5" rx="2" fill="#3b82f6"/>
+<circle cx="1010" cy="305" r="5" fill="#3b82f6"/>
+<text x="1022" y="310" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" font-weight="700" fill="#1f2328" text-anchor="start">PC control</text>
+<text x="1008" y="330" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="start">handlers/ + FileManager</text>
+<circle cx="1011" cy="350" r="2" fill="#59636e"/>
+<text x="1020" y="354" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Files, only in approved folders</text>
+<circle cx="1011" cy="370" r="2" fill="#59636e"/>
+<text x="1020" y="374" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Apps and windows, click by text</text>
+<circle cx="1011" cy="390" r="2" fill="#59636e"/>
+<text x="1020" y="394" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Screenshots, keys, clipboard</text>
+<circle cx="1011" cy="410" r="2" fill="#59636e"/>
+<text x="1020" y="414" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">PC health, settings, media, lock</text>
+<rect x="510" y="503" width="228" height="212" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<rect x="510" y="503" width="228" height="5" rx="2" fill="#14b8a6"/>
+<circle cx="528" cy="530" r="5" fill="#14b8a6"/>
+<text x="540" y="535" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" font-weight="700" fill="#1f2328" text-anchor="start">Remote desktop</text>
+<text x="526" y="555" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="start">remote/: viewer server on 127.0.0.1</text>
+<circle cx="529" cy="575" r="2" fill="#59636e"/>
+<text x="538" y="579" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Only changed parts are sent</text>
+<circle cx="529" cy="595" r="2" fill="#59636e"/>
+<text x="538" y="599" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Touch, keys, apps, window view</text>
+<circle cx="529" cy="615" r="2" fill="#59636e"/>
+<text x="538" y="619" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Files both ways, optional sound</text>
+<circle cx="529" cy="635" r="2" fill="#59636e"/>
+<text x="538" y="639" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">One-time link, then a cookie</text>
+<rect x="751" y="503" width="228" height="212" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<rect x="751" y="503" width="228" height="5" rx="2" fill="#eab308"/>
+<circle cx="769" cy="530" r="5" fill="#eab308"/>
+<text x="781" y="535" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" font-weight="700" fill="#1f2328" text-anchor="start">Schedules and watchers</text>
+<text x="767" y="555" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="start">scheduler: saved to disk</text>
+<circle cx="770" cy="575" r="2" fill="#59636e"/>
+<text x="779" y="579" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Run later or on repeat</text>
+<circle cx="770" cy="595" r="2" fill="#59636e"/>
+<text x="779" y="599" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Watch the screen for text</text>
+<circle cx="770" cy="615" r="2" fill="#59636e"/>
+<text x="779" y="619" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Saved commands and recipes</text>
+<circle cx="770" cy="635" r="2" fill="#59636e"/>
+<text x="779" y="639" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Survive a restart</text>
+<rect x="992" y="503" width="228" height="212" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<rect x="992" y="503" width="228" height="5" rx="2" fill="#94a3b8"/>
+<circle cx="1010" cy="530" r="5" fill="#94a3b8"/>
+<text x="1022" y="535" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="14.5" font-weight="700" fill="#1f2328" text-anchor="start">Kept on your PC</text>
+<text x="1008" y="555" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="start">~/.pdagent/</text>
+<circle cx="1011" cy="575" r="2" fill="#59636e"/>
+<text x="1020" y="579" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Settings and the bot log</text>
+<circle cx="1011" cy="595" r="2" fill="#59636e"/>
+<text x="1020" y="599" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Keys in a private credentials file</text>
+<circle cx="1011" cy="615" r="2" fill="#59636e"/>
+<text x="1020" y="619" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Agent threads and schedules</text>
+<circle cx="1011" cy="635" r="2" fill="#59636e"/>
+<text x="1020" y="639" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#1f2328" text-anchor="start">Nothing in the cloud</text>
+<line x1="260" y1="632" x2="506" y2="632" stroke="#14b8a6" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#head)" marker-start="url(#head)"/>
+<text x="276" y="602" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#59636e" text-anchor="start">one-time link through</text>
+<text x="276" y="618" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#59636e" text-anchor="start">Cloudflare or Tailscale</text>
+<circle cx="281" cy="652" r="11" fill="#229ed9"/><text x="281" y="656.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">5</text>
+<text x="494" y="776" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="600" fill="#59636e" text-anchor="start">Leaves the PC only for what you turn on:</text>
+<rect x="752" y="761" width="130" height="22" rx="11" fill="#8b5cf6" fill-opacity="0.16"/><rect x="752" y="761" width="130" height="22" rx="11" fill="none" stroke="#8b5cf6" stroke-width="1"/><text x="817.0" y="776" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#8b5cf6" text-anchor="middle">your AI provider</text>
+<rect x="890" y="761" width="116" height="22" rx="11" fill="#f97316" fill-opacity="0.16"/><rect x="890" y="761" width="116" height="22" rx="11" fill="none" stroke="#f97316" stroke-width="1"/><text x="948.0" y="776" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#f97316" text-anchor="middle">agent sign-ins</text>
+<rect x="1014" y="761" width="179" height="22" rx="11" fill="#14b8a6" fill-opacity="0.16"/><rect x="1014" y="761" width="179" height="22" rx="11" fill="none" stroke="#14b8a6" stroke-width="1"/><text x="1103.5" y="776" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="600" fill="#14b8a6" text-anchor="middle">Cloudflare or Tailscale</text>
+<rect x="36" y="808" width="1208" height="108" rx="14" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+<circle cx="66.0" cy="840" r="11" fill="#229ed9"/><text x="66.0" y="844.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+<text x="86.0" y="845" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="start">You type or tap</text>
+<text x="86.0" y="864" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">in Telegram.</text>
+<circle cx="307.6" cy="840" r="11" fill="#229ed9"/><text x="307.6" y="844.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+<text x="327.6" y="845" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="start">The bot fetches it,</text>
+<text x="327.6" y="864" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">outbound only.</text>
+<circle cx="549.2" cy="840" r="11" fill="#229ed9"/><text x="549.2" y="844.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+<text x="569.2" y="845" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="start">It checks it's you,</text>
+<text x="569.2" y="864" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">then runs it.</text>
+<circle cx="790.8" cy="840" r="11" fill="#229ed9"/><text x="790.8" y="844.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+<text x="810.8" y="845" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="start">Agents ask first:</text>
+<text x="810.8" y="864" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">Approve or Decline.</text>
+<circle cx="1032.4" cy="840" r="11" fill="#229ed9"/><text x="1032.4" y="844.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">5</text>
+<text x="1052.4" y="845" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="start">Remote desktop runs</text>
+<text x="1052.4" y="864" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">over a one-time link.</text>
+<text x="640.0" y="900" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle">An unanswered approval counts as Decline after 15 minutes, and the bot never chooses "Always allow".</text>
+</svg>

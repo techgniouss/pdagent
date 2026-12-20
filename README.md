@@ -137,9 +137,10 @@ The bot never installs anything by itself; `pdagent setup` asks first.
 
 Pocket Desk Agent runs as a local process on your Windows PC and connects **outbound** to Telegram's servers via long-polling. No inbound port forwarding, router configuration or dynamic DNS is needed.
 
-```
-Your phone → Telegram → (outbound polling) → Pocket Desk Agent on your PC → action → reply
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+  <img alt="How Pocket Desk Agent works: your phone talks to the bot on your PC through Telegram. The bot checks it's you, then runs AI chat, coding agents with Approve / Decline buttons, PC control, schedules and the remote desktop, which streams over a one-time link through Cloudflare or Tailscale." src="assets/architecture-light.svg" width="100%">
+</picture>
 
 | Component | Role |
 | :--- | :--- |
@@ -148,7 +149,8 @@ Your phone → Telegram → (outbound polling) → Pocket Desk Agent on your PC 
 | `FileManager` | File access limited to `APPROVED_DIRECTORIES` |
 | `integrations/` | Codex app-server, Claude Agent SDK, `agy acp`, Remote Control, the desktop apps and the shared approval buttons |
 | `SchedulerRegistry` | Scheduled tasks and watchers, saved to disk |
-| `RemoteSession` | Screen capture, cloudflared tunnel and the browser viewer for `/remote` |
+| `ai_router` | Tries your AI providers in your order: Gemini, NVIDIA, OpenAI, Claude, OpenRouter or your own model |
+| `RemoteSession` | Screen capture (changed parts only), the browser viewer and its Cloudflare or Tailscale tunnel for `/remote` |
 
 ## Platform Compatibility
 
