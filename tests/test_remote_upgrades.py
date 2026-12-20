@@ -21,7 +21,7 @@ from PIL import Image  # noqa: E402
 
 from pocket_desk_agent.config import Config  # noqa: E402
 from pocket_desk_agent.handlers import remote  # noqa: E402
-from pocket_desk_agent.remote import audio, capture, files, input_bridge, tunnel, web_server, winstate  # noqa: E402
+from pocket_desk_agent.remote import audio, capture, input_bridge, tunnel, web_server, winstate  # noqa: E402
 from pocket_desk_agent.remote.session import ACTIVE_SESSIONS, RemoteSession, teardown  # noqa: E402
 
 UID = 4242
