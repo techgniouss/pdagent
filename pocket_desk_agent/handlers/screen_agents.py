@@ -100,6 +100,8 @@ async def offer_task(bot, user_id: int, chat_id: int, agent: sa.Agent, task: str
     async def on_choice(choice: str) -> str:
         if choice != approvals.APPROVE:
             return "Nothing was done."
+        if sa.running():
+            return f"{sa.running().agent.label} is already doing a task, so this one didn't start."
 
         async def go() -> None:
             try:

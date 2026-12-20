@@ -41,6 +41,7 @@ async def _run(args: list[str], *, cwd: Optional[str] = None, stdin_text: Option
         stdin=asyncio.subprocess.PIPE if stdin_text is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        env=tools.child_env(),
         **kwargs,
     )
     try:

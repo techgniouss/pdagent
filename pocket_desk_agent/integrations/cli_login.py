@@ -129,6 +129,7 @@ async def start(user_id: int, tool: str, device: bool = False) -> LoginRun:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        env=tools.child_env(),
     )
     run = LoginRun(tool=tool, process=process)
     run.reader = asyncio.create_task(_read(run))
@@ -234,6 +235,12 @@ async def wait_done(user_id: int, timeout: float, run: Optional[LoginRun] = None
     return False, f"❌ The sign-in didn't finish: {detail[0][:300]}"
 
 
+async def cancel_all() -> None:
+    """Stop every waiting sign-in (the bot is shutting down)."""
+    for user_id in list(_runs):
+        await cancel(user_id)
+
+
 async def cancel(user_id: int, run: Optional[LoginRun] = None) -> None:
     """Stop this user's waiting sign-in (or only ``run``, if it's still theirs)."""
     if run is None:
@@ -257,7 +264,7 @@ def is_signed_in(tool: str) -> bool:
     try:
         done = subprocess.run(
             argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=tools.child_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False

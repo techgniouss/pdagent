@@ -178,9 +178,17 @@ def clean(text: str) -> str:
 
 
 def waiting_question(buffer: str) -> Optional[str]:
-    """The question at the end of the output, when the program is waiting for an answer."""
-    tail = clean(buffer).rstrip(" ")
-    last = tail.splitlines()[-1].strip() if tail.splitlines() else ""
+    """The question at the end of the output, when the program is waiting for an answer.
+
+    A program waiting for typed input leaves its prompt without a line break
+    (``Continue? [y/N] ``). A question that ends its line is only text, so it
+    is never answered: an answer it didn't read would sit there and answer a
+    later question by itself.
+    """
+    tail = clean(buffer).rstrip(" \t")
+    if not tail or tail.endswith("\n"):
+        return None
+    last = tail.splitlines()[-1].strip()
     if last and _QUESTION.search(last):
         return last[-400:]
     return None
@@ -206,7 +214,7 @@ async def run(agent: Agent, task: str, preview: bool, ask: AskFn) -> str:
     """Run one task to the end, relaying the program's own questions through ``ask``."""
     global _current
     argv, extra_env, _note = build_argv(agent, task, preview)
-    env = {**os.environ, **extra_env}
+    env = tools.child_env(extra_env)
     process = await asyncio.create_subprocess_exec(
         *argv,
         stdin=asyncio.subprocess.PIPE,
@@ -238,11 +246,25 @@ async def run(agent: Agent, task: str, preview: bool, ask: AskFn) -> str:
             question = waiting_question(current.output)
             if question and len(current.output) != asked_at:
                 asked_at = len(current.output)
+                waited_from = time.time()
                 approved = await ask(question)
+                deadline += time.time() - waited_from  # your time to decide doesn't count
                 current.answered += 1
+                # Read anything it printed meanwhile: if it moved on, the
+                # question wasn't waiting for an answer, so none is typed.
+                try:
+                    extra = await asyncio.wait_for(process.stdout.read(1024), timeout=0.2)
+                except asyncio.TimeoutError:
+                    extra = b""
+                if extra:
+                    current.output = (current.output + extra.decode("utf-8", "replace"))[-_OUTPUT_LIMIT:]
+                    continue
                 if process.returncode is None and process.stdin is not None:
-                    process.stdin.write(b"y\n" if approved else b"n\n")
-                    await process.stdin.drain()
+                    try:
+                        process.stdin.write(b"y\n" if approved else b"n\n")
+                        await process.stdin.drain()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
         await process.wait()
     finally:
         if _current is current:
@@ -274,7 +296,7 @@ async def check(agent: Agent) -> str:
     try:
         process = await asyncio.create_subprocess_exec(
             exe, "doctor", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            stderr=asyncio.subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=tools.child_env(),
         )
         out, _ = await asyncio.wait_for(process.communicate(), 60)
     except (OSError, asyncio.TimeoutError) as exc:
@@ -330,12 +352,17 @@ async def config_path(agent: Agent = LOCALDIVE) -> Optional[str]:
         process = await asyncio.create_subprocess_exec(
             exe, "config", "path", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env=tools.child_env(),
         )
         out, _ = await asyncio.wait_for(process.communicate(), 30)
     except (OSError, asyncio.TimeoutError):
         return None
-    lines = [line.strip() for line in clean(out.decode("utf-8", "replace")).splitlines() if line.strip()]
-    return lines[-1] if lines else None
+    lines = [line.strip().strip('"') for line in clean(out.decode("utf-8", "replace")).splitlines() if line.strip()]
+    path = lines[-1] if lines else ""
+    # Only a full path to a .toml file is used, so nothing else is ever written.
+    if not path.lower().endswith(".toml") or not os.path.isabs(path):
+        return None
+    return path
 
 
 def set_profile_in(path: str, profile: str) -> None:
@@ -367,6 +394,7 @@ async def pull_models(profile: str) -> str:
     process = await asyncio.create_subprocess_exec(
         exe, "models", "pull", profile, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        env=tools.child_env(),
     )
     try:
         out, _ = await asyncio.wait_for(process.communicate(), 3 * 60 * 60)

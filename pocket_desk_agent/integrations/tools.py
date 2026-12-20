@@ -41,6 +41,22 @@ def which(name: str) -> Optional[str]:
     return shutil.which(name)
 
 
+def child_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """The environment for a program the bot starts, without the bot's own secrets.
+
+    The bot loads its keys (Telegram token, AI keys, Dropbox, smart plug…) into
+    its own environment; another program has no reason to see them. Only the
+    ones a run needs are added back through ``extra``.
+    """
+    from pocket_desk_agent.configure import _INI_ENV_MAP
+
+    secret = {env for (ftype, _section, _key), env in _INI_ENV_MAP.items() if ftype == "credentials"}
+    secret |= {"TELEGRAM_BOT_TOKEN", "PDAGENT_OPENAI_API_KEY", "PDAGENT_ANTHROPIC_API_KEY", "PDAGENT_OPENROUTER_API_KEY"}
+    env = {name: value for name, value in os.environ.items() if name not in secret}
+    env.update(extra or {})
+    return env
+
+
 # ── Copies that ship inside the desktop apps ───────────────────────────
 # The desktop apps carry their own command-line copies, often not on PATH.
 # The Codex app keeps codex.exe in a folder whose name changes with each app

@@ -23,7 +23,9 @@ from PIL import Image, ImageDraw, ImageFont
 logger = logging.getLogger(__name__)
 
 MAX_LABELS = 80
-LABELS_TTL_SECS = 120  # labels older than this may point at a screen that has changed
+LABELS_TTL_SECS = 120
+UIA_DEPTH = 12
+UIA_BUDGET_SECS = 3.0  # labels older than this may point at a screen that has changed
 _CLICKABLE_TYPES = {
     "Button", "Edit", "MenuItem", "Hyperlink", "CheckBox", "RadioButton", "ComboBox",
     "ListItem", "TabItem", "TreeItem", "SplitButton", "Document",
@@ -56,8 +58,16 @@ def _uia_targets(screen_w: int, screen_h: int) -> list[tuple[str, str, tuple[int
         from pywinauto import Desktop
 
         window = Desktop(backend="uia").get_active()
+        try:
+            # A depth limit keeps big windows (a browser page) from taking seconds.
+            elements = window.descendants(depth=UIA_DEPTH)
+        except TypeError:  # older pywinauto without depth
+            elements = window.descendants()
         found = []
-        for element in window.descendants():
+        started = time.time()
+        for element in elements:
+            if time.time() - started > UIA_BUDGET_SECS:
+                break
             info = element.element_info
             kind = getattr(info, "control_type", "") or ""
             if kind not in _CLICKABLE_TYPES:

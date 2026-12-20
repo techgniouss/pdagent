@@ -727,7 +727,9 @@ async def shutdown(bot) -> None:
     from pocket_desk_agent.integrations.antigravity_acp import backend as agy_backend
     from pocket_desk_agent.integrations.codex import backend as codex_backend
 
-    for close in (codex_backend.close, agy_backend.close, claude_remote.stop_all):
+    from pocket_desk_agent.integrations import cli_login, screen_agents
+
+    for close in (codex_backend.close, agy_backend.close, claude_remote.stop_all, screen_agents.stop, cli_login.cancel_all):
         try:
             await asyncio.wait_for(close(), 10)
         except Exception as exc:
