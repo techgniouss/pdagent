@@ -7,6 +7,7 @@
 /setnvidiakey  — saves the NVIDIA NIM API key to the credentials file
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -71,8 +72,8 @@ async def login_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # Already authenticated
-    if auth_client.is_authenticated(user_id):
-        user_info = auth_client.get_user_info(user_id)
+    if await asyncio.to_thread(auth_client.is_authenticated, user_id):
+        user_info = await asyncio.to_thread(auth_client.get_user_info, user_id)
         if not user_info:
             await update.message.reply_text(
                 "✅ Authentication is active, but user details could not be loaded right now.\n\n"
@@ -192,7 +193,7 @@ async def authcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     user_id = update.effective_user.id
 
-    if auth_client.is_authenticated(user_id):
+    if await asyncio.to_thread(auth_client.is_authenticated, user_id):
         await update.message.reply_text(
             "✅ You're already authenticated!\n\n"
             "Use /logout to sign out first if you want to re-authenticate."
@@ -267,14 +268,15 @@ async def authcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         oauth = auth_client._get_oauth_instance(user_id, auth_mode=auth_mode)
-        success = oauth.exchange_code(auth_code, verifier)
+        # Network calls: keep them off the event loop so the bot stays responsive.
+        success = await asyncio.to_thread(oauth.exchange_code, auth_code, verifier)
 
         if success:
             # Clean up pending state
             auth_client._pending_verifiers.pop(user_id, None)
             auth_client._pending_auth_modes.pop(user_id, None)
 
-            user_info = auth_client.get_user_info(user_id, auth_mode=auth_mode) or {
+            user_info = await asyncio.to_thread(auth_client.get_user_info, user_id, auth_mode=auth_mode) or {
                 "email": oauth.email,
                 "project_id": getattr(oauth, "project_id", None),
             }
@@ -335,8 +337,8 @@ async def checkauth_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if auth_client.is_authenticated(user_id):
-        user_info = auth_client.get_user_info(user_id)
+    if await asyncio.to_thread(auth_client.is_authenticated, user_id):
+        user_info = await asyncio.to_thread(auth_client.get_user_info, user_id)
         if not user_info:
             await update.message.reply_text(
                 "✅ Authentication is active, but user details could not be loaded right now."
@@ -375,7 +377,7 @@ async def logout_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     user_id = update.effective_user.id
 
-    if not auth_client.is_authenticated(user_id):
+    if not await asyncio.to_thread(auth_client.is_authenticated, user_id):
         await update.message.reply_text(
             "ℹ️ You're not currently authenticated.\n\nUse /login to authenticate."
         )

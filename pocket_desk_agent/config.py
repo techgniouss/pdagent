@@ -88,16 +88,27 @@ def _parse_user_ids(raw_value: str) -> list[int]:
     return user_ids
 
 
-_VALID_AI_PROVIDERS = ("gemini", "nvidia")
+_VALID_AI_PROVIDERS = ("gemini", "nvidia", "local", "openrouter", "openai", "anthropic")
+# Tried by default when set up; the paid cloud APIs join the order only when
+# the user sets them up (so a key that happens to be in the environment for
+# another tool never starts spending by surprise).
+_DEFAULT_AI_PROVIDER_ORDER = ("gemini", "nvidia", "local")
+_KEYED_CLOUD_PROVIDERS = (
+    # (config prefix, default base URL, default model)
+    ("OPENROUTER", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash"),
+    ("OPENAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
+    ("ANTHROPIC", "https://api.anthropic.com/v1", "claude-sonnet-4-5"),
+)
 
 
 def _parse_provider_order(raw_value: str) -> list[str]:
     """Parse a comma-separated AI provider order, dropping unknown tokens
     and de-duplicating while preserving first-occurrence order."""
     order = [p.strip().lower() for p in raw_value.split(",") if p.strip()]
+    order = [{"claude": "anthropic"}.get(p, p) for p in order]
     order = [p for p in order if p in _VALID_AI_PROVIDERS]
     order = list(dict.fromkeys(order))
-    return order or list(_VALID_AI_PROVIDERS)
+    return order or list(_DEFAULT_AI_PROVIDER_ORDER)
 
 
 _load_config_files()
@@ -135,7 +146,21 @@ class Config:
     NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
     NVIDIA_MODEL: str = DEFAULT_NVIDIA_MODEL
     NVIDIA_VISION_MODEL: str = DEFAULT_NVIDIA_VISION_MODEL
-    AI_PROVIDER_ORDER: list[str] = ["gemini", "nvidia"]
+    # ── Your own model on any OpenAI-compatible server (Ollama, LM Studio…) ──
+    LOCAL_AI_BASE_URL: str = "http://localhost:11434/v1"
+    LOCAL_AI_MODEL: str = ""
+    LOCAL_AI_VISION_MODEL: str = ""
+    LOCAL_AI_API_KEY: str = ""
+    OPENROUTER_API_KEY: str = ""
+    OPENROUTER_MODEL: str = "google/gemini-2.5-flash"
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
+    OPENAI_API_KEY: str = ""
+    OPENAI_MODEL: str = "gpt-4.1-mini"
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    ANTHROPIC_API_KEY: str = ""
+    ANTHROPIC_MODEL: str = "claude-sonnet-4-5"
+    ANTHROPIC_BASE_URL: str = "https://api.anthropic.com/v1"
+    AI_PROVIDER_ORDER: list[str] = ["gemini", "nvidia", "local"]
 
     # ── Remote desktop (/remote) ────────────────────────────────────
     REMOTE_ENABLED: bool = True
@@ -199,8 +224,21 @@ class Config:
             os.getenv("NVIDIA_VISION_MODEL", DEFAULT_NVIDIA_VISION_MODEL).strip()
             or DEFAULT_NVIDIA_VISION_MODEL
         )
+        cls.LOCAL_AI_BASE_URL = (
+            os.getenv("LOCAL_AI_BASE_URL", "http://localhost:11434/v1").strip() or "http://localhost:11434/v1"
+        )
+        cls.LOCAL_AI_MODEL = os.getenv("LOCAL_AI_MODEL", "").strip()
+        cls.LOCAL_AI_VISION_MODEL = os.getenv("LOCAL_AI_VISION_MODEL", "").strip()
+        cls.LOCAL_AI_API_KEY = os.getenv("LOCAL_AI_API_KEY", "").strip()
+        # The cloud providers read only Pocket Desk Agent's own settings
+        # (PDAGENT_<NAME>_API_KEY in the environment, or ~/.pdagent files),
+        # never a generic OPENAI_API_KEY another tool put in the environment.
+        for prefix, default_url, default_model in _KEYED_CLOUD_PROVIDERS:
+            setattr(cls, f"{prefix}_API_KEY", os.getenv(f"PDAGENT_{prefix}_API_KEY", "").strip())
+            setattr(cls, f"{prefix}_MODEL", os.getenv(f"PDAGENT_{prefix}_MODEL", "").strip() or default_model)
+            setattr(cls, f"{prefix}_BASE_URL", os.getenv(f"PDAGENT_{prefix}_BASE_URL", "").strip() or default_url)
         cls.AI_PROVIDER_ORDER = _parse_provider_order(
-            os.getenv("AI_PROVIDER_ORDER", ",".join(_VALID_AI_PROVIDERS))
+            os.getenv("AI_PROVIDER_ORDER", ",".join(_DEFAULT_AI_PROVIDER_ORDER))
         )
 
         cls.GOOGLE_OAUTH_ENABLED = (

@@ -11,7 +11,7 @@ from telegram.ext import ContextTypes
 from pocket_desk_agent.auth import is_user_allowed, AntigravityAuth
 from pocket_desk_agent.ai_router import AIRouter
 from pocket_desk_agent.gemini_client import GeminiClient
-from pocket_desk_agent.nvidia_client import NvidiaClient
+from pocket_desk_agent.nvidia_client import AnthropicClient, LocalModelClient, NvidiaClient, OpenAICompatibleClient
 from pocket_desk_agent.file_manager import FileManager
 
 # Check pywinauto availability without loading the heavy modules.
@@ -30,7 +30,17 @@ logger = logging.getLogger(__name__)
 auth_client = AntigravityAuth()
 gemini_client = GeminiClient()
 nvidia_client = NvidiaClient()
-ai_router = AIRouter(gemini_client, nvidia_client, auth_client)
+ai_router = AIRouter(
+    gemini_client,
+    nvidia_client,
+    auth_client,
+    others={
+        "local": LocalModelClient(),
+        "openrouter": OpenAICompatibleClient("openrouter"),
+        "openai": OpenAICompatibleClient("openai"),
+        "anthropic": AnthropicClient(),
+    },
+)
 file_manager = FileManager()
 
 # ── Recording state for custom command saver AND scheduler ──────────────────

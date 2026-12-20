@@ -20,10 +20,17 @@ _SECRET_PATTERNS = (
     re.compile(r"\bnvapi-[A-Za-z0-9_-]{10,}"),
     # Google API key
     re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),
+    # OpenAI, Anthropic and OpenRouter keys (sk-…, sk-ant-…, sk-or-…)
+    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
+    # Google OAuth access and refresh tokens
+    re.compile(r"\bya29\.[0-9A-Za-z._-]{20,}"),
+    re.compile(r"\b1//[0-9A-Za-z_-]{20,}"),
+    # x-api-key header values
+    re.compile(r"(?i)(x-api-key['\"]?\s*[:=]\s*['\"]?)[^\s'\",}]+"),
     # Authorization headers / bearer tokens
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{20,}"),
     # key=... / api_key=... / access_token=... query parameters
-    re.compile(r"(?i)([?&](?:key|api_key|apikey|access_token|token)=)[^&\s'\"]+"),
+    re.compile(r"(?i)([?&](?:key|api_key|apikey|access_token|token|code|refresh_token)=)[^&\s'\"]+"),
 )
 
 

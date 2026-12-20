@@ -130,8 +130,8 @@ def _backend(key: str):
 
 
 _INSTALL = {
-    CODEX: "Codex isn't installed on this PC. Install the Codex CLI (npm install -g @openai/codex), sign in once with: codex, then try again.",
-    CLAUDE: "Claude Code control needs the Claude Agent SDK on this PC: pip install claude-agent-sdk, and sign in once with: claude. Or use /claudecode remote with Claude Code installed.",
+    CODEX: "Codex isn't installed on this PC. Install the Codex CLI (npm install -g @openai/codex), sign in from here with /codex login, then try again.",
+    CLAUDE: "Claude Code control needs the Claude Agent SDK on this PC: pip install claude-agent-sdk, and sign in from here with /claudecode login. Or use /claudecode remote with Claude Code installed.",
     AGY: "The Antigravity CLI (agy) isn't installed on this PC. Install it from antigravity.google, sign in once with: agy, then try again.",
 }
 
@@ -344,6 +344,15 @@ async def _agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE, key
     sub = args[0].lower() if args else ""
     if key == CLAUDE and sub == "remote":
         await _claude_remote(update, stop=len(args) > 1 and args[1].lower() == "stop")
+        return
+    if key in (CODEX, CLAUDE) and sub == "login" and len(args) == 1:
+        from pocket_desk_agent.handlers import ai_models
+
+        ai_models._bot_for_announce = context.bot
+        text, markup = await ai_models.start_subscription_signin(
+            update.effective_user.id, "codex" if key == CODEX else "claude", chat_id=update.effective_chat.id,
+        )
+        await update.message.reply_text(text, reply_markup=markup)
         return
     if not _available(key):
         await update.message.reply_text(await asyncio.to_thread(_missing_message, key))
@@ -686,7 +695,7 @@ def agents_report(apps: dict[str, bool], infos: list, agent_desktop_found: bool)
     ad = by_key.get("agentdesktop")
     if ad is not None:
         lines.append(("✅ " if ad.found else "➖ ") + ad.label + ("" if ad.found else f"\n    {ad.install_hint}"))
-    for key in ("deskdive", "t3"):
+    for key in ("deskdive", "freefall", "localdive", "t3"):
         info = by_key.get(key)
         if info is not None:
             lines.append(("✅ " if info.found else "➖ ") + info.label + ("" if info.found else f"\n    {info.install_hint}"))
@@ -718,7 +727,9 @@ async def shutdown(bot) -> None:
     from pocket_desk_agent.integrations.antigravity_acp import backend as agy_backend
     from pocket_desk_agent.integrations.codex import backend as codex_backend
 
-    for close in (codex_backend.close, agy_backend.close, claude_remote.stop_all):
+    from pocket_desk_agent.integrations import cli_login, screen_agents
+
+    for close in (codex_backend.close, agy_backend.close, claude_remote.stop_all, screen_agents.stop, cli_login.cancel_all):
         try:
             await asyncio.wait_for(close(), 10)
         except Exception as exc:

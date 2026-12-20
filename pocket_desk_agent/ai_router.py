@@ -12,25 +12,34 @@ from pocket_desk_agent.constants import AUTH_MODE_APIKEY
 
 logger = logging.getLogger(__name__)
 
-_PROVIDER_LABELS = {"gemini": "Gemini", "nvidia": "NVIDIA"}
+_PROVIDER_LABELS = {
+    "gemini": "Gemini", "nvidia": "NVIDIA", "local": "your local model",
+    "openrouter": "OpenRouter", "openai": "OpenAI", "anthropic": "Claude",
+}
+_ALL = tuple(_PROVIDER_LABELS)
 
 _NO_PROVIDER_MESSAGE = (
     "No AI provider is configured. Use /login to sign in to Gemini, "
-    "or /setnvidiakey <key> to configure the NVIDIA fallback."
+    "or /aimodel to use NVIDIA, OpenRouter, OpenAI, Claude or your own model."
 )
 
 
 class AIRouter:
     """Tries each configured AI provider in order, falling back on failure."""
 
-    def __init__(self, gemini: Any, nvidia: Any, auth_client: Any) -> None:
+    def __init__(self, gemini: Any, nvidia: Any, auth_client: Any, others: Optional[dict[str, Any]] = None) -> None:
         self.gemini = gemini
         self.nvidia = nvidia
+        self.clients: dict[str, Any] = {"nvidia": nvidia, **(others or {})}
         self._auth_client = auth_client
 
+    def _openai_client(self, provider: str) -> Any:
+        """The client for a provider other than Gemini."""
+        return self.clients.get(provider)
+
     def _provider_order(self) -> list[str]:
-        order = [p for p in Config.AI_PROVIDER_ORDER if p in ("gemini", "nvidia")]
-        return order or ["gemini", "nvidia"]
+        order = [p for p in Config.AI_PROVIDER_ORDER if p in _ALL]
+        return order or ["gemini", "nvidia", "local"]
 
     def _is_provider_configured(self, provider: str, user_id: int) -> bool:
         if provider == "gemini":
@@ -41,8 +50,9 @@ class AIRouter:
             # event loop for every message.
             check = getattr(self._auth_client, "has_credentials", None) or self._auth_client.is_authenticated
             return bool(check(user_id))
-        if provider == "nvidia":
-            return bool(self.nvidia.is_configured())
+        if provider != "gemini":
+            client = self._openai_client(provider)
+            return client is not None and bool(client.is_configured())
         return False
 
     def configured_providers(self, user_id: int) -> list[str]:
@@ -79,7 +89,7 @@ class AIRouter:
                 )
             else:
                 history = self.gemini.get_or_create_session(user_id)
-                result = await self.nvidia.send_message(
+                result = await self._openai_client(provider).send_message(
                     user_id, message, file_manager, history=history, tool_runtime=tool_runtime,
                 )
                 self.gemini.commit_session(user_id, history)
@@ -117,7 +127,7 @@ class AIRouter:
                 )
             else:
                 history = self.gemini.get_or_create_session(user_id)
-                result = await self.nvidia.send_message_with_image(
+                result = await self._openai_client(provider).send_message_with_image(
                     user_id, message, image_bytes, history=history,
                 )
                 self.gemini.commit_session(user_id, history)

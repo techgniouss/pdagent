@@ -34,7 +34,8 @@ Manage the fundamental runtime state, session lifecycle, and system capabilities
 | `/menu` | Show the button menu: six areas (Screen, Apps, Files, AI coding, Schedules, System). Buttons that need input ask for it with a reply prompt. `/start` shows the same menu. | `/menu` |
 | `/help` | Show the interactive help menu. | `/help` |
 | `/status` | Verify Gemini API and session status. | `/status` |
-| `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`). | `/aiprovider nvidia,gemini` |
+| `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`, `local`, `openrouter`, `openai`, `anthropic`; `claude`, `ollama` and `chatgpt` also work). | `/aiprovider local,gemini` |
+| `/aimodel` | Set up every AI provider with buttons: paste an API key (your message is deleted after saving), set your own model's server, pick a model, test it, try it first or turn it off. Also signs you in to OpenRouter from your phone, and to Claude Code and Codex with your Claude or ChatGPT plan. | `/aimodel`, `/aimodel local ollama qwen3.8:27b` |
 | `/login` | Choose an authentication method and generate an OAuth link for Gemini access. | `/login` |
 | `/authcode <code>` | Complete OAuth login with the authorization code from your browser. | `/authcode 4/1ABCDEF...` |
 | `/checkauth` | Verify current authentication status and token health. | `/checkauth` |
@@ -73,6 +74,8 @@ Browse, read, and search files on the host machine. All operations are confined 
 | `/find <pattern>` | Search for files matching a glob pattern. | `/find *.py` |
 | `/info <path>` | Show metadata, size, and permissions for a file or folder. | `/info C:\data\log.txt` |
 | `/approvedirs` | View or change the sandbox's approved-directory allowlist at runtime — no restart needed. | `/approvedirs add C:\Projects` |
+| `/file new\|rename\|move\|delete` | Make a folder, rename (`old -> new`), move (`name -> folder`) or delete (asks first; folders only when empty) in the current folder. | `/file rename notes.txt -> todo.txt` |
+| *(send a file)* | Any file sent to the bot (not a picture) is saved in the current folder, up to 20 MB. A file with the same name is never overwritten. | — |
 
 ---
 
@@ -82,6 +85,9 @@ Direct Windows system management.
 
 | Command | Description | Example |
 | :--- | :--- | :--- |
+| `/settings` | Buttons for start with Windows, automatic updates and how long agents' approvals wait, plus the bot log (keys and tokens hidden). `/settings log` shows the log directly. | `/settings` |
+| `/sysinfo` | PC health: processor and memory use, free disk space, battery, and the programs using the most memory, each with a Close button that asks first. | `/sysinfo` |
+| `/media` | Volume down, mute, volume up, previous, play/pause, next, and lock the PC. | `/media` |
 | `/openapp <name>` | Open an approved desktop application by name (e.g. `notepad`, `calc`, `chrome`). Shows a picker when no argument is provided. | `/openapp notepad` |
 | `/closeapp <name>` | Close a running desktop application by name. | `/closeapp notepad` |
 | `/screenshot` | Capture and return the host's primary display. | `/screenshot` |
@@ -261,6 +267,7 @@ Talk to coding agents on your PC from Telegram through their official interfaces
 | `/agents` | App by app, what works on this PC (desktop app, command line or both), with what to install for the rest. | `/agents` |
 | `/appsend <claude\|codex\|antigravity> <message>` | Type a message into the desktop app itself and stream its reply back here; approval prompts the app shows meanwhile come as buttons. Needs only the app and agent-desktop. `/appsend stop` stops waiting. | `/appsend codex fix the failing test` |
 | `/codex <message>` | Talk to Codex through `codex app-server`. Replies stream into one message. New threads start in your current folder, ask before acting, and write only inside it. | `/codex fix the failing test` |
+| `/codex login`, `/claudecode login` | Sign Codex or Claude Code in with your ChatGPT or Claude plan: open the link on your phone, then paste back the code or the address the page shows. Codex can also use a one-time code. | `/codex login` |
 | `/codex` | List your Codex threads (including ones from the Codex app) as buttons to continue. `/codex new` starts fresh, `/codex stop` stops it. | `/codex` |
 | `/claudecode <message>` | Talk to Claude Code through the Claude Agent SDK (`pip install claude-agent-sdk`). Claude's multiple-choice questions come as buttons too. `continue` picks up your latest session in the folder, `new`, `stop`. | `/claudecode add a dark mode toggle` |
 | `/claudecode remote` | Start Claude Code's official Remote Control in your current folder and get the link to continue in the Claude app (approvals happen there). `/claudecode remote stop` ends it. | `/claudecode remote` |
@@ -268,6 +275,8 @@ Talk to coding agents on your PC from Telegram through their official interfaces
 | `/watchperm <claude\|antigravity\|codex> every <interval> for <duration>` | Watch the Claude desktop, Antigravity or Codex app window for approval prompts and send each one here with Approve / Decline buttons (needs agent-desktop). `mode=auto` clicks by itself instead (not for codex). | `/watchperm claude every 30s for 1h` |
 | `/appread <app>` | The latest text an app shows, e.g. Claude's last reply (needs agent-desktop). | `/appread Claude` |
 | `/deskdive <task>` | Optional DeskDive screen control, a last resort for apps nothing else reaches (install it yourself from its GitHub release; needs your own model key). Asks Approve / Decline first; steps DeskDive thinks are destructive wait for Confirm on the PC. `status` runs its check, `stop` ends the task. | `/deskdive open Notepad and type hello` |
+| `/freefall [preview] <task>` | Optional [Freefall](https://github.com/walidboulanouar/freefall) screen agent (Windows is a preview). Each task waits for your Approve; `preview` plans without clicking. It uses the AI you set up in `/aimodel` (or `FREEFALL_PROVIDER`, e.g. `chatgpt:` for your ChatGPT plan through the Codex CLI). Questions it asks on its command line come here as buttons; ones it shows only on screen stay on the PC. `stop`, `check`. | `/freefall preview open Notepad` |
+| `/localdive [preview] <task>` | Optional [localdive](https://github.com/EschatiaLabs/localdive) screen agent, fully offline on Ollama. `/localdive` shows the largest model profile this PC can run, with buttons to switch to it and download its models (after you approve). Same approvals as `/freefall`. | `/localdive open the Downloads folder` |
 | `/t3 <message>` | Message a T3 Code thread if its `t3` command is installed. `list`, `new`, `use <id>`. | `/t3 summarize the open PRs` |
 
 ---
@@ -373,7 +382,7 @@ When agent-desktop is installed, `/watchperm` clicks approval buttons through it
 
 - **Reactions:** the bot reacts 👀 when a command arrives and 👎 if it fails. Turn off with `REACTIONS_ENABLED=false`.
 - **Private command list:** the "/" command list is set only in the chats of `AUTHORIZED_USER_IDS`; anyone else sees none.
-- **Deep links:** `https://t.me/<your_bot>?start=menu_screen` (or `menu_apps`, `menu_files`, `menu_coding`, `menu_schedules`, `menu_system`) opens that menu area. `/menu` lists the links.
+- **Deep links:** `https://t.me/<your_bot>?start=menu_screen` (or `menu_apps`, `menu_files`, `menu_agents`, `menu_schedules`, `menu_system`) opens that menu area. `/menu` lists the links.
 - **Live progress:** `/update` and `/remote` edit one message as they go instead of sending several.
 - **Remote viewer inside Telegram:** `/remote` adds an "Open inside Telegram" button (a Web App). The text link, the QR code and this button each carry their own one-time code.
 - **Buttons for login and recipes:** after choosing a sign-in method, `/login` shows "Open Google sign-in" and "Paste the code" buttons. `/recipe list` shows each recipe as a button with Run, Add step and Delete.

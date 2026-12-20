@@ -69,6 +69,7 @@ async def start(user_id: int, folder: str, name: str) -> tuple[bool, str]:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        env=tools.child_env(),
         **kwargs,
     )
     seen: list[str] = []

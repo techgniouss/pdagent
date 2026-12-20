@@ -23,6 +23,7 @@ from pocket_desk_agent.handlers import (
     handle_message,
     handle_photo,
     handle_image_document,
+    handle_document_upload,
     error_handler,
     get_bot_commands,
     cleanup_scheduled_task_artifacts,
@@ -213,7 +214,7 @@ async def post_init(application: Application):
     try:
         loop = asyncio.get_running_loop()
         update_info = await loop.run_in_executor(None, startup_update_check)
-        if not update_info.up_to_date and not update_info.error:
+        if Config.AUTO_UPDATE_ENABLED and not update_info.up_to_date and not update_info.error:
             msg = format_update_notification(update_info)
             for user_id in Config.AUTHORIZED_USER_IDS:
                 try:
@@ -230,21 +231,22 @@ async def post_init(application: Application):
     # ── Background tasks (running inside the Application's event loop) ────
     spawn_background_task(scheduler_loop(application))
 
-    if Config.AUTO_UPDATE_ENABLED:
-        async def _notify_update(info):
-            msg = format_update_notification(info)
-            for user_id in Config.AUTHORIZED_USER_IDS:
-                try:
-                    await application.bot.send_message(
-                        chat_id=user_id,
-                        text=msg,
-                        parse_mode="Markdown",
-                    )
-                except Exception:
-                    pass
+    # The checker always runs and skips its check while update notices are
+    # off, so /settings can turn them on or off without a restart.
+    async def _notify_update(info):
+        msg = format_update_notification(info)
+        for user_id in Config.AUTHORIZED_USER_IDS:
+            try:
+                await application.bot.send_message(
+                    chat_id=user_id,
+                    text=msg,
+                    parse_mode="Markdown",
+                )
+            except Exception:
+                pass
 
-        interval = Config.AUTO_UPDATE_INTERVAL_MINUTES * 60
-        spawn_background_task(update_checker_loop(interval, _notify_update))
+    interval = Config.AUTO_UPDATE_INTERVAL_MINUTES * 60
+    spawn_background_task(update_checker_loop(interval, _notify_update))
 
     # ── Auto battery manager (resumes if previously enabled) ────────────────
     try:
@@ -529,6 +531,10 @@ def main():
     application.add_handler(MessageHandler(filters.PHOTO, safe_command(handle_photo)))
     application.add_handler(
         MessageHandler(filters.Document.IMAGE, safe_command(handle_image_document))
+    )
+    # Any other file sent to the bot is saved into the current folder.
+    application.add_handler(
+        MessageHandler(filters.Document.ALL & ~filters.Document.IMAGE, safe_command(handle_document_upload))
     )
     
     # Global error handler — catches anything that still slips through

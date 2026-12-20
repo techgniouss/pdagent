@@ -57,6 +57,9 @@ Pocket Desk Agent has access to:
 - **Google Gemini API** (optional): message text and attached images are sent to Google's API when you use AI chat or `/enhance`. No other data is sent.
 - **TempFile.org / Dropbox** (optional): APK files are uploaded only when you explicitly choose these delivery options after a build.
 
+- **Other AI providers** (optional): with `/aimodel`, AI chat text and pictures go to the provider you set up (NVIDIA, OpenAI, Anthropic or OpenRouter) or to your own model's server. A local server such as Ollama keeps them on your network. Keys are kept in `~/.pdagent/credentials`, and a Telegram message carrying a key is deleted after it's saved.
+- **Claude Code and Codex sign-in** (optional): the bot starts their own login on your PC and passes back the code or `http://localhost` address you paste. It only replays an address on your own PC to the port and path that login is waiting on, and never keeps the code.
+- **Freefall and localdive** (optional): `/freefall` passes your provider key only to Freefall's own process for that run; Freefall sends screenshots to that provider. localdive keeps everything on your PC. Neither is ever started with a flag that skips its own confirmations.
 - **Coding agents** (optional): prompts you send with `/codex`, `/claudecode`, `/agy` or `/appsend` go to that agent's provider (OpenAI, Anthropic, Google) through the agent's own sign-in on your PC, exactly as if you typed them on the PC.
 - **cloudflared** (optional): `/remote` streams the screen through a Cloudflare quick tunnel to the one browser that opens the link.
 

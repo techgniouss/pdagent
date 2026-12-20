@@ -41,6 +41,22 @@ def which(name: str) -> Optional[str]:
     return shutil.which(name)
 
 
+def child_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """The environment for a program the bot starts, without the bot's own secrets.
+
+    The bot loads its keys (Telegram token, AI keys, Dropbox, smart plug…) into
+    its own environment; another program has no reason to see them. Only the
+    ones a run needs are added back through ``extra``.
+    """
+    from pocket_desk_agent.configure import _INI_ENV_MAP
+
+    secret = {env for (ftype, _section, _key), env in _INI_ENV_MAP.items() if ftype == "credentials"}
+    secret |= {"TELEGRAM_BOT_TOKEN", "PDAGENT_OPENAI_API_KEY", "PDAGENT_ANTHROPIC_API_KEY", "PDAGENT_OPENROUTER_API_KEY"}
+    env = {name: value for name, value in os.environ.items() if name not in secret}
+    env.update(extra or {})
+    return env
+
+
 # ── Copies that ship inside the desktop apps ───────────────────────────
 # The desktop apps carry their own command-line copies, often not on PATH.
 # The Codex app keeps codex.exe in a folder whose name changes with each app
@@ -194,6 +210,10 @@ def status() -> list[ToolInfo]:
     agy = find_agy() or ""
     deskdive = which("deskdive") or ""
     t3 = which("t3") or ""
+    from pocket_desk_agent.integrations.screen_agents import FREEFALL, LOCALDIVE
+
+    freefall = FREEFALL.executable() or ""
+    localdive = LOCALDIVE.executable() or ""
     ad = agent_desktop.find_executable()
     return [
         ToolInfo("codex", "Codex command line (app-server)", bool(codex), codex,
@@ -208,6 +228,10 @@ def status() -> list[ToolInfo]:
                  "npm install -g agent-desktop  (or run: pdagent setup)"),
         ToolInfo("deskdive", "DeskDive (screen control, last resort)", bool(deskdive), deskdive,
                  "Optional. See github.com/lymvista/DeskDive and run: deskdive doctor"),
+        ToolInfo("freefall", "Freefall (screen agent)", bool(freefall), freefall,
+                 "Optional. See github.com/walidboulanouar/freefall (Windows is a preview)"),
+        ToolInfo("localdive", "localdive (offline screen agent on Ollama)", bool(localdive), localdive,
+                 "Optional. See github.com/EschatiaLabs/localdive, then run: localdive setup"),
         ToolInfo("t3", "T3 Code (t3 command)", bool(t3), t3,
                  "Optional. See github.com/pingdotgg/t3code"),
     ]
