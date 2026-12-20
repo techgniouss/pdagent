@@ -44,7 +44,7 @@ You start a coding agent on your PC, walk away, and it stops to ask "may I run t
 
 - **Self-hosted:** it runs on your PC and connects out to Telegram. No account, no open ports, no subscription.
 - **Only you:** only the Telegram accounts you list can use it, and file access stays inside the folders you approve.
-- **Buttons first:** `/menu` reaches every feature with buttons; slash commands still work.
+- **Buttons first:** `/menu` reaches every feature with buttons; slash commands still work. Its 📖 Guide has a short how-to for each area, and a quick tour shows the main buttons the first time.
 - **No Telegram Premium needed.**
 
 ## What you get
@@ -58,10 +58,11 @@ You start a coding agent on your PC, walk away, and it stops to ask "may I run t
 - Conversations carry on after a restart. `/agents` shows what works on your PC.
 
 ### Your PC, everywhere
-- **Live remote desktop** (`/remote`) in your phone's browser over a private HTTPS tunnel, with touch, keyboard, clipboard and multi-monitor controls.
+- **Live remote desktop** (`/remote`) in your phone's browser or inside Telegram, over a private HTTPS tunnel: touch, keyboard (with F-keys and window snapping), clipboard and multi-monitor controls, a view of just the app in front, files both ways, and optionally the PC's sound. Only the changed parts of the screen are sent, so it stays quick on mobile data. Use the quick link, or your own Cloudflare or Tailscale account for a fixed address (`/remote setup`).
 - **Desktop control:** screenshots, hotkeys, clipboard, windows, typing, scrolling, sleep, shutdown and a privacy screen.
 - **Any app's buttons and text** (`/appbuttons`, `/appread`, `/appsend <app>`) through Windows UI Automation, plus click-by-text with OCR.
-- **Files:** browse, read, search and download inside approved folders.
+- **Files:** browse, read, search and download inside approved folders; send a file to the bot to save it on the PC; new folder, rename, move and delete with `/file`.
+- **PC tools:** `/sysinfo` for memory, disks and busy programs, `/settings` for start with Windows and update notices, `/media` for volume and lock.
 
 ### Automation
 - **Schedules and watchers** that survive restarts: run a saved command later or on repeat, watch the screen for text, schedule a shutdown.
@@ -70,7 +71,7 @@ You start a coding agent on your PC, walk away, and it stops to ask "may I run t
 
 ### Optional extras
 - **AI chat and computer use:** chat, image analysis and natural-language PC control, with a confirmation button before anything changes. Use Gemini, NVIDIA, OpenAI, Claude, OpenRouter or your own model (Ollama, LM Studio and others), set up from Telegram with `/aimodel`, and pick the order they're tried in.
-- **Battery care** with a Qubo smart plug, and **auto-update** with `/update`.
+- **Battery care** with a Qubo smart plug, and **auto-update** with `/update`, which tells you what's new.
 
 ## Screenshots
 
@@ -106,6 +107,8 @@ To drive Claude Code through the SDK, install the extra: `pip install "pocket-de
 | Claude Code CLI | `/claudecode remote` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) |
 | Antigravity CLI (`agy`) | `/agy` | [antigravity.google](https://antigravity.google) |
 | cloudflared | `/remote` | Offered by `/remote` (winget) |
+| Tailscale (optional) | A fixed `/remote` address on your own Tailscale account | [tailscale.com](https://tailscale.com), then `/remote setup` |
+| Remote extras (optional) | The PC's sound in the remote viewer, faster screen capture | `pip install "pocket-desk-agent[remote]"` |
 | An AI model | AI chat, `/enhance` | Gemini with `/login`, or `/aimodel` for NVIDIA, OpenAI, Claude, OpenRouter or your own model |
 | Ollama, LM Studio or another OpenAI-compatible server | Your own model, offline | [ollama.com](https://ollama.com) or [lmstudio.ai](https://lmstudio.ai), then `/aimodel` |
 | DeskDive, T3 Code | `/deskdive`, `/t3` (optional, separate projects) | See [AGENTS_CONTROL.md](docs/AGENTS_CONTROL.md) |
@@ -378,14 +381,15 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | Command | Description |
 | :--- | :--- |
 | `/start` | Initialize the bot |
-| `/menu` | Show the button menu (also shown by `/start`) |
+| `/menu` | Show the button menu (also shown by `/start`), with a 📖 Guide for each area and a quick tour |
 | `/restart` | Restart the bot |
 | `/scroll up\|down [amount]` | Scroll the active window |
 | `/watch [screen\|notify\|perm\|stop]` | One entry point for the screen, notification and permission watchers |
 | `/schedules` | Scheduled tasks and watchers together |
 | `/help` | Show the help menu |
 | `/status` | Check Gemini API and session status |
-| `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`) |
+| `/aimodel` | Set up AI providers with buttons: paste a key, set your own server, pick a model, test it, sign in from your phone |
+| `/aiprovider [order]` | View or set the order AI providers are tried in (`gemini`, `nvidia`, `openai`, `claude`, `openrouter`, `local`) |
 | `/login` | Choose an authentication method and start the OAuth login flow |
 | `/authcode <code>` | Enter an OAuth verification code |
 | `/checkauth` | Check current authentication status |
@@ -393,7 +397,8 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/setnvidiakey <key>` | Configure the NVIDIA NIM fallback API key (used automatically when Gemini's quota is exhausted) |
 | `/new` | Clear chat history and start fresh |
 | `/enhance <prompt>` | Let Gemini improve a prompt |
-| `/update` | Upgrade the installed package and restart |
+| `/update` | Upgrade the installed package and restart; says what's new |
+| `/settings` | Start with Windows, update notices and the approval wait as buttons, with the bot log |
 | `/sync` | Force-sync the command list with Telegram's bot menu |
 | `/selftest` | Run non-GUI functional checks for command wiring |
 | *(any text/photo)* | Chat with Gemini |
@@ -403,8 +408,8 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | Command | Description |
 | :--- | :--- |
 | `/agents` | App by app, what works with Claude, Codex and Antigravity on this PC |
-| `/codex <message>` | Talk to Codex; each command and file change comes as Approve / Decline. `/codex` lists threads, `new`, `stop` |
-| `/claudecode <message>` | Talk to Claude Code; tool uses and Claude's questions come as buttons. `continue`, `new`, `stop`, `remote` |
+| `/codex <message>` | Talk to Codex; each command and file change comes as Approve / Decline. `/codex` lists threads, `new`, `stop`, `login` (sign in with your ChatGPT plan) |
+| `/claudecode <message>` | Talk to Claude Code; tool uses and Claude's questions come as buttons. `continue`, `new`, `stop`, `remote`, `login` (sign in with your Claude plan) |
 | `/agy <message>` | Talk to Antigravity through `agy acp`; approvals come as buttons. `new`, `stop` |
 | `/appsend <claude\|codex\|antigravity> <message>` | Message the desktop app itself; the reply and its approval prompts come back here. `/appsend <any app> <text>` types into that app |
 | `/appread <app>` | Read the latest text an app shows |
@@ -412,6 +417,8 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/watchperm <claude\|antigravity\|codex> every <interval> for <duration>` | Send each approval prompt in the app window to Telegram as buttons |
 | `/deskdive <task>` | Optional DeskDive screen control, after you approve |
 | `/t3 <message>` | Message a T3 Code thread |
+| `/freefall <task>` | Optional Freefall screen agent; each task waits for your Approve |
+| `/localdive <task>` | Optional localdive screen agent that runs fully offline; each task waits for your Approve |
 
 ### File System
 
@@ -425,6 +432,8 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/find <pattern>` | Search files by glob |
 | `/info <path>` | File/folder metadata |
 | `/approvedirs` | View or change the sandboxed directory allowlist |
+| `/file` | New folder, rename, move or delete (delete asks first) |
+| *(send a file)* | Send any file to the bot to save it in the current folder |
 
 ### Desktop Control
 
@@ -439,6 +448,8 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/clipboard <text>` | Set the clipboard |
 | `/pasteimage` | Reply to a Telegram photo to paste it into the focused desktop app (reply to an album picture to paste the whole album) |
 | `/viewclipboard` | Read the clipboard |
+| `/sysinfo` | Processor, memory, disks and the busiest programs, each with a Close button |
+| `/media` | Volume, play/pause and Lock the PC buttons |
 | `/battery` | Battery status |
 | `/autobattery <on\|off\|status>` | Auto-manage charging via smart plug (Qubo Smart Plug 10A) |
 | `/smartplug <on\|off\|status\|toggle>` | Control the smart plug manually |
@@ -539,13 +550,16 @@ Build reusable multi-step workflows with optional template variables (`{repo}`, 
 
 ### Remote Desktop
 
-> Requires `cloudflared` on PATH. Install: `winget install Cloudflare.cloudflared`. See [docs/REMOTE.md](docs/REMOTE.md).
+> Requires `cloudflared` on PATH (`winget install Cloudflare.cloudflared`), or Tailscale if you choose it in `/remote setup`. See [docs/REMOTE.md](docs/REMOTE.md).
 
 | Command | Description |
 | :--- | :--- |
-| `/remote` | Start a live browser-based remote desktop session — returns an HTTPS URL and QR code |
-| `/remote status` | Show active session URL and runtime stats (FPS, quality, idle time) |
+| `/remote` | Start a live remote desktop session: a one-time link, a QR code and Open, New link, Status and Stop buttons. While it runs, a Remote button sits next to the message box |
+| `/remote status` | Show the session (address, idle time, FPS, quality) with buttons for a fresh link |
 | `/remote stop` | Stop the active remote desktop session |
+| `/remote setup` | Choose the link: the quick link (default), your own Cloudflare tunnel, or Tailscale, for a fixed address that opens faster |
+
+The viewer's bottom bar has Keys (including F1 to F12, window snapping, Close app and Task Manager), Touchpad, Apps (switch apps, or show only the app in front), Files (download, send to your chat, add from the phone) and Sound (needs `pip install "pocket-desk-agent[remote]"`). It says when Windows ignores taps, for example in an administrator app or on the lock screen.
 
 ### Smart Plug & Auto Battery
 
@@ -567,7 +581,7 @@ Build reusable multi-step workflows with optional template variables (`{repo}`, 
 
 ## Security
 
-Pocket Desk Agent runs **entirely on your local machine** — no data is sent to any third-party server beyond Google's Gemini API and Telegram's message relay. Configure it carefully, as it provides system-level access to your workstation.
+Pocket Desk Agent runs **entirely on your local machine**. Besides Telegram's message relay, data goes only to the services you turn on: the AI provider you set up (Gemini, NVIDIA, OpenAI, Claude, OpenRouter, or none with your own model), and the tunnel for `/remote` (Cloudflare, or Tailscale if you choose it). See [SECURITY.md](SECURITY.md). Configure it carefully, as it provides system-level access to your workstation.
 
 1. **User allowlist**: Every request is checked against `AUTHORIZED_USER_IDS`. Unrecognized Telegram accounts are silently rejected — no error is returned to the sender.
 2. **Directory sandboxing**: File operations are restricted to `APPROVED_DIRECTORIES` using `Path.relative_to()` validation. Path traversal attacks (`../`) are blocked at the framework level.
@@ -643,6 +657,12 @@ No. With the desktop app and agent-desktop, `/appsend`, `/appread` and `/watchpe
 
 **Will it ever approve something for me?**
 No. Agent approvals wait for your tap and count as Decline if nobody answers in time (`APPROVAL_TIMEOUT_MINUTES`, default 15). "Always allow" is never pressed.
+
+**How do I find my way around?**
+Open `/menu` and tap 📖 Guide for a short how-to for each area, or take the quick tour again from there.
+
+**Can the remote desktop link stay the same?**
+Yes. The quick link is new each time, but `/remote setup` can use your own free Cloudflare or Tailscale account for a fixed address that opens faster. Each link still works only once, and the browser that opens it keeps access.
 
 **Does it need Telegram Premium?**
 No. It uses standard Bot API features only.
