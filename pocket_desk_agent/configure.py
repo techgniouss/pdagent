@@ -126,6 +126,7 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("config", "features", "auto_update_enabled"):        "AUTO_UPDATE_ENABLED",
     ("config", "features", "auto_update_interval_minutes"): "AUTO_UPDATE_INTERVAL_MINUTES",
     ("config", "features", "log_level"):                  "LOG_LEVEL",
+    ("config", "features", "approval_timeout_minutes"):   "APPROVAL_TIMEOUT_MINUTES",
     # config [smartplug] section
     ("config", "smartplug", "qubo_device_name"):          "QUBO_DEVICE_NAME",
     ("config", "smartplug", "battery_high_threshold"):    "BATTERY_HIGH_THRESHOLD",

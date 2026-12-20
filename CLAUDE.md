@@ -204,7 +204,10 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `NVIDIA_API_KEY` | No | — | NVIDIA NIM (build.nvidia.com) API key, enables the NVIDIA fallback provider |
 | `NVIDIA_BASE_URL` | No | `https://integrate.api.nvidia.com/v1` | NVIDIA NIM OpenAI-compatible API base URL |
 | `NVIDIA_MODEL` | No | `nvidia/nemotron-3-super-120b-a12b` | NVIDIA NIM model selection |
-| `AI_PROVIDER_ORDER` | No | `gemini,nvidia` | Comma-separated AI provider fallback order |
+| `AI_PROVIDER_ORDER` | No | `gemini,nvidia,local` | Comma-separated AI provider fallback order (`gemini`, `nvidia`, `local`, `openrouter`, `openai`, `anthropic`); a provider is skipped until it's set up |
+| `LOCAL_AI_BASE_URL` / `LOCAL_AI_MODEL` / `LOCAL_AI_API_KEY` | No | `http://localhost:11434/v1` / — / — | Your own OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM) |
+| `PDAGENT_OPENAI_API_KEY`, `PDAGENT_ANTHROPIC_API_KEY`, `PDAGENT_OPENROUTER_API_KEY` | No | — | Keys for OpenAI, Claude and OpenRouter (with `_MODEL` and `_BASE_URL`); prefixed so another tool's `OPENAI_API_KEY` is never used by surprise |
+| `APPROVAL_TIMEOUT_MINUTES` | No | `15` | How long an agent's approval waits for a tap (also set from `/settings`) |
 | `APPROVED_DIRECTORIES` | No | `Path.home()` | Comma-separated allowed paths for file ops |
 | `CLAUDE_DEFAULT_REPO_PATH` | No | `~/Documents` | Default repo root for Claude integration |
 | `UPLOAD_EXPIRY_TIME` | No | `1h` | Dropbox link expiry (`1h`/`12h`/`24h`/`72h`) |

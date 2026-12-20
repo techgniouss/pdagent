@@ -69,7 +69,7 @@ You start a coding agent on your PC, walk away, and it stops to ask "may I run t
 - **Build and fetch Android APKs** from React Native and Gradle projects.
 
 ### Optional extras
-- **Gemini AI chat and computer use:** chat, image analysis and natural-language PC control, with a confirmation button before anything changes.
+- **AI chat and computer use:** chat, image analysis and natural-language PC control, with a confirmation button before anything changes. Use Gemini, NVIDIA, OpenAI, Claude, OpenRouter or your own model (Ollama, LM Studio and others), set up from Telegram with `/aimodel`, and pick the order they're tried in.
 - **Battery care** with a Qubo smart plug, and **auto-update** with `/update`.
 
 ## Screenshots
@@ -106,7 +106,8 @@ To drive Claude Code through the SDK, install the extra: `pip install "pocket-de
 | Claude Code CLI | `/claudecode remote` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) |
 | Antigravity CLI (`agy`) | `/agy` | [antigravity.google](https://antigravity.google) |
 | cloudflared | `/remote` | Offered by `/remote` (winget) |
-| Gemini credentials | AI chat, `/enhance` | `/login` in Telegram, or an API key |
+| An AI model | AI chat, `/enhance` | Gemini with `/login`, or `/aimodel` for NVIDIA, OpenAI, Claude, OpenRouter or your own model |
+| Ollama, LM Studio or another OpenAI-compatible server | Your own model, offline | [ollama.com](https://ollama.com) or [lmstudio.ai](https://lmstudio.ai), then `/aimodel` |
 | DeskDive, T3 Code | `/deskdive`, `/t3` (optional, separate projects) | See [AGENTS_CONTROL.md](docs/AGENTS_CONTROL.md) |
 
 The bot never installs anything by itself; `pdagent setup` asks first.
@@ -627,6 +628,12 @@ Pocket Desk Agent runs **entirely on your local machine** — no data is sent to
 ---
 
 ## FAQ
+
+**Can I use my own model, or one that runs offline?**
+Yes. Run Ollama, LM Studio or another server that speaks the OpenAI chat format, then tap Set server in `/aimodel`. For desktop control, pick a model that handles tools and pictures. The 27B to 31B class (for example `qwen3.8:27b` or `gemma4:31b`) comes closest to Gemini 2.5 Flash but needs about a 24 GB graphics card or 32 GB+ of memory. Smaller models run on more PCs and make more mistakes.
+
+**Can I use my Claude or ChatGPT plan instead of an API key?**
+Through Claude Code and Codex, yes: tap the sign-in buttons in `/aimodel` (or `/claudecode login`, `/codex login`), sign in on your phone, and paste back the code or address the page shows. Then `/claudecode` and `/codex` use your plan. Anthropic and OpenAI don't let other apps use those plans for their own chat, so the bot's own AI chat uses an API key for Claude or OpenAI. OpenRouter can be signed in to from your phone too.
 
 **Do I need the command line tools for Claude, Codex or Antigravity?**
 No. With the desktop app and agent-desktop, `/appsend`, `/appread` and `/watchperm` work on their own, and `/codex` uses the copy that comes with the Codex app. The command line routes add one thing: each approval names its exact command or file.

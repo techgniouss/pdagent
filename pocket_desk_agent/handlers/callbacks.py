@@ -81,6 +81,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await handle_aimodel_callback(update, context):
         return
 
+    from pocket_desk_agent.handlers.pc_tools import handle_pc_callback
+
+    if await handle_pc_callback(update, context):
+        return
+
     from pocket_desk_agent.integrations.approvals import handle_approval_callback
     from pocket_desk_agent.handlers.agents import handle_agent_callback
 

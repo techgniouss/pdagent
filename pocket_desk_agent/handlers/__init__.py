@@ -218,3 +218,10 @@ from pocket_desk_agent.handlers.shortcuts import (  # noqa: F401,E402
     recipe_command,
 )
 from pocket_desk_agent.handlers.ai_models import aimodel_command  # noqa: F401,E402
+from pocket_desk_agent.handlers.pc_tools import (  # noqa: F401,E402
+    file_command,
+    handle_document_upload,
+    media_command,
+    settings_command,
+    sysinfo_command,
+)

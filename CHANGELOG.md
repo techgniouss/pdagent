@@ -2,6 +2,23 @@
 
 All notable changes to Pocket Desk Agent are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Use your own AI model: point the bot at Ollama, LM Studio or any server that speaks the OpenAI chat format. It works offline and needs no Gemini sign-in.
+- OpenAI, Claude and OpenRouter as AI providers, next to Gemini and NVIDIA, tried in the order you choose.
+- `/aimodel`: set up every AI provider from Telegram with buttons. Paste a key, set your server, pick a model, test it, or move it first.
+- Sign in from your phone: OpenRouter, plus Claude Code and Codex with your Claude or ChatGPT plan (`/claudecode login`, `/codex login`).
+- Send any file to the bot to save it on the PC, in the folder you're in.
+- `/file`: new folder, rename, move and delete, with a confirm step for delete.
+- `/sysinfo`: processor, memory, disks and the busiest programs, each with a Close button.
+- `/settings`: start with Windows, automatic updates and the approval wait as buttons, with the bot log inside.
+- `/media`: volume, play/pause and lock buttons.
+- `pdagent setup` asks about your own model and the new keys.
+
+### Changed
+- The coding agents menu is one list, grouped by Claude, Codex and Antigravity, with sign-in, stop and status buttons.
+
 ## [3.9.0] - unreleased
 
 ### Added

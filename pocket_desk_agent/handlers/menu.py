@@ -1,6 +1,6 @@
 """Button menu: every common command reachable without typing a slash command.
 
-/start and /menu show six areas as inline buttons. Tapping an area edits the
+/start and /menu show the areas as inline buttons. Tapping an area edits the
 same message into that area's buttons (no chat clutter). A button either runs
 a command that needs no input, or asks for the input with a reply prompt and
 then runs the command with what the user typed. Slash commands keep working.
@@ -64,6 +64,7 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("⬇️ Scroll down", "scroll", args=("down",)),
         MenuItem("🌅 Wake display", "wakeup"),
         MenuItem("🔒 Privacy screen", "privacy", ask="Send on, off or status"),
+        MenuItem("🎵 Media and lock", "media"),
     )),
     MenuArea("apps", "🧩 Apps", (
         MenuItem("🚀 Open app", "openapp"),
@@ -76,24 +77,38 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("⌨️ Type into an app", "appsend", ask="Send the app name, then the text, e.g. Notepad hello"),
         MenuItem("🧰 What works here", "agents"),
     )),
-    MenuArea("agents", "🤝 Coding agents", (
-        MenuItem("💬 Message the Claude app", "appsend", args=("claude",), ask="Send your message for the Claude app"),
-        MenuItem("💬 Message the Codex app", "appsend", args=("codex",), ask="Send your message for the Codex app"),
-        MenuItem("💬 Message the Antigravity app", "appsend", args=("antigravity",), ask="Send your message for the Antigravity app"),
-        MenuItem("🧬 Ask Codex", "codex", ask="Send your message for Codex"),
-        MenuItem("🗂 Codex threads", "codex"),
-        MenuItem("🤖 Ask Claude Code", "claudecode", ask="Send your message for Claude Code"),
-        MenuItem("↩️ Claude Code sessions", "claudecode"),
-        MenuItem("📱 Claude Remote Control link", "claudecode", args=("remote",)),
+    MenuArea("agents", "🤖 Coding agents", (
+        # Claude
+        MenuItem("🟠 Ask Claude Code", "claudecode", ask="Send your message for Claude Code"),
+        MenuItem("🟠 Claude Code sessions", "claudecode"),
+        MenuItem("🟠 Message the Claude app", "appsend", args=("claude",), ask="Send your message for the Claude app"),
+        MenuItem("🟠 Remote Control link", "claudecode", args=("remote",)),
+        MenuItem("🟠 Claude CLI window", "claudecli"),
+        MenuItem("🟠 Send to Claude CLI", "claudeclisend", ask="Send the prompt for Claude CLI"),
+        MenuItem("🟠 Claude Code in VS Code", "openclaudeinvscode"),
+        MenuItem("🟠 Sign in to Claude Code", "claudecode", args=("login",)),
+        MenuItem("🟠 Stop Claude Code", "claudecode", args=("stop",)),
+        # Codex
+        MenuItem("⚫ Ask Codex", "codex", ask="Send your message for Codex"),
+        MenuItem("⚫ Codex threads", "codex"),
+        MenuItem("⚫ Message the Codex app", "appsend", args=("codex",), ask="Send your message for the Codex app"),
+        MenuItem("⚫ Sign in to Codex", "codex", args=("login",)),
+        MenuItem("⚫ Stop Codex", "codex", args=("stop",)),
+        # Antigravity
         MenuItem("🪐 Ask Antigravity", "agy", ask="Send your message for Antigravity"),
-        MenuItem("⏹ Stop Codex", "codex", args=("stop",)),
-        MenuItem("⏹ Stop Claude Code", "claudecode", args=("stop",)),
-        MenuItem("⏹ Stop Antigravity", "agy", args=("stop",)),
-        MenuItem("📖 Read app text", "appread", ask="Send the app name, e.g. Claude"),
+        MenuItem("🪐 Message the Antigravity app", "appsend", args=("antigravity",), ask="Send your message for the Antigravity app"),
+        MenuItem("🪐 Open Antigravity", "openantigravity"),
+        MenuItem("🪐 Folder in Antigravity", "antigravityopenfolder"),
+        MenuItem("🪐 Stop Antigravity", "agy", args=("stop",)),
+        # Any agent
         MenuItem("🛂 Approvals from app windows", "watchperm", ask="Send: claude every 1m for 30m (or codex, antigravity …)"),
+        MenuItem("📖 Read app text", "appread", ask="Send the app name, e.g. Claude"),
         MenuItem("🖱 DeskDive task", "deskdive", ask="Describe what DeskDive should do on screen"),
         MenuItem("🧵 T3 Code", "t3", ask="Send your message for T3 Code"),
-        MenuItem("🧰 What's installed", "agents"),
+        MenuItem("🔨 Build", "build"),
+        MenuItem("📦 Get APK", "getapk"),
+        MenuItem("🛑 Stop build screenshots", "stopbuildscreenshot"),
+        MenuItem("📊 Agent status", "agents"),
     )),
     MenuArea("files", "📁 Files", (
         MenuItem("📍 Where am I", "pwd"),
@@ -103,17 +118,12 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("🔍 Find file", "find", ask="Send part of the file name"),
         MenuItem("🧾 File info", "info", ask="Send the file name"),
         MenuItem("⬇️ Download file", "getfile"),
+        MenuItem("⬆️ Upload to PC", "file", args=("upload",)),
+        MenuItem("📁 New folder", "file", args=("new",), ask="Send the new folder's name"),
+        MenuItem("✏️ Rename", "file", args=("rename",), ask="Send: old name -> new name"),
+        MenuItem("📦 Move", "file", args=("move",), ask="Send: name -> folder"),
+        MenuItem("🗑 Delete", "file", args=("delete",), ask="Send the name to delete (you'll confirm)"),
         MenuItem("🛡 Approved folders", "approvedirs"),
-    )),
-    MenuArea("coding", "🤖 AI coding", (
-        MenuItem("🧠 Claude CLI", "claudecli"),
-        MenuItem("📨 Send to Claude CLI", "claudeclisend", ask="Send the prompt for Claude CLI"),
-        MenuItem("🪐 Open Antigravity", "openantigravity"),
-        MenuItem("📂 Folder in Antigravity", "antigravityopenfolder"),
-        MenuItem("🧩 Claude Code in VS Code", "openclaudeinvscode"),
-        MenuItem("🔨 Build", "build"),
-        MenuItem("📦 Get APK", "getapk"),
-        MenuItem("🛑 Stop build screenshots", "stopbuildscreenshot"),
     )),
     MenuArea("schedules", "⏰ Schedules", (
         MenuItem("🗓 Tasks and watchers", "schedules"),
@@ -135,6 +145,8 @@ AREAS: tuple[MenuArea, ...] = (
     )),
     MenuArea("system", "⚙️ System", (
         MenuItem("ℹ️ Status", "status"),
+        MenuItem("🩺 PC health", "sysinfo"),
+        MenuItem("⚙️ Settings and log", "settings"),
         MenuItem("🔋 Battery", "battery"),
         MenuItem("🔌 Smart plug", "smartplug"),
         MenuItem("🔋 Auto battery", "autobattery"),

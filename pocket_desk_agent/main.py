@@ -23,6 +23,7 @@ from pocket_desk_agent.handlers import (
     handle_message,
     handle_photo,
     handle_image_document,
+    handle_document_upload,
     error_handler,
     get_bot_commands,
     cleanup_scheduled_task_artifacts,
@@ -529,6 +530,10 @@ def main():
     application.add_handler(MessageHandler(filters.PHOTO, safe_command(handle_photo)))
     application.add_handler(
         MessageHandler(filters.Document.IMAGE, safe_command(handle_image_document))
+    )
+    # Any other file sent to the bot is saved into the current folder.
+    application.add_handler(
+        MessageHandler(filters.Document.ALL & ~filters.Document.IMAGE, safe_command(handle_document_upload))
     )
     
     # Global error handler — catches anything that still slips through
