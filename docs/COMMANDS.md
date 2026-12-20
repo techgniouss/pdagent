@@ -32,6 +32,7 @@ Manage the fundamental runtime state, session lifecycle, and system capabilities
 | :--- | :--- | :--- |
 | `/start` | Initialize the bot and check authentication status. | `/start` |
 | `/menu` | Show the button menu: seven areas (Screen, Apps, Coding agents, Files, Schedules, System, AI & account) and a 📖 Guide with a short how-to per area and a quick tour. Buttons that need input ask for it with a reply prompt. `/start` shows the same menu, and the tour once. | `/menu` |
+| `/cancel` | Stop whatever the bot is waiting for you to type: a menu button's reply prompt (its reply bar goes away too) or a step-by-step picker such as `/getfile`. Typing `cancel` as the answer does the same. | `/cancel` |
 | `/help` | Show the interactive help menu. | `/help` |
 | `/status` | Verify Gemini API and session status. | `/status` |
 | `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`, `local`, `openrouter`, `openai`, `anthropic`; `claude`, `ollama` and `chatgpt` also work). | `/aiprovider local,gemini` |

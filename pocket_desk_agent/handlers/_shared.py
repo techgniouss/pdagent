@@ -236,10 +236,14 @@ def safe_command(func):
         is_command = isinstance(text, str) and text.startswith("/") and func.__name__ != "handle_message"
         # A button tap abandons a waiting prompt too; a button that asks for
         # input sets a fresh one while it runs.
-        if is_command or getattr(update, "callback_query", None) is not None:
-            from pocket_desk_agent.handlers.menu import pending_menu_input
+        # /cancel does this itself, so it can say whether anything stopped.
+        if func.__name__ != "cancel_command" and (
+            is_command or getattr(update, "callback_query", None) is not None
+        ):
+            from pocket_desk_agent.handlers.menu import drop_menu_input
 
-            pending_menu_input.pop(user_id, None)
+            # Also deletes the prompt, or Telegram keeps showing its reply bar.
+            await drop_menu_input(getattr(context, "bot", None), user_id)
         if is_command:
 
             # 👀 on the command right away, so the user sees it arrived even

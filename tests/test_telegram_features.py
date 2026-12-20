@@ -190,6 +190,8 @@ def test_every_command_is_reachable_without_typing() -> None:
     # commands, or needing a reply to a photo / a secret typed by hand.
     elsewhere = {
         "start", "menu", "authcode", "setnvidiakey", "pasteimage",
+        # Offered in every reply prompt ("Send /cancel to stop").
+        "cancel",
     }
     missing = {name for name, _h, _d in COMMAND_REGISTRY} - in_menu - elsewhere
     assert not missing, missing

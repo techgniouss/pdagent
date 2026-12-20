@@ -4,6 +4,14 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [3.10.1] - 2026-12-20
+
+### Fixed
+- Cancelling a menu question now really ends it. `/cancel` used to answer "Unknown command", and the question's reply bar kept coming back each time you opened the chat. Now `/cancel`, typing `cancel`, another command or another button all close the question and remove its reply bar.
+
+### Added
+- `/cancel` also stops a step-by-step picker that waits for a typed answer, such as `/getfile`.
+
 ## [3.10.0] - 2026-12-20
 
 ### Added

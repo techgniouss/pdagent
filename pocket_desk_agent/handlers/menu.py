@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Optional
 
-from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
@@ -179,6 +179,28 @@ _AREAS_BY_KEY = {area.key: area for area in AREAS}
 
 # user_id -> (command, asked_at, args placed before what the user types)
 pending_menu_input: dict[int, tuple] = {}
+# user_id -> (chat_id, message_id) of the reply prompt still in the chat.
+# Telegram keeps showing a prompt's reply bar until that message is gone, so
+# a prompt that was cancelled, replaced or left to expire is deleted.
+_menu_prompts: dict[int, tuple[int, int]] = {}
+
+
+async def clear_menu_prompt(bot: Any, user_id: int) -> None:
+    """Delete the user's open reply prompt, if any (best effort)."""
+    ref = _menu_prompts.pop(user_id, None)
+    if ref is None or bot is None:
+        return
+    try:
+        await bot.delete_message(chat_id=ref[0], message_id=ref[1])
+    except Exception as exc:  # already gone, too old to delete, offline
+        logger.info("Could not remove a menu reply prompt (non-fatal): %s", exc)
+
+
+async def drop_menu_input(bot: Any, user_id: int) -> bool:
+    """Stop waiting for typed input and remove its prompt. True if one was waiting."""
+    was_waiting = pending_menu_input.pop(user_id, None) is not None
+    await clear_menu_prompt(bot, user_id)
+    return was_waiting
 
 
 async def ask_for_input(
@@ -190,11 +212,40 @@ async def ask_for_input(
     prefix_args: tuple[str, ...] = (),
 ) -> None:
     """Ask for text with a reply prompt; the reply runs ``/command *prefix_args <text>``."""
+    # Only one prompt at a time: an older one would keep its reply bar.
+    await clear_menu_prompt(context.bot, user_id)
     pending_menu_input[user_id] = (command, time.time(), tuple(prefix_args))
-    await context.bot.send_message(
+    sent = await context.bot.send_message(
         chat_id=chat_id,
         text=f"{prompt}. Send /cancel to stop.",
         reply_markup=ForceReply(input_field_placeholder=prompt[:64]),
+    )
+    message_id = getattr(sent, "message_id", None)
+    if isinstance(message_id, int):
+        _menu_prompts[user_id] = (chat_id, message_id)
+
+
+async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/cancel — stop whatever the bot is waiting for you to type."""
+    if not update.effective_user or not update.message:
+        return
+    user_id = update.effective_user.id
+    stopped = await drop_menu_input(context.bot, user_id)
+    # Step-by-step pickers that wait for a typed number or name.
+    from pocket_desk_agent.handlers._shared import (
+        apk_retrieval_state,
+        build_state,
+        getfile_retrieval_state,
+    )
+
+    for state in (build_state, apk_retrieval_state, getfile_retrieval_state):
+        if state.pop(user_id, None) is not None:
+            stopped = True
+    # Removing the keyboard also clears a reply bar left by a prompt from
+    # before a restart, which the bot no longer knows about.
+    await update.message.reply_text(
+        "Cancelled." if stopped else "Nothing was waiting for your reply.",
+        reply_markup=ReplyKeyboardRemove(),
     )
 
 
@@ -390,13 +441,19 @@ async def consume_menu_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
     command, asked_at = pending[0], pending[1]
     prefix_args = list(pending[2]) if len(pending) > 2 else []
     text = update.message.text.strip()
+    user_id = update.effective_user.id
     if time.time() - asked_at > _INPUT_TTL_SECS:
+        await clear_menu_prompt(getattr(context, "bot", None), user_id)
         return False  # too old: treat the message normally
     if text.lower() in {"/cancel", "cancel"}:
-        await update.message.reply_text("Cancelled.")
+        await clear_menu_prompt(getattr(context, "bot", None), user_id)
+        await update.message.reply_text("Cancelled.", reply_markup=ReplyKeyboardRemove())
         return True
     if text.startswith("/"):
+        await clear_menu_prompt(getattr(context, "bot", None), user_id)
         return False  # the user moved on to another command
+    # Answered: the reply itself closes the prompt's reply bar.
+    _menu_prompts.pop(user_id, None)
     await _run_command(
         command,
         prefix_args + text.split(),
