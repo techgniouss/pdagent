@@ -26,7 +26,7 @@ class _RecordingDispatcher:
         return {"x": 0.5, "y": 0.5}
 
 
-async def _frames(session):
+async def _frames(session, stream=None):
     while not session.torn_down:
         yield b"\xff\xd8fake-jpeg\xff\xd9"
         await asyncio.sleep(0.05)

@@ -86,6 +86,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Remote desktop extras: the PC's sound on the phone (soundcard) and faster
+# screen capture with REMOTE_CAPTURE=dxcam. Both Windows only.
+remote = [
+    'soundcard>=0.4.2; sys_platform == "win32"',
+    'dxcam>=0.0.5; sys_platform == "win32"',
+]
 # Lets /claudecode drive Claude Code through Anthropic's Agent SDK.
 claude = [
     "claude-agent-sdk>=0.1.0",

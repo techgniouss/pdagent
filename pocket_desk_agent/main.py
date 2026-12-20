@@ -154,6 +154,15 @@ async def post_init(application: Application):
     except Exception as exc:
         logger.warning(f"[post_init] Failed to sync command menu: {exc}")
 
+    # A Remote button left by the chat box when the bot last stopped without
+    # ending its remote session points at an address that is gone.
+    try:
+        from pocket_desk_agent.handlers.remote import clear_stale_menu_buttons
+
+        await clear_stale_menu_buttons(application.bot, Config.AUTHORIZED_USER_IDS)
+    except Exception as exc:
+        logger.debug("[post_init] remote button check failed: %s", exc)
+
     # ── Tesseract OCR check ───────────────────────────────────────────────
     if not _tesseract_available():
         logger.warning(

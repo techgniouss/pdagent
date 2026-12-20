@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 MENU_PREFIX = "mn"
 # Commands whose typed reply can carry a key or a sign-in code.
-_TAKES_SECRETS = {"aimodel", "authcode", "setnvidiakey"}
+_TAKES_SECRETS = {"aimodel", "authcode", "setnvidiakey", "remote"}
 _INPUT_TTL_SECS = 600
 
 
@@ -54,6 +54,7 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("🌐 Remote desktop", "remote"),
         MenuItem("ℹ️ Remote info", "remote", args=("status",)),
         MenuItem("⏹ Stop remote", "remote", args=("stop",)),
+        MenuItem("🔗 Remote link setup", "remote", args=("setup",)),
         MenuItem("⌨️ Hotkey", "hotkey", ask="Send the keys, e.g. ctrl+c or win+d"),
         MenuItem("✍️ Type + Enter", "typeenter", ask="Send the text to type"),
         MenuItem("📋 Paste + Enter", "pasteenter"),

@@ -52,6 +52,14 @@ class RemoteSession:
     monitor_count: int = 1
     # Latest capture timings for the viewer's status line.
     stats: dict[str, float] = field(default_factory=dict)
+    # Window view: stream only the app in front instead of the whole monitor.
+    # ``capture_rect`` is what the last frame showed (a window or the monitor),
+    # in virtual-screen pixels; input maps into it.
+    window_mode: bool = False
+    capture_rect: Optional[tuple[int, int, int, int]] = None
+    capture_title: str = ""
+    # Bumped when a viewer asks for a whole picture (it fell behind).
+    keyframe_requests: int = 0
 
     server_runner: Any = None
     server_site: Any = None
@@ -63,6 +71,17 @@ class RemoteSession:
     active_ws: set[Any] = field(default_factory=set)
 
     torn_down: bool = False
+    # The Telegram bot, so the viewer can send a file to the chat and the
+    # chat's Remote button can be put back when the session ends.
+    bot: Any = None
+    # Run (awaited if a coroutine) once on teardown, e.g. to remove the
+    # Remote button by the chat box.
+    on_teardown: list[Any] = field(default_factory=list)
+    # Telegram Mini App sign-ins already used, so one can't be replayed.
+    used_init_data: set[str] = field(default_factory=set)
+    # One-time download links for Telegram's own downloader, which can't send
+    # the viewer's cookie: {key: (file path, expiry time)}.
+    download_keys: dict[str, tuple[str, float]] = field(default_factory=dict)
 
     # One-time codes for links sent to Telegram (the browser link and the
     # in-Telegram Mini App button each get their own); each is consumed on its
@@ -141,6 +160,7 @@ class RemoteSession:
         quality: Optional[int] = None,
         max_width: Optional[int] = None,
         monitor: Optional[int] = None,
+        window: Optional[bool] = None,
     ) -> None:
         if fps is not None:
             self.fps = max(2, min(30, int(fps)))
@@ -151,6 +171,13 @@ class RemoteSession:
             self.max_width = max(640, min(1920, int(max_width)))
         if monitor is not None:
             self.monitor_index = max(1, min(max(1, self.monitor_count), int(monitor)))
+            self.window_mode = False
+        if window is not None:
+            self.window_mode = bool(window)
+
+    def input_rect(self) -> Optional[tuple[int, int, int, int]]:
+        """What the viewer is showing, in host pixels: a window or the monitor."""
+        return self.capture_rect or self.monitor_rect
 
     def adapt_quality(self, congested: bool) -> None:
         """Lower JPEG quality quickly while frames back up; recover slowly."""
@@ -218,6 +245,15 @@ async def teardown(session: RemoteSession) -> None:
             await stop_tunnel(session.tunnel_proc)
         except Exception as exc:
             logger.debug("[remote] tunnel stop failed: %s", exc)
+
+    for callback in list(session.on_teardown):
+        try:
+            result = callback()
+            if asyncio.iscoroutine(result):
+                await asyncio.wait_for(result, timeout=5)
+        except Exception as exc:
+            logger.debug("[remote] teardown callback failed: %s", exc)
+    session.on_teardown.clear()
 
     ACTIVE_SESSIONS.pop(session.user_id, None)
     logger.info("[remote] session %s torn down", session.user_id)

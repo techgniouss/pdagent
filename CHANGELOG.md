@@ -18,8 +18,18 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 - Numbered labels on screenshots: the AI can click "box 7" instead of guessing where to click, which helps smaller and local models most. Screenshots the AI takes now reach every model that can see pictures, not only Gemini.
 - `/freefall` and `/localdive`: two optional screen agents you install yourself. Each task waits for your Approve, and their questions come to Telegram as buttons. localdive runs fully offline and picks the largest model your PC can run.
 
+- Remote desktop: Open, New link, Status and Stop buttons under the message, and a Remote button next to the message box while a session runs.
+- Remote desktop: use your own free Cloudflare or Tailscale account for a fixed address that opens faster (`/remote setup`). The quick link stays the default.
+- Remote desktop: only the changed parts of the screen are sent, so typing and small changes use much less data.
+- Remote desktop: show only the app in front, and switch between open apps from the phone.
+- Remote desktop: the viewer says when Windows is ignoring taps (an administrator app, or a locked PC).
+- Remote desktop: browse files on the PC, download them or send them to your chat, and add files from the phone.
+- Remote desktop: F1 to F12, window snapping, Close app, Task Manager and tab keys.
+- Remote desktop: hear the PC's sound on the phone (optional add-on).
+
 ### Changed
 - The coding agents menu is one list, grouped by Claude, Codex and Antigravity, with sign-in, stop and status buttons.
+- `/remote status` gives a fresh link instead of repeating one that may already be used.
 
 ## [3.9.0] - unreleased
 

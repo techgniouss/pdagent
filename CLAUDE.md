@@ -230,6 +230,14 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `REMOTE_JPEG_QUALITY` | No | `60` | Default JPEG quality (clamped 30–85) |
 | `REMOTE_MAX_WIDTH` | No | `1280` | Max downscale width for desktop frames (640–1920) |
 | `CLOUDFLARED_PATH` | No | auto-discovered | Override path to the `cloudflared` binary used by `/remote` |
+| `REMOTE_TUNNEL` | No | `quick` | `quick`, `cloudflare`, `tailscale` or `tailscale-private` (set with `/remote setup`) |
+| `REMOTE_PUBLIC_URL` | No | — | Hostname of your own Cloudflare tunnel |
+| `PDAGENT_CLOUDFLARE_TUNNEL_TOKEN` | No | — | Cloudflare tunnel token (credentials file: `cloudflare_tunnel_token`) |
+| `REMOTE_PORT` | No | `0` | Fixed local port for the viewer (8765 for a Cloudflare tunnel when 0) |
+| `TAILSCALE_PATH` | No | auto-discovered | Path to `tailscale.exe` |
+| `REMOTE_MENU_BUTTON` | No | `true` | Remote button next to the message box while a session runs |
+| `REMOTE_CAPTURE` | No | `mss` | `dxcam` for faster capture on Windows (optional extra) |
+| `REMOTE_UPLOAD_MAX_MB` | No | `100` | Largest file the viewer can add to the PC |
 
 ### Secrets — never commit
 

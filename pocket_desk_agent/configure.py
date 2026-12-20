@@ -97,6 +97,7 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("credentials", "default", "openrouter_api_key"):   "PDAGENT_OPENROUTER_API_KEY",
     ("credentials", "default", "openai_api_key"):       "PDAGENT_OPENAI_API_KEY",
     ("credentials", "default", "anthropic_api_key"):    "PDAGENT_ANTHROPIC_API_KEY",
+    ("credentials", "default", "cloudflare_tunnel_token"): "PDAGENT_CLOUDFLARE_TUNNEL_TOKEN",
     # config [bot] section
     ("config", "bot", "authorized_user_ids"):   "AUTHORIZED_USER_IDS",
     ("config", "bot", "telegram_bot_username"): "TELEGRAM_BOT_USERNAME",
@@ -128,6 +129,14 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("config", "features", "auto_update_interval_minutes"): "AUTO_UPDATE_INTERVAL_MINUTES",
     ("config", "features", "log_level"):                  "LOG_LEVEL",
     ("config", "features", "approval_timeout_minutes"):   "APPROVAL_TIMEOUT_MINUTES",
+    # config [remote] section
+    ("config", "remote", "tunnel"):          "REMOTE_TUNNEL",
+    ("config", "remote", "public_url"):      "REMOTE_PUBLIC_URL",
+    ("config", "remote", "port"):            "REMOTE_PORT",
+    ("config", "remote", "menu_button"):     "REMOTE_MENU_BUTTON",
+    ("config", "remote", "capture"):         "REMOTE_CAPTURE",
+    ("config", "remote", "upload_max_mb"):   "REMOTE_UPLOAD_MAX_MB",
+    ("config", "remote", "tailscale_path"):  "TAILSCALE_PATH",
     # config [smartplug] section
     ("config", "smartplug", "qubo_device_name"):          "QUBO_DEVICE_NAME",
     ("config", "smartplug", "battery_high_threshold"):    "BATTERY_HIGH_THRESHOLD",
@@ -503,12 +512,13 @@ def _configure_windows_startup(manager=None, input_func=input) -> None:
 # ---------------------------------------------------------------------------
 
 _KEPT_BY_FULL_WIZARD = {
-    "credentials": ("openrouter_api_key", "openai_api_key", "anthropic_api_key"),
+    "credentials": ("openrouter_api_key", "openai_api_key", "anthropic_api_key", "cloudflare_tunnel_token"),
     "bot": (
         "openrouter_model", "openrouter_base_url", "openai_model", "openai_base_url",
         "anthropic_model", "anthropic_base_url", "local_ai_vision_model",
     ),
     "features": ("approval_timeout_minutes",),
+    "remote": ("tunnel", "public_url", "port", "menu_button", "capture", "upload_max_mb", "tailscale_path"),
 }
 
 
@@ -780,14 +790,18 @@ def _run_full_wizard() -> None:
         "battery_low_threshold": smart_plug_fields["battery_low_threshold"],
         "battery_poll_interval": smart_plug_fields["battery_poll_interval"],
     }
-    for section in ("bot", "features"):
+    for section in ("bot", "features", "remote"):
         for key in _KEPT_BY_FULL_WIZARD[section]:
             value = old_cfg.get(section, key, fallback="")
             if value:
+                if not cfg_parser.has_section(section):
+                    cfg_parser[section] = {}
                 cfg_parser[section][key] = value
     # A provider whose key was kept stays in the order it was tried in.
     order = [p for p in cfg_parser["bot"]["ai_provider_order"].split(",") if p]
     for key in _KEPT_BY_FULL_WIZARD["credentials"]:
+        if not key.endswith("_api_key"):
+            continue
         provider = key.removesuffix("_api_key")
         if cred_parser["default"].get(key) and provider not in order:
             order.append(provider)

@@ -166,8 +166,11 @@ Stream your desktop to a mobile browser and control mouse + keyboard from anywhe
 | Command | Description | Example |
 | :--- | :--- | :--- |
 | `/remote` | Start a live remote-control session. Returns a public HTTPS URL and a QR code. The first browser that opens the link is bound to the session. | `/remote` |
-| `/remote status` | Show the active remote session URL and runtime details (idle time, FPS, quality, width, start time). | `/remote status` |
+| `/remote status` | Show the active session (address, open connections, idle time, FPS, quality, start time) with buttons for a fresh link. | `/remote status` |
 | `/remote stop` | Stop the active remote session for this user. | `/remote stop` |
+| `/remote setup` | Choose the link: the quick link (default), your own Cloudflare tunnel, or Tailscale. Paste the tunnel token and address here. | `/remote setup` |
+
+The message has **Open inside Telegram**, **New link**, **Status** and **Stop** buttons, and while a session runs a **Remote** button sits next to the message box.
 
 **Prerequisites:** `cloudflared` must be available. If it is missing, `/remote` detects this and offers to install it automatically via `winget` (Windows only) — approve with the inline button. To install manually: `winget install Cloudflare.cloudflared`. Set `CLOUDFLARED_PATH` in `~/.pdagent/config` to point to a custom binary location.
 
@@ -187,7 +190,11 @@ Stream your desktop to a mobile browser and control mouse + keyboard from anywhe
 | **zoom** button | Cycle zoom levels: 1.0× → 1.5× → 2.0× → 3.0× → 1.0× |
 | **view pan** button | When zoomed: drag the canvas to scroll the viewport (instead of dragging the remote mouse) |
 | Quality slider | Adjust JPEG stream quality (30–85); lower = faster on slow connections |
-| **end** button | Disconnect client (session stays alive until `/remote stop` or idle timeout) |
+| **Apps** button | List open apps to switch to, and "Show only the app in front" (window view) |
+| **Files** button | Browse your approved folders; download a file, send it to your chat, or add files from the phone |
+| **Sound** button | Hear the PC (needs the optional `pocket-desk-agent[remote]` add-on on the PC) |
+| Key row | Esc, Tab, arrows, Copy/Paste, Alt+Tab, Snap left/right, Maximize, Minimize, Close app (Alt+F4), Task Manager, New/Close tab, F1–F12 |
+| **End** button | End the session |
 
 **Desktop browser:** full mouse (move, left/right/middle click, drag, scroll wheel) and keyboard are supported natively.
 
