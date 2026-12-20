@@ -199,7 +199,7 @@ from pocket_desk_agent.handlers.workflow_recipes import (  # noqa: F401
 )
 
 # ── Button menu ─────────────────────────────────────────────────────────────
-from pocket_desk_agent.handlers.menu import menu_command  # noqa: F401,E402
+from pocket_desk_agent.handlers.menu import cancel_command, menu_command  # noqa: F401,E402
 from pocket_desk_agent.handlers.desktop_apps import appbuttons_command, appread_command  # noqa: F401,E402
 from pocket_desk_agent.handlers.agents import (  # noqa: F401,E402
     agents_command,
