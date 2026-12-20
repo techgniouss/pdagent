@@ -632,6 +632,9 @@ Pocket Desk Agent runs **entirely on your local machine** — no data is sent to
 **Can I use my own model, or one that runs offline?**
 Yes. Run Ollama, LM Studio or another server that speaks the OpenAI chat format, then tap Set server in `/aimodel`. For desktop control, pick a model that handles tools and pictures. The 27B to 31B class (for example `qwen3.8:27b` or `gemma4:31b`) comes closest to Gemini 2.5 Flash but needs about a 24 GB graphics card or 32 GB+ of memory. Smaller models run on more PCs and make more mistakes.
 
+**Can it click accurately with a small or local model?**
+Better than before: the AI can take a screenshot with a numbered box on every button and word, then click by number. For more, the optional `/freefall` and `/localdive` screen agents work alongside, each task approved in Telegram.
+
 **Can I use my Claude or ChatGPT plan instead of an API key?**
 Through Claude Code and Codex, yes: tap the sign-in buttons in `/aimodel` (or `/claudecode login`, `/codex login`), sign in on your phone, and paste back the code or address the page shows. Then `/claudecode` and `/codex` use your plan. Anthropic and OpenAI don't let other apps use those plans for their own chat, so the bot's own AI chat uses an API key for Claude or OpenAI. OpenRouter can be signed in to from your phone too.
 

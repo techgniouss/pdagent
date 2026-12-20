@@ -225,3 +225,4 @@ from pocket_desk_agent.handlers.pc_tools import (  # noqa: F401,E402
     settings_command,
     sysinfo_command,
 )
+from pocket_desk_agent.handlers.screen_agents import freefall_command, localdive_command  # noqa: F401,E402

@@ -194,6 +194,10 @@ def status() -> list[ToolInfo]:
     agy = find_agy() or ""
     deskdive = which("deskdive") or ""
     t3 = which("t3") or ""
+    from pocket_desk_agent.integrations.screen_agents import FREEFALL, LOCALDIVE
+
+    freefall = FREEFALL.executable() or ""
+    localdive = LOCALDIVE.executable() or ""
     ad = agent_desktop.find_executable()
     return [
         ToolInfo("codex", "Codex command line (app-server)", bool(codex), codex,
@@ -208,6 +212,10 @@ def status() -> list[ToolInfo]:
                  "npm install -g agent-desktop  (or run: pdagent setup)"),
         ToolInfo("deskdive", "DeskDive (screen control, last resort)", bool(deskdive), deskdive,
                  "Optional. See github.com/lymvista/DeskDive and run: deskdive doctor"),
+        ToolInfo("freefall", "Freefall (screen agent)", bool(freefall), freefall,
+                 "Optional. See github.com/walidboulanouar/freefall (Windows is a preview)"),
+        ToolInfo("localdive", "localdive (offline screen agent on Ollama)", bool(localdive), localdive,
+                 "Optional. See github.com/EschatiaLabs/localdive, then run: localdive setup"),
         ToolInfo("t3", "T3 Code (t3 command)", bool(t3), t3,
                  "Optional. See github.com/pingdotgg/t3code"),
     ]

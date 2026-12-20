@@ -102,6 +102,8 @@ _RATE_LIMIT_LABELS = {
     "capture_screenshot": "screenshot captures",
     "find_text_on_screen": "OCR screen searches",
     "click_on_screen": "direct screen clicks",
+    "capture_labeled_screenshot": "labeled screenshots",
+    "click_label": "clicks by label number",
     "double_click_on_screen": "direct double-clicks",
     "right_click_on_screen": "direct right-clicks",
     "scroll_screen": "direct screen scrolls",
@@ -130,6 +132,8 @@ _RATE_LIMITED_TOOLS = frozenset(_RATE_LIMIT_LABELS) - {"gemini_confirmation_requ
 _GEMINI_TOOL_RATE_LIMITER.set_limit("capture_screenshot", calls=5, window=60)
 _GEMINI_TOOL_RATE_LIMITER.set_limit("find_text_on_screen", calls=6, window=60)
 _GEMINI_TOOL_RATE_LIMITER.set_limit("click_on_screen", calls=15, window=60)
+_GEMINI_TOOL_RATE_LIMITER.set_limit("capture_labeled_screenshot", calls=5, window=60)
+_GEMINI_TOOL_RATE_LIMITER.set_limit("click_label", calls=15, window=60)
 _GEMINI_TOOL_RATE_LIMITER.set_limit("double_click_on_screen", calls=15, window=60)
 _GEMINI_TOOL_RATE_LIMITER.set_limit("right_click_on_screen", calls=15, window=60)
 _GEMINI_TOOL_RATE_LIMITER.set_limit("scroll_screen", calls=20, window=60)
@@ -198,6 +202,35 @@ def get_gemini_action_tools() -> list[dict[str, Any]]:
                 "where something is visually."
             ),
             "parameters": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "capture_labeled_screenshot",
+            "description": (
+                "Capture the screen with a numbered box on each button, field, link and word, send it to "
+                "the chat, and return the picture plus the list of numbers. Then call click_label with a "
+                "number instead of guessing pixel coordinates. Prefer this over capture_screenshot when "
+                "you need to click something and aren't sure of its exact position."
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+        {
+            "name": "click_label",
+            "description": (
+                "Click the centre of numbered box N from the latest capture_labeled_screenshot "
+                "(no approval, like click_on_screen). Take a new labeled screenshot after the screen changes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "label": {"type": "integer", "description": "The number on the box to click."},
+                    "action": {
+                        "type": "string",
+                        "description": "click (default), double_click or right_click.",
+                        "enum": ["click", "double_click", "right_click"],
+                    },
+                },
+                "required": ["label"],
+            },
         },
         {
             "name": "click_on_screen",
@@ -825,6 +858,21 @@ async def dispatch_gemini_tool(
     if func_name == "find_text_on_screen":
         return await _find_text_on_screen(tool_runtime, str(args.get("text", "")))
 
+    if func_name == "capture_labeled_screenshot":
+        return await _capture_labeled_screenshot(user_id, tool_runtime)
+
+    if func_name == "click_label":
+        from pocket_desk_agent import screen_labels
+
+        target, problem = screen_labels.target_for(user_id, _opt_int(args.get("label")) or 0)
+        if target is None:
+            return GeminiToolResult(False, problem)
+        x, y = target.center
+        action = str(args.get("action") or "click")
+        result = await _direct_mouse_action(action if action in ("click", "double_click", "right_click") else "click", x=x, y=y)
+        name = f" '{target.name}'" if target.name else ""
+        return GeminiToolResult(result.success, f"Label {target.number} ({target.kind}{name}): {result.result}")
+
     if func_name == "click_on_screen":
         return await _direct_mouse_action(
             "click",
@@ -1237,6 +1285,35 @@ async def _capture_screenshot(tool_runtime: dict[str, Any]) -> GeminiToolResult:
         await bot.send_photo(chat_id=chat_id, photo=png_buf, caption="Current screen capture")
         return GeminiToolResult(True, result_msg, media_sent=True, image_bytes=jpeg_bytes)
 
+    return GeminiToolResult(True, result_msg, image_bytes=jpeg_bytes)
+
+
+async def _capture_labeled_screenshot(user_id: int, tool_runtime: dict[str, Any]) -> GeminiToolResult:
+    """A screenshot with numbered boxes; the model clicks by number with click_label."""
+    from pocket_desk_agent import screen_labels
+
+    def _build() -> tuple[io.BytesIO, bytes, str, int]:
+        labeled, targets = screen_labels.capture(user_id)
+        png_buf = io.BytesIO()
+        labeled.save(png_buf, format="PNG")
+        png_buf.seek(0)
+        jpeg_buf = io.BytesIO()
+        labeled.save(jpeg_buf, format="JPEG", quality=70)
+        return png_buf, jpeg_buf.getvalue(), screen_labels.describe(targets), len(targets)
+
+    png_buf, jpeg_bytes, listing, count = await asyncio.to_thread(_build)
+    if count == 0:
+        result_msg = "No clickable things were found to label. Use capture_screenshot and click_on_screen instead."
+    else:
+        result_msg = (
+            f"Labeled screenshot with {count} numbered boxes. Click one with click_label and its number.\n"
+            f"{listing}"
+        )
+    bot = tool_runtime.get("bot")
+    chat_id = tool_runtime.get("chat_id")
+    if bot and chat_id is not None:
+        await bot.send_photo(chat_id=chat_id, photo=png_buf, caption=f"Screen with {count} numbered labels")
+        return GeminiToolResult(True, result_msg, media_sent=True, image_bytes=jpeg_bytes)
     return GeminiToolResult(True, result_msg, image_bytes=jpeg_bytes)
 
 

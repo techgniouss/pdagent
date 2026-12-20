@@ -207,6 +207,7 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `AI_PROVIDER_ORDER` | No | `gemini,nvidia,local` | Comma-separated AI provider fallback order (`gemini`, `nvidia`, `local`, `openrouter`, `openai`, `anthropic`); a provider is skipped until it's set up |
 | `LOCAL_AI_BASE_URL` / `LOCAL_AI_MODEL` / `LOCAL_AI_API_KEY` | No | `http://localhost:11434/v1` / — / — | Your own OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM) |
 | `PDAGENT_OPENAI_API_KEY`, `PDAGENT_ANTHROPIC_API_KEY`, `PDAGENT_OPENROUTER_API_KEY` | No | — | Keys for OpenAI, Claude and OpenRouter (with `_MODEL` and `_BASE_URL`); prefixed so another tool's `OPENAI_API_KEY` is never used by surprise |
+| `FREEFALL_PROVIDER` | No | — | Freefall's planner as `vendor:model` (e.g. `chatgpt:`); otherwise the first provider in `AI_PROVIDER_ORDER` that Freefall can use |
 | `APPROVAL_TIMEOUT_MINUTES` | No | `15` | How long an agent's approval waits for a tap (also set from `/settings`) |
 | `APPROVED_DIRECTORIES` | No | `Path.home()` | Comma-separated allowed paths for file ops |
 | `CLAUDE_DEFAULT_REPO_PATH` | No | `~/Documents` | Default repo root for Claude integration |

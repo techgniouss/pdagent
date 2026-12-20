@@ -15,6 +15,8 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 - `/settings`: start with Windows, automatic updates and the approval wait as buttons, with the bot log inside.
 - `/media`: volume, play/pause and lock buttons.
 - `pdagent setup` asks about your own model and the new keys.
+- Numbered labels on screenshots: the AI can click "box 7" instead of guessing where to click, which helps smaller and local models most. Screenshots the AI takes now reach every model that can see pictures, not only Gemini.
+- `/freefall` and `/localdive`: two optional screen agents you install yourself. Each task waits for your Approve, and their questions come to Telegram as buttons. localdive runs fully offline and picks the largest model your PC can run.
 
 ### Changed
 - The coding agents menu is one list, grouped by Claude, Codex and Antigravity, with sign-in, stop and status buttons.

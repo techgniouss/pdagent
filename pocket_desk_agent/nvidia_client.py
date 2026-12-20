@@ -54,6 +54,8 @@ class NvidiaClient:
     where the settings come from.
     """
 
+    # Models that refused a picture: later turns to them are sent as text only.
+    _text_only_models: frozenset = frozenset()
     label = "NVIDIA"
     request_timeout = 60
 
@@ -138,17 +140,27 @@ class NvidiaClient:
 
             max_turns = 10
             for turn in range(max_turns):
-                messages = gemini_history_to_openai(history, system_prompt)
-                payload = {
-                    "model": self._model(),
-                    "messages": messages,
-                    "tools": tools,
-                    "tool_choice": "auto",
-                    "temperature": 0.7,
-                    "top_p": 0.95,
-                    "max_tokens": Config.MAX_TOKENS_PER_REQUEST,
-                }
+                def build(with_images: bool) -> dict:
+                    return {
+                        "model": self._model(),
+                        "messages": gemini_history_to_openai(history, system_prompt, tool_images=with_images),
+                        "tools": tools,
+                        "tool_choice": "auto",
+                        "temperature": 0.7,
+                        "top_p": 0.95,
+                        "max_tokens": Config.MAX_TOKENS_PER_REQUEST,
+                    }
+
+                # Screenshots taken by tools go to the model too, so a vision
+                # model can see them. A model that can't take pictures answers
+                # with an HTTP 4xx; then the same turn is sent without them.
+                with_images = self._model() not in self._text_only_models
+                payload = build(with_images)
                 data = await loop.run_in_executor(None, self._call_raw, payload)
+                if with_images and str(data.get("error", "")).startswith(("HTTP 400", "HTTP 415", "HTTP 422")) and payload != build(False):
+                    logger.info("%s refused pictures in the conversation; sending without them", self.label)
+                    self._text_only_models = self._text_only_models | {self._model()}
+                    data = await loop.run_in_executor(None, self._call_raw, build(False))
 
                 if data.get("error"):
                     logger.error("%s API error on turn %d: %s", self.label, turn, data["error"])

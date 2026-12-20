@@ -117,6 +117,7 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("config", "bot", "openai_base_url"):       "PDAGENT_OPENAI_BASE_URL",
     ("config", "bot", "anthropic_model"):       "PDAGENT_ANTHROPIC_MODEL",
     ("config", "bot", "anthropic_base_url"):    "PDAGENT_ANTHROPIC_BASE_URL",
+    ("config", "bot", "freefall_provider"):     "FREEFALL_PROVIDER",
     ("config", "bot", "max_tokens_per_request"): "MAX_TOKENS_PER_REQUEST",
     ("config", "bot", "system_prompt"):         "SYSTEM_PROMPT",
     ("config", "bot", "google_project_id"):     "GOOGLE_PROJECT_ID",

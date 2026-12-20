@@ -88,6 +88,8 @@ COMMAND_REGISTRY = [
     ("claudecode", handlers.claudecode_command, "Talk to Claude Code; approvals come as buttons"),
     ("agy", handlers.agy_command, "Talk to Antigravity; approvals come as buttons"),
     ("deskdive", handlers.deskdive_command, "Screen control with DeskDive (asks first)"),
+    ("freefall", handlers.freefall_command, "Freefall screen agent (optional), each task approved here"),
+    ("localdive", handlers.localdive_command, "localdive offline screen agent on Ollama (optional)"),
     ("t3", handlers.t3_command, "Message a T3 Code thread"),
     # Antigravity / VS Code Commands
     ("openantigravity", handlers.openantigravity_command, "Open Antigravity"),

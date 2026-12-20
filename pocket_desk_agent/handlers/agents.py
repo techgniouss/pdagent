@@ -695,7 +695,7 @@ def agents_report(apps: dict[str, bool], infos: list, agent_desktop_found: bool)
     ad = by_key.get("agentdesktop")
     if ad is not None:
         lines.append(("✅ " if ad.found else "➖ ") + ad.label + ("" if ad.found else f"\n    {ad.install_hint}"))
-    for key in ("deskdive", "t3"):
+    for key in ("deskdive", "freefall", "localdive", "t3"):
         info = by_key.get(key)
         if info is not None:
             lines.append(("✅ " if info.found else "➖ ") + info.label + ("" if info.found else f"\n    {info.install_hint}"))

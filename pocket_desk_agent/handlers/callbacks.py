@@ -82,8 +82,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     from pocket_desk_agent.handlers.pc_tools import handle_pc_callback
+    from pocket_desk_agent.handlers.screen_agents import handle_sag_callback
 
     if await handle_pc_callback(update, context):
+        return
+    if await handle_sag_callback(update, context):
         return
 
     from pocket_desk_agent.integrations.approvals import handle_approval_callback

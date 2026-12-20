@@ -76,6 +76,10 @@ _TOOL_NAME_ALIASES: dict[str, str] = {
     "click_button": "click_on_screen",
     "click_text": "click_on_screen",
     "click_at": "click_on_screen",
+    "labeled_screenshot": "capture_labeled_screenshot",
+    "screenshot_with_labels": "capture_labeled_screenshot",
+    "click_number": "click_label",
+    "click_labeled": "click_label",
     "double_click": "double_click_on_screen",
     "dbl_click": "double_click_on_screen",
     "doubleclick": "double_click_on_screen",
@@ -258,6 +262,14 @@ def _normalize_tool_args(func_name: str, args: dict[str, Any]) -> dict[str, Any]
         if func_name == "open_claude_cli":
             normalized["prompt"] = _first_string(args, "prompt", "message", "text", "query")
         return normalized
+    if func_name == "capture_labeled_screenshot":
+        return {}
+    if func_name == "click_label":
+        label = _first_value(args, "label", "number", "n", "id", "index", "target")
+        action = _first_string(args, "action", "click", "type", default="click").lower().replace("-", "_").replace(" ", "_")
+        if action not in {"click", "double_click", "right_click"}:
+            action = "click"
+        return {"label": _as_int(label, default=0), "action": action}
     if func_name == "claude_cli_send_message":
         message = _first_string(args, "message", "prompt", "text", "query", "content")
         return {"message": message}
@@ -319,6 +331,8 @@ ALLOWED_TOOLS = frozenset({
     "run_saved_command",
     "find_text_on_screen",
     "click_on_screen",
+    "capture_labeled_screenshot",
+    "click_label",
     "double_click_on_screen",
     "right_click_on_screen",
     "scroll_screen",

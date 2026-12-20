@@ -34,7 +34,9 @@ def _stringify_function_response(function_response: dict[str, Any]) -> str:
     return json.dumps(function_response.get("response", {}))
 
 
-def gemini_history_to_openai(history: list[dict[str, Any]], system_prompt: str) -> list[dict[str, Any]]:
+def gemini_history_to_openai(
+    history: list[dict[str, Any]], system_prompt: str, tool_images: bool = False,
+) -> list[dict[str, Any]]:
     """Convert a Gemini-shaped history into an OpenAI-compatible `messages` list.
 
     A Gemini "model" turn with one or more `functionCall` parts becomes one
@@ -54,6 +56,15 @@ def gemini_history_to_openai(history: list[dict[str, Any]], system_prompt: str) 
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     pending_tool_call_ids: list[str] = []
     call_index = 0
+    # OpenAI-style "tool" messages can't carry pictures, so a screenshot a tool
+    # returned goes in a user message right after them. Only the newest one is
+    # sent, to keep requests small.
+    last_image_entry = -1
+    if tool_images:
+        for index, entry in enumerate(history):
+            parts = entry.get("parts", [])
+            if any("functionResponse" in p for p in parts) and any("inlineData" in p for p in parts):
+                last_image_entry = index
 
     for i, entry in enumerate(history):
         role = entry.get("role")
@@ -81,6 +92,16 @@ def gemini_history_to_openai(history: list[dict[str, Any]], system_prompt: str) 
                         }
                     )
                 pending_tool_call_ids = []
+                if i == last_image_entry:
+                    for part in parts:
+                        data = part.get("inlineData")
+                        if data and data.get("data"):
+                            mime = data.get("mimeType") or "image/jpeg"
+                            messages.append({"role": "user", "content": [
+                                {"type": "text", "text": "The screenshot from the tool call above:"},
+                                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data['data']}"}},
+                            ]})
+                            break
                 continue
             text = "".join(p.get("text", "") for p in parts if "text" in p)
             messages.append({"role": "user", "content": text})

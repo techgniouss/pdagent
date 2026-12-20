@@ -106,6 +106,8 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("🛂 Approvals from app windows", "watchperm", ask="Send: claude every 1m for 30m (or codex, antigravity …)"),
         MenuItem("📖 Read app text", "appread", ask="Send the app name, e.g. Claude"),
         MenuItem("🖱 DeskDive task", "deskdive", ask="Describe what DeskDive should do on screen"),
+        MenuItem("🪂 Freefall", "freefall"),
+        MenuItem("🏠 localdive (offline)", "localdive"),
         MenuItem("🧵 T3 Code", "t3", ask="Send your message for T3 Code"),
         MenuItem("🔨 Build", "build"),
         MenuItem("📦 Get APK", "getapk"),
