@@ -4,6 +4,8 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-20
+
 ### Added
 - Use your own AI model: point the bot at Ollama, LM Studio or any server that speaks the OpenAI chat format. It works offline and needs no Gemini sign-in.
 - OpenAI, Claude and OpenRouter as AI providers, next to Gemini and NVIDIA, tried in the order you choose.
@@ -17,7 +19,6 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 - `pdagent setup` asks about your own model and the new keys.
 - Numbered labels on screenshots: the AI can click "box 7" instead of guessing where to click, which helps smaller and local models most. Screenshots the AI takes now reach every model that can see pictures, not only Gemini.
 - `/freefall` and `/localdive`: two optional screen agents you install yourself. Each task waits for your Approve, and their questions come to Telegram as buttons. localdive runs fully offline and picks the largest model your PC can run.
-
 - Remote desktop: Open, New link, Status and Stop buttons under the message, and a Remote button next to the message box while a session runs.
 - Remote desktop: use your own free Cloudflare or Tailscale account for a fixed address that opens faster (`/remote setup`). The quick link stays the default.
 - Remote desktop: only the changed parts of the screen are sent, so typing and small changes use much less data.
@@ -31,7 +32,7 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 - The coding agents menu is one list, grouped by Claude, Codex and Antigravity, with sign-in, stop and status buttons.
 - `/remote status` gives a fresh link instead of repeating one that may already be used.
 
-## [3.9.0] - unreleased
+## [3.9.0] - 2026-12-19
 
 ### Added
 - Coding agents from Telegram, every approval as Approve / Decline buttons: `/codex` (Codex app-server), `/claudecode` (Claude Agent SDK, with Claude's questions as buttons), `/agy` (Antigravity through `agy acp`). Replies stream into one message.
