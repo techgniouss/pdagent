@@ -94,6 +94,11 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=main_menu_markup(),
         )
 
+    from pocket_desk_agent.handlers.guide import offer_tour
+
+    chat_id = update.effective_chat.id if update.effective_chat else user_id
+    await offer_tour(context.bot, chat_id, user_id)
+
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle /help command."""

@@ -1,0 +1,30 @@
+name: Changelog
+
+# Fails a pull request that changes the bot (pocket_desk_agent/) without a
+# line in CHANGELOG.md. Mark a change users can't notice with the
+# "no-changelog" label or "[no changelog]" in the PR title.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  changelog:
+    name: CHANGELOG.md updated
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check for a changelog entry
+        env:
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python scripts/check_changelog.py "origin/$BASE_REF"

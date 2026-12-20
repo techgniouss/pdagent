@@ -31,7 +31,7 @@ Manage the fundamental runtime state, session lifecycle, and system capabilities
 | Command | Description | Example |
 | :--- | :--- | :--- |
 | `/start` | Initialize the bot and check authentication status. | `/start` |
-| `/menu` | Show the button menu: six areas (Screen, Apps, Files, AI coding, Schedules, System). Buttons that need input ask for it with a reply prompt. `/start` shows the same menu. | `/menu` |
+| `/menu` | Show the button menu: seven areas (Screen, Apps, Coding agents, Files, Schedules, System, AI & account) and a 📖 Guide with a short how-to per area and a quick tour. Buttons that need input ask for it with a reply prompt. `/start` shows the same menu, and the tour once. | `/menu` |
 | `/help` | Show the interactive help menu. | `/help` |
 | `/status` | Verify Gemini API and session status. | `/status` |
 | `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`, `local`, `openrouter`, `openai`, `anthropic`; `claude`, `ollama` and `chatgpt` also work). | `/aiprovider local,gemini` |

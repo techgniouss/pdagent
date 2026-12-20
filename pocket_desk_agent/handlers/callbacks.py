@@ -73,6 +73,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if await handle_menu_callback(update, context):
         return
+
+    from pocket_desk_agent.handlers.guide import handle_guide_callback
+
+    if await handle_guide_callback(update, context):
+        return
     if await handle_appbutton_callback(update, context):
         return
 

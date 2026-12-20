@@ -207,6 +207,7 @@ def main_menu_markup() -> InlineKeyboardMarkup:
             row = []
     if row:
         rows.append(row)
+    rows.append([InlineKeyboardButton("📖 Guide", callback_data="gd:g")])
     return InlineKeyboardMarkup(rows)
 
 

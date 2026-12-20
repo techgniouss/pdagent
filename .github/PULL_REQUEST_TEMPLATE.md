@@ -20,7 +20,7 @@
 - [ ] Anything that acts on the PC for an agent asks first with Approve / Decline buttons, and never picks "Always allow"
 - [ ] No secrets or credentials committed
 - [ ] Windows-only and heavy imports are inside the function that needs them
-- [ ] `CHANGELOG.md` updated under the next version
+- [ ] `CHANGELOG.md` has a line in plain user words under the next version (or the PR has the `no-changelog` label)
 
 ## Testing
 

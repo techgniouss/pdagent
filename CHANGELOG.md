@@ -27,6 +27,8 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 - Remote desktop: browse files on the PC, download them or send them to your chat, and add files from the phone.
 - Remote desktop: F1 to F12, window snapping, Close app, Task Manager and tab keys.
 - Remote desktop: hear the PC's sound on the phone (optional add-on).
+- A Guide button in the menu with a short how-to for each area, and a quick tour of the main buttons the first time.
+- Update messages say what's new, and after an update the bot tells you what changed.
 
 ### Changed
 - The coding agents menu is one list, grouped by Claude, Codex and Antigravity, with sign-in, stop and status buttons.

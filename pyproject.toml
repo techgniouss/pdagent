@@ -123,10 +123,15 @@ pdagent = "pocket_desk_agent.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["pocket_desk_agent"]
 
+# The bot reads its own changelog to say what's new after an update.
+[tool.hatch.build.targets.wheel.force-include]
+"CHANGELOG.md" = "pocket_desk_agent/CHANGELOG.md"
+
 [tool.hatch.build.targets.sdist]
 include = [
     "/pocket_desk_agent",
     "/README.md",
+    "/CHANGELOG.md",
     "/LICENSE",
     "/requirements.txt",
 ]
