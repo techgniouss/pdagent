@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Optional
 
@@ -47,6 +48,18 @@ USAGE = (
     "Gemini signs in with /login. /aiprovider sets the order they're tried in. "
     "Or just send /aimodel and use the buttons."
 )
+
+
+_SECRET_RE = re.compile(
+    r"^\s*(sk-[A-Za-z0-9_-]{16,}|nvapi-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z._-]{20,}|"
+    r"1//[0-9A-Za-z_-]{20,}|\d{6,12}:[A-Za-z0-9_-]{30,}|4/0[A-Za-z0-9_-]{20,}|"
+    r"https?://(?:localhost|127\.0\.0\.1)(?::\d+)?/\S*[?&]code=\S+)\s*$"
+)
+
+
+def looks_like_secret(text: str) -> bool:
+    """A message that is only an API key or token (never sent to the AI chat)."""
+    return bool(text) and bool(_SECRET_RE.match(text))
 
 
 def _status_line(provider: str) -> str:
@@ -211,7 +224,10 @@ async def aimodel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await update.message.reply_text(f"⏹ {spec.label} is off. Order now: {', '.join(order)}")
         return
 
-    secret_sent = False
+    if provider != "local" or len(rest) > 2:
+        # The message carries a key: take it out of the chat before anything
+        # else, so a bad format or an error can't leave it there.
+        await _delete(context, update)
     if provider == "local":
         address = rest[0]
         error = providers.validate_base_url(address)
@@ -220,7 +236,6 @@ async def aimodel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         model = rest[1] if len(rest) > 1 else None
         key = rest[2] if len(rest) > 2 else None
-        secret_sent = key is not None
         if model is None:
             names, list_error = await asyncio.to_thread(providers.list_models, address, key or "")
             if list_error:
@@ -235,18 +250,12 @@ async def aimodel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     else:
         key = rest[0]
         if len(key) < 12 or " " in key:
-            await update.message.reply_text(f"That doesn't look like a {spec.label} API key.\n\n{USAGE}")
+            await update.message.reply_text(f"That doesn't look like a {spec.label} API key, so I deleted the message and saved nothing.\n\n{USAGE}")
             return
         model = rest[1] if len(rest) > 1 else None
-        secret_sent = True
         order = providers.save_provider(provider, api_key=key, model=model)
         text = f"✅ {spec.label} key saved (model {providers.settings(provider)['model']}).\nOrder: {', '.join(order)}"
     await update.message.reply_text(text + f"\n\nTest it: /aimodel {provider} test. Move it first: /aimodel {provider} first")
-    if secret_sent:
-        try:
-            await context.bot.delete_message(chat_id=update.effective_chat.id, message_id=update.message.message_id)
-        except Exception as exc:
-            logger.info("Could not delete the message with a key (non-fatal): %s", exc)
 
 
 # ── Sign-ins from the phone ─────────────────────────────────────────────
@@ -275,7 +284,9 @@ async def start_openrouter_signin(user_id: int) -> tuple[str, InlineKeyboardMark
     return text, InlineKeyboardMarkup(rows)
 
 
-async def start_subscription_signin(user_id: int, tool: str, device: bool = False) -> tuple[str, Optional[InlineKeyboardMarkup]]:
+async def start_subscription_signin(
+    user_id: int, tool: str, device: bool = False, chat_id: Optional[int] = None,
+) -> tuple[str, Optional[InlineKeyboardMarkup]]:
     from pocket_desk_agent.integrations import cli_login
 
     if not cli_login.executable(tool):
@@ -286,7 +297,7 @@ async def start_subscription_signin(user_id: int, tool: str, device: bool = Fals
         return f"❌ {exc}", None
     label = cli_login.LABELS[tool]
     if device:
-        asyncio.create_task(_announce_when_done(user_id, tool))
+        asyncio.create_task(_announce_when_done(user_id, chat_id or user_id, run))
         text = (
             f"🔐 Sign in to {label} with a one-time code\n\n"
             f"1. Open the link and sign in.\n2. Enter this code: {run.device_code}\n\n"
@@ -311,17 +322,20 @@ async def start_subscription_signin(user_id: int, tool: str, device: bool = Fals
 _bot_for_announce = None
 
 
-async def _announce_when_done(user_id: int, tool: str) -> None:
+async def _announce_when_done(user_id: int, chat_id: int, run) -> None:
+    """Tell the user how a one-time-code sign-in ended (nothing is pasted back)."""
     from pocket_desk_agent.integrations import cli_login
 
-    ok, text = await cli_login.wait_done(user_id, 15 * 60)
+    ok, text = await cli_login.wait_done(user_id, 15 * 60, run=run)
+    if run.cancelled and not ok:
+        return  # a newer sign-in replaced this one
     if _bot_for_announce is not None:
         try:
-            await _bot_for_announce.send_message(chat_id=user_id, text=text if ok else f"{text}\nStart again from /aimodel.")
+            await _bot_for_announce.send_message(chat_id=chat_id, text=text if ok else f"{text}\nStart again from /aimodel.")
         except Exception as exc:
             logger.info("Could not announce the sign-in result: %s", exc)
     if not ok:
-        await cli_login.cancel(user_id)
+        await cli_login.cancel(user_id, run)
 
 
 async def _signin_command(update: Update, context: ContextTypes.DEFAULT_TYPE, args: list[str]) -> None:
@@ -352,7 +366,7 @@ async def _signin_command(update: Update, context: ContextTypes.DEFAULT_TYPE, ar
     if which in SUBSCRIPTION_TOOLS:
         tool = SUBSCRIPTION_TOOLS[which]
         if not pasted:
-            text, markup = await start_subscription_signin(user_id, tool)
+            text, markup = await start_subscription_signin(user_id, tool, chat_id=update.effective_chat.id)
             await update.message.reply_text(text, reply_markup=markup)
             return
         from pocket_desk_agent.integrations import cli_login
@@ -387,7 +401,9 @@ async def handle_aimodel_callback(update: Update, context: ContextTypes.DEFAULT_
         global _bot_for_announce
         _bot_for_announce = context.bot
         await query.message.reply_text("Starting the sign-in on your PC…")
-        text, markup = await start_subscription_signin(user_id, parts[2], device=parts[3:] == ["device"])
+        text, markup = await start_subscription_signin(
+            user_id, parts[2], device=parts[3:] == ["device"], chat_id=query.message.chat_id,
+        )
         await query.message.reply_text(text, reply_markup=markup)
         return True
     if parts[1] == "paste" and len(parts) == 3 and parts[2] in ("claude", "codex", "openrouter"):

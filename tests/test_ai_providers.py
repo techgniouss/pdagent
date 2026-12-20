@@ -103,7 +103,7 @@ def test_local_client_runs_tools_without_an_api_key(monkeypatch) -> None:
     assert url == "http://localhost:11434/v1/chat/completions"
     assert "Authorization" not in headers
     assert payload["model"] == "qwen3.8:27b" and payload["tools"]
-    assert timeout >= 300  # big local models are slow
+    assert timeout[0] <= 10 and timeout[1] >= 300  # a stopped server fails fast; a big model may answer slowly
 
 
 def test_openrouter_sends_its_key_and_app_headers(monkeypatch) -> None:

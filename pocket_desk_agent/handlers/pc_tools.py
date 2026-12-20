@@ -84,7 +84,7 @@ def settings_text() -> str:
         "⚙️ Settings",
         "",
         "Start with Windows: " + ("on" if startup else "off" if startup is False else "not available on this PC"),
-        "Automatic updates: " + ("on" if Config.AUTO_UPDATE_ENABLED else "off"),
+        "Update notices: " + ("on" if Config.AUTO_UPDATE_ENABLED else "off") + " (a message when a new version is out)",
         f"Approval wait: {_approval_minutes()} minutes (how long an agent's request waits for your tap)",
     ]
     return "\n".join(lines)
@@ -99,7 +99,7 @@ def settings_markup(user_id: int) -> InlineKeyboardMarkup:
             callback_data=f"{PC_PREFIX}:set:startup:{'off' if startup else 'on'}",
         )])
     rows.append([InlineKeyboardButton(
-        "⬆️ Automatic updates: turn " + ("off" if Config.AUTO_UPDATE_ENABLED else "on"),
+        "⬆️ Update notices: turn " + ("off" if Config.AUTO_UPDATE_ENABLED else "on"),
         callback_data=f"{PC_PREFIX}:set:update:{'off' if Config.AUTO_UPDATE_ENABLED else 'on'}",
     )])
     current = _approval_minutes()
@@ -118,7 +118,7 @@ def _save_feature(key: str, env_name: str, value: str) -> None:
     path = configure.config_path()
     import configparser
 
-    parser = configparser.ConfigParser()
+    parser = configparser.ConfigParser(interpolation=None)
     if path.exists():
         parser.read(path, encoding="utf-8")
     if not parser.has_section("features"):
@@ -136,7 +136,13 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if args[:1] == ["log"]:
         await update.message.reply_text(await asyncio.to_thread(log_text))
         return
-    await update.message.reply_text(settings_text(), reply_markup=settings_markup(update.effective_user.id))
+    text, markup = await asyncio.to_thread(_settings_view, update.effective_user.id)
+    await update.message.reply_text(text, reply_markup=markup)
+
+
+def _settings_view(user_id: int, note: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    """Text and buttons together (reading the Windows startup task runs schtasks)."""
+    return settings_text() + (f"\n\n{note}" if note else ""), settings_markup(user_id)
 
 
 # ── Bot log ─────────────────────────────────────────────────────────────
@@ -153,6 +159,9 @@ _SECRET_PATTERNS = (
 
 
 def redact(line: str) -> str:
+    from pocket_desk_agent.log_redaction import redact_secrets
+
+    line = redact_secrets(line)
     for pattern in _SECRET_PATTERNS:
         if pattern.groups >= 2:
             line = pattern.sub(lambda m: f"{m.group(1)}{m.group(2)}[hidden]", line)
@@ -314,18 +323,30 @@ def _resolve(user_id: int, name: str) -> tuple[Optional[Path], str]:
     return target, ""
 
 
+def _is_protected_item(path: Path) -> bool:
+    """An approved folder itself, or the folder you're in, is never renamed, moved or deleted."""
+    from pocket_desk_agent.handlers._shared import file_manager
+
+    roots = {Path(p).resolve() for p in file_manager.approved_dirs}
+    return path.resolve() in roots or any(path.resolve() == Path(d).resolve() for d in file_manager.current_dirs.values())
+
+
 def rename_or_move(user_id: int, source: str, destination: str, move: bool) -> str:
     src, error = _resolve(user_id, source)
     if src is None:
         return error
     if not src.exists():
         return f"{source} isn't in this folder."
+    if _is_protected_item(src):
+        return "An approved folder, or the folder you're in, can't be renamed or moved from here."
     if move:
         folder, error = _resolve(user_id, destination)
         if folder is None:
             return error
         if not folder.is_dir():
             return f"{destination} isn't a folder."
+        if folder == src or src in folder.parents:
+            return "A folder can't be moved into itself."
         dest = folder / src.name
     else:
         if any(sep in destination for sep in ("/", "\\")):
@@ -348,6 +369,8 @@ def delete_path(path: Path) -> str:
 
     if not file_manager._is_safe_path(path) or not path.exists():
         return "That item isn't there anymore."
+    if _is_protected_item(path):
+        return "An approved folder, or the folder you're in, can't be deleted from here."
     if path.is_dir():
         if any(path.iterdir()):
             return f"{path.name} isn't empty, so it wasn't deleted."
@@ -387,6 +410,9 @@ async def file_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if target is None or not target.exists():
             await update.message.reply_text(error or f"{rest} isn't in this folder.")
             return
+        if _is_protected_item(target):
+            await update.message.reply_text("An approved folder, or the folder you're in, can't be deleted from here.")
+            return
         kind = "folder" if target.is_dir() else "file"
         token = _offer(user_id, "del", str(target))
         await update.message.reply_text(
@@ -411,10 +437,18 @@ def _free_name(folder: Path, name: str) -> Path:
     return candidate
 
 
+_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
 def safe_upload_name(name: str) -> str:
+    """A plain file name: no folders, no characters or names Windows refuses."""
     name = os.path.basename((name or "").replace("\\", "/")).strip()
-    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).strip(" .")
-    return name or f"upload-{int(time.time())}"
+    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).rstrip(" .")
+    if name in ("", ".", ".."):
+        return f"upload-{int(time.time())}"
+    if name.split(".")[0].lower() in _RESERVED:
+        name = "_" + name
+    return name[:200]
 
 
 async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -501,11 +535,12 @@ async def handle_pc_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
             ok, note = await asyncio.to_thread(manager.enable_startup if value == "on" else manager.disable_startup)
         elif what == "update":
             await asyncio.to_thread(_save_feature, "auto_update_enabled", "AUTO_UPDATE_ENABLED", "true" if value == "on" else "false")
-            note = "Automatic updates are " + value + (". This takes effect after the next restart." if value == "on" else ".")
+            note = f"Update notices are {value}."
         elif what == "wait" and value.isdigit() and int(value) in APPROVAL_CHOICES:
             await asyncio.to_thread(_save_feature, "approval_timeout_minutes", "APPROVAL_TIMEOUT_MINUTES", value)
             note = f"Agents' requests now wait {value} minutes for your tap."
-        await query.edit_message_text(settings_text() + (f"\n\n{note}" if note else ""), reply_markup=settings_markup(user_id))
+        text, markup = await asyncio.to_thread(_settings_view, user_id, note or "")
+        await query.edit_message_text(text, reply_markup=markup)
     elif action == "log":
         await query.message.reply_text(await asyncio.to_thread(log_text))
     elif action == "health":

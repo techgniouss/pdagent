@@ -24,6 +24,8 @@ from telegram.ext import ContextTypes
 logger = logging.getLogger(__name__)
 
 MENU_PREFIX = "mn"
+# Commands whose typed reply can carry a key or a sign-in code.
+_TAKES_SECRETS = {"aimodel", "authcode", "setnvidiakey"}
 _INPUT_TTL_SECS = 600
 
 
@@ -227,6 +229,7 @@ def area_for_payload(payload: str) -> Optional[MenuArea]:
     key = (payload or "").strip().lower()
     if key.startswith("menu_"):
         key = key[len("menu_"):]
+    key = {"coding": "agents"}.get(key, key)  # the AI coding menu merged into Coding agents
     return _AREAS_BY_KEY.get(key)
 
 
@@ -293,6 +296,12 @@ async def _run_command(
         await message.reply_text(f"/{command} is not available in this version.")
         return
     if not rate_limiter.check(user.id, command):
+        if command in _TAKES_SECRETS:
+            # The reply may hold a key or sign-in code: don't leave it in the chat.
+            try:
+                await context.bot.delete_message(chat_id=chat.id, message_id=message.message_id)
+            except Exception:
+                pass
         await message.reply_text(f"⏳ Rate limited — please wait before using /{command} again.")
         return
 

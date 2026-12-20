@@ -53,6 +53,7 @@ class LoginRun:
     started: float = field(default_factory=time.time)
     output: str = ""
     reader: Optional[asyncio.Task] = None
+    cancelled: bool = False
 
     def finished(self) -> bool:
         return self.process.returncode is not None
@@ -132,6 +133,9 @@ async def start(user_id: int, tool: str, device: bool = False) -> LoginRun:
     run = LoginRun(tool=tool, process=process)
     run.reader = asyncio.create_task(_read(run))
     _runs[user_id] = run
+    # A sign-in nobody finishes is stopped, so it doesn't keep its port busy.
+    loop = asyncio.get_running_loop()
+    loop.call_later(_MAX_AGE_SECS, lambda: loop.create_task(cancel(user_id, run)))
     deadline = time.time() + _STARTUP_SECS
     while time.time() < deadline:
         run.url, run.device_code, run.redirect = parse_output(tool, run.output, device)
@@ -146,9 +150,10 @@ async def start(user_id: int, tool: str, device: bool = False) -> LoginRun:
 
 
 def current(user_id: int) -> Optional[LoginRun]:
+    """The sign-in still waiting for this user, if any."""
     run = _runs.get(user_id)
-    if run and (run.finished() or time.time() - run.started > _MAX_AGE_SECS):
-        return None if run.finished() else run
+    if run is None or run.finished() or time.time() - run.started > _MAX_AGE_SECS:
+        return None
     return run
 
 
@@ -168,6 +173,13 @@ def check_callback(run: LoginRun, pasted: str) -> Optional[str]:
     return None
 
 
+def _replay(url: str) -> requests.Response:
+    """GET the tool's own callback on this PC, never through a proxy."""
+    with requests.Session() as session:
+        session.trust_env = False
+        return session.get(url, timeout=20, allow_redirects=False)
+
+
 async def finish(user_id: int, pasted: str) -> tuple[bool, str]:
     """Hand the pasted code or callback address to the waiting login."""
     run = current(user_id)
@@ -179,10 +191,12 @@ async def finish(user_id: int, pasted: str) -> tuple[bool, str]:
         if problem:
             return False, problem
         try:
-            response = await asyncio.to_thread(requests.get, pasted, timeout=20, allow_redirects=False)
+            response = await asyncio.to_thread(_replay, pasted)
             logger.info("Replayed %s sign-in callback: HTTP %s", run.tool, response.status_code)
         except requests.RequestException as exc:
             return False, f"The sign-in on this PC didn't take the address ({exc.__class__.__name__}). Start again."
+    elif run.tool == CODEX:
+        return False, "Paste the whole address the page tried to open. It starts with http://localhost:1455."
     else:
         if not re.fullmatch(r"[A-Za-z0-9_\-#.~]{6,512}", pasted):
             return False, "That doesn't look like the code from the sign-in page."
@@ -193,16 +207,16 @@ async def finish(user_id: int, pasted: str) -> tuple[bool, str]:
     return await wait_done(user_id, _FINISH_SECS)
 
 
-async def wait_done(user_id: int, timeout: float) -> tuple[bool, str]:
-    run = _runs.get(user_id)
+async def wait_done(user_id: int, timeout: float, run: Optional[LoginRun] = None) -> tuple[bool, str]:
+    run = run or _runs.get(user_id)
     if run is None:
         return False, "No sign-in is waiting."
     try:
-        await asyncio.wait_for(run.process.wait(), timeout=timeout)
+        await asyncio.wait_for(asyncio.shield(run.process.wait()), timeout=timeout)
     except asyncio.TimeoutError:
         signed_in = await asyncio.to_thread(is_signed_in, run.tool)
         if signed_in:
-            await cancel(user_id)
+            await cancel(user_id, run)
             return True, f"✅ Signed in to {LABELS[run.tool]}."
         return False, "The sign-in is still waiting. Paste the code or address again, or start over."
     if run.reader:
@@ -210,15 +224,24 @@ async def wait_done(user_id: int, timeout: float) -> tuple[bool, str]:
             await asyncio.wait_for(run.reader, timeout=2)
         except asyncio.TimeoutError:
             pass
-    _runs.pop(user_id, None)
+    if _runs.get(user_id) is run:
+        _runs.pop(user_id, None)
+    if run.cancelled:
+        return False, "That sign-in was replaced by a newer one."
     if run.process.returncode == 0 or await asyncio.to_thread(is_signed_in, run.tool):
         return True, f"✅ Signed in to {LABELS[run.tool]}. /{'claudecode' if run.tool == CLAUDE else 'codex'} now uses it."
     detail = clean(run.output).strip().splitlines()[-1:] or ["no details"]
     return False, f"❌ The sign-in didn't finish: {detail[0][:300]}"
 
 
-async def cancel(user_id: int) -> None:
-    run = _runs.pop(user_id, None)
+async def cancel(user_id: int, run: Optional[LoginRun] = None) -> None:
+    """Stop this user's waiting sign-in (or only ``run``, if it's still theirs)."""
+    if run is None:
+        run = _runs.pop(user_id, None)
+    elif _runs.get(user_id) is run:
+        _runs.pop(user_id, None)
+    if run:
+        run.cancelled = True
     if run and not run.finished():
         try:
             run.process.kill()

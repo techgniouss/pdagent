@@ -377,9 +377,13 @@ async def update_checker_loop(
 
     while True:
         await asyncio.sleep(interval_seconds)
+        from pocket_desk_agent.config import Config
+
+        if not Config.AUTO_UPDATE_ENABLED:
+            continue
 
         try:
-            info = check_for_updates()
+            info = await asyncio.to_thread(check_for_updates)
 
             if info.error:
                 logger.debug(f"[updater] Periodic check error: {info.error}")

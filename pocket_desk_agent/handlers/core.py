@@ -67,7 +67,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Welcome! I'm your personal automation assistant.\n\n"
             f"✅ Gemini AI: Authenticated as {user_info.get('email', 'Unknown')}\n\n"
             f"You have access to:\n"
-            f"• 🤖 AI chat, text & image analysis (Gemini, with automatic NVIDIA fallback if configured)\n"
+            f"• 🤖 AI chat, text & image analysis (Gemini, or the other models you set up with /aimodel)\n"
             f"• 🖥️ System control (screenshot, privacy mode, battery, sleep, etc.)\n"
             f"• 📁 File system access\n"
             f"• ⌨️ Automation (hotkeys, clipboard, OCR, etc.)\n"
@@ -89,7 +89,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"• 💻 Claude desktop control\n"
             f"• 🔨 Build & APK management\n\n"
             f"To enable AI chat:\n"
-            f"Use /login to authenticate with Gemini, or /setnvidiakey <key> for the NVIDIA fallback\n\n"
+            f"Use /login to authenticate with Gemini, or /aimodel for another AI model\n\n"
             f"Tap a button below, or use /help for all commands.",
             reply_markup=main_menu_markup(),
         )
@@ -108,7 +108,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     auth_note = (
         ""
         if is_authenticated
-        else "\n\n⚠️ AI chat requires /login (Gemini) or /setnvidiakey (NVIDIA fallback) to enable."
+        else "\n\n⚠️ AI chat needs /login (Gemini) or a model set up with /aimodel."
     )
 
     # Split into multiple messages to stay under Telegram's 4096-char limit.
@@ -116,7 +116,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Available commands (1/3):\n\n"
         "🔘 Easiest: /menu shows everything as buttons.\n"
         "Shortcuts: /restart, /scroll up|down, /watch, /schedules, /appbuttons <app>\n\n"
-        "🤖 AI Chat (Gemini + NVIDIA fallback — /login or /setnvidiakey):\n"
+        "🤖 AI Chat (Gemini, or any model from /aimodel):\n"
         "• Chat naturally with text or images\n"
         "/new - Start a new conversation\n"
         "/enhance <text> - Enhance your text prompt\n\n"
@@ -217,7 +217,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/listschedules - View all pending scheduled tasks\n"
         "/cancelschedule <id> - Cancel a pending task\n\n"
         "💬 AI Chat:\n"
-        "Just send a message or image to chat — Gemini by default, with automatic NVIDIA fallback if configured (see /aiprovider)."
+        "Just send a message or image to chat — Gemini by default, falling back to the other models you set up (see /aimodel and /aiprovider)."
     )
 
     # Any registered command the hand-written sections above don't mention is
@@ -307,8 +307,10 @@ async def aiprovider_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return
 
+    from pocket_desk_agent.ai_providers import resolve
+
     raw_tokens = [
-        {"claude": "anthropic", "ollama": "local", "chatgpt": "openai"}.get(t.strip().lower(), t.strip().lower())
+        resolve(t) or t.strip().lower()  # also takes names like claude, ollama, lmstudio, chatgpt
         for chunk in context.args for t in chunk.split(",") if t.strip()
     ]
     invalid = [t for t in raw_tokens if t not in _VALID_AI_PROVIDER_TOKENS]
@@ -355,7 +357,7 @@ async def enhance_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ai_router.configured_providers(user_id):
         await update.message.reply_text(
             "No AI provider is configured. Use /login to sign in to Gemini, "
-            "or /setnvidiakey <key> to configure the NVIDIA fallback."
+            "or /aimodel to set up another AI model."
         )
         return
 
@@ -470,6 +472,20 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await check_getfile_selection(update, context):
         return
 
+    # A key pasted after its prompt ran out would otherwise go to the AI chat.
+    from pocket_desk_agent.handlers.ai_models import looks_like_secret
+
+    if looks_like_secret(update.message.text):
+        try:
+            await context.bot.delete_message(chat_id=update.effective_chat.id, message_id=update.message.message_id)
+        except Exception as exc:
+            logger.info("Could not delete a message that looked like a key (non-fatal): %s", exc)
+        await update.message.reply_text(
+            "That looks like an API key or sign-in code, so I didn't send it to the AI and deleted it. "
+            "To save a key, open /aimodel and tap Paste API key."
+        )
+        return
+
     # Check if this is a custom command (starts with /)
     user_message = update.message.text
     if user_message.startswith("/") and user_message[1:].strip():
@@ -527,8 +543,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ai_router.configured_providers(user_id):
         await update.message.reply_text(
             "🔓 No AI provider is available (Gemini session expired/signed out, "
-            "and no NVIDIA fallback configured).\n\n"
-            "Use /login to sign in to Gemini, or /setnvidiakey <key> for the NVIDIA fallback."
+            "and no other AI model is set up).\n\n"
+            "Use /login to sign in to Gemini, or /aimodel for NVIDIA, OpenAI, Claude, OpenRouter or your own model."
         )
         return
 
@@ -570,8 +586,8 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ai_router.configured_providers(user_id):
         await update.message.reply_text(
             "🔓 No AI provider is available (Gemini session expired/signed out, "
-            "and no NVIDIA fallback configured).\n\n"
-            "Use /login to sign in to Gemini, or /setnvidiakey <key> for the NVIDIA fallback."
+            "and no other AI model is set up).\n\n"
+            "Use /login to sign in to Gemini, or /aimodel for NVIDIA, OpenAI, Claude, OpenRouter or your own model."
         )
         return
 
@@ -610,8 +626,8 @@ async def handle_image_document(update: Update, context: ContextTypes.DEFAULT_TY
     if not ai_router.configured_providers(user_id):
         await update.message.reply_text(
             "🔓 No AI provider is available (Gemini session expired/signed out, "
-            "and no NVIDIA fallback configured).\n\n"
-            "Use /login to sign in to Gemini, or /setnvidiakey <key> for the NVIDIA fallback."
+            "and no other AI model is set up).\n\n"
+            "Use /login to sign in to Gemini, or /aimodel for NVIDIA, OpenAI, Claude, OpenRouter or your own model."
         )
         return
 

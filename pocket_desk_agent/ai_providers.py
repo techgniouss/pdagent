@@ -282,6 +282,11 @@ def list_provider_models(provider: str, timeout: float = 10) -> tuple[list[str],
     except ValueError:
         return [], f"{url} didn't answer with JSON"
     names = [str(i.get("id")) for i in (data.get("data") or []) if isinstance(i, dict) and i.get("id")]
+    if provider == "openai":
+        # OpenAI also lists speech, image and embedding models; keep the chat ones.
+        names = [n for n in names if n.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-")) and not any(
+            word in n for word in ("audio", "realtime", "transcribe", "tts", "image", "search", "embedding")
+        )]
     return sorted(dict.fromkeys(names)), ""
 
 

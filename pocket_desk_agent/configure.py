@@ -501,6 +501,16 @@ def _configure_windows_startup(manager=None, input_func=input) -> None:
 # Full first-time wizard
 # ---------------------------------------------------------------------------
 
+_KEPT_BY_FULL_WIZARD = {
+    "credentials": ("openrouter_api_key", "openai_api_key", "anthropic_api_key"),
+    "bot": (
+        "openrouter_model", "openrouter_base_url", "openai_model", "openai_base_url",
+        "anthropic_model", "anthropic_base_url", "local_ai_vision_model",
+    ),
+    "features": ("approval_timeout_minutes",),
+}
+
+
 def _run_full_wizard() -> None:
     """Run the complete three-section configuration wizard from scratch."""
     ensure_app_dir()
@@ -725,6 +735,12 @@ def _run_full_wizard() -> None:
         "nvidia_api_key": nvidia_api_key,
         "local_ai_api_key": local_ai_api_key,
     }
+    # Keys this wizard doesn't ask for (added later with /aimodel) are kept.
+    old_cred, old_cfg = _read_existing_parsers()
+    for key in _KEPT_BY_FULL_WIZARD["credentials"]:
+        value = old_cred.get("default", key, fallback="")
+        if value:
+            cred_parser["default"][key] = value
     _write_credentials_file(cred_parser)
 
     # Restrict permissions on Unix (no-op on Windows)
@@ -763,6 +779,18 @@ def _run_full_wizard() -> None:
         "battery_low_threshold": smart_plug_fields["battery_low_threshold"],
         "battery_poll_interval": smart_plug_fields["battery_poll_interval"],
     }
+    for section in ("bot", "features"):
+        for key in _KEPT_BY_FULL_WIZARD[section]:
+            value = old_cfg.get(section, key, fallback="")
+            if value:
+                cfg_parser[section][key] = value
+    # A provider whose key was kept stays in the order it was tried in.
+    order = [p for p in cfg_parser["bot"]["ai_provider_order"].split(",") if p]
+    for key in _KEPT_BY_FULL_WIZARD["credentials"]:
+        provider = key.removesuffix("_api_key")
+        if cred_parser["default"].get(key) and provider not in order:
+            order.append(provider)
+    cfg_parser["bot"]["ai_provider_order"] = ",".join(order)
     write_config_file(config_path(), cfg_parser)
 
     # ------------------------------------------------------------------
@@ -1251,6 +1279,8 @@ def _update_local_model(
     key = _prompt_optional("API key", hint="Only if the server needs one. Enter to keep current.", default=current_key, secret=True)
     if not cred_parser.has_section("default"):
         cred_parser["default"] = {}
+    if not cfg_parser.has_section("bot"):
+        cfg_parser["bot"] = {}
     cfg_parser["bot"]["local_ai_base_url"] = url
     cfg_parser["bot"]["local_ai_model"] = model.strip()
     cred_parser["default"]["local_ai_api_key"] = key.strip()
@@ -1289,6 +1319,8 @@ def _update_cloud_providers(
     model = _prompt_optional(f"{spec.label} model", hint=f"e.g. {spec.default_model}", default=current_model)
     if not cred_parser.has_section("default"):
         cred_parser["default"] = {}
+    if not cfg_parser.has_section("bot"):
+        cfg_parser["bot"] = {}
     cred_parser["default"][f"{spec.ini_prefix}_api_key"] = key
     cfg_parser["bot"][f"{spec.ini_prefix}_model"] = model.strip()
     order = [p.strip() for p in cfg_parser.get("bot", "ai_provider_order", fallback="gemini,nvidia,local").split(",") if p.strip()]

@@ -90,7 +90,9 @@ class NvidiaClient:
         last_error = "Unknown error"
         for attempt in range(_MAX_RETRIES + 1):
             try:
-                resp = requests.post(url, headers=self._headers(), json=payload, timeout=self.request_timeout)
+                # A short connect timeout: a server that isn't running fails
+                # fast and the next provider answers instead.
+                resp = requests.post(url, headers=self._headers(), json=payload, timeout=(10, self.request_timeout))
                 if resp.status_code == 200:
                     return resp.json()
                 last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
@@ -377,12 +379,16 @@ def openai_to_anthropic(payload: dict[str, Any]) -> dict[str, Any]:
                     url = str((part.get("image_url") or {}).get("url") or "")
                     if url.startswith("data:") and ";base64," in url:
                         media, data = url[5:].split(";base64,", 1)
+                        media = {"image/jpg": "image/jpeg"}.get(media.lower(), media.lower())
+                        if media not in ("image/jpeg", "image/png", "image/gif", "image/webp"):
+                            media = "image/png"
                         blocks.append({"type": "image", "source": {"type": "base64", "media_type": media, "data": data}})
         if role == "tool":
             add("user", [{
                 "type": "tool_result",
                 "tool_use_id": str(message.get("tool_call_id") or ""),
-                "content": content if isinstance(content, str) else (blocks or ""),
+                # Claude rejects an empty tool result.
+                "content": (content if isinstance(content, str) else blocks) or "(no output)",
             }])
             continue
         if role == "assistant":
@@ -400,6 +406,10 @@ def openai_to_anthropic(payload: dict[str, Any]) -> dict[str, Any]:
         else:
             add("user", blocks)
 
+    # Claude needs the conversation to open with the user (a trimmed history
+    # can start with an answer).
+    if messages and messages[0]["role"] != "user":
+        messages.insert(0, {"role": "user", "content": [{"type": "text", "text": "(earlier conversation)"}]})
     body: dict[str, Any] = {
         "model": payload.get("model"),
         "max_tokens": int(payload.get("max_tokens") or 4096),
@@ -468,11 +478,14 @@ class AnthropicClient(OpenAICompatibleClient):
         last_error = "Unknown error"
         for attempt in range(_MAX_RETRIES + 1):
             try:
-                resp = requests.post(url, headers=self._headers(), json=body, timeout=self.request_timeout)
+                resp = requests.post(url, headers=self._headers(), json=body, timeout=(10, self.request_timeout))
             except Exception as exc:
                 return {"error": str(exc)}
             if resp.status_code == 200:
-                return anthropic_to_openai(resp.json())
+                try:
+                    return anthropic_to_openai(resp.json())
+                except (ValueError, AttributeError) as exc:
+                    return {"error": f"Claude's answer couldn't be read ({exc.__class__.__name__})"}
             last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
             if resp.status_code in (429, 529) and attempt < _MAX_RETRIES:
                 time.sleep(_retry_wait(resp, attempt))

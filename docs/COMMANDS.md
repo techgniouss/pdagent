@@ -380,7 +380,7 @@ When agent-desktop is installed, `/watchperm` clicks approval buttons through it
 
 - **Reactions:** the bot reacts 👀 when a command arrives and 👎 if it fails. Turn off with `REACTIONS_ENABLED=false`.
 - **Private command list:** the "/" command list is set only in the chats of `AUTHORIZED_USER_IDS`; anyone else sees none.
-- **Deep links:** `https://t.me/<your_bot>?start=menu_screen` (or `menu_apps`, `menu_files`, `menu_coding`, `menu_schedules`, `menu_system`) opens that menu area. `/menu` lists the links.
+- **Deep links:** `https://t.me/<your_bot>?start=menu_screen` (or `menu_apps`, `menu_files`, `menu_agents`, `menu_schedules`, `menu_system`) opens that menu area. `/menu` lists the links.
 - **Live progress:** `/update` and `/remote` edit one message as they go instead of sending several.
 - **Remote viewer inside Telegram:** `/remote` adds an "Open inside Telegram" button (a Web App). The text link, the QR code and this button each carry their own one-time code.
 - **Buttons for login and recipes:** after choosing a sign-in method, `/login` shows "Open Google sign-in" and "Paste the code" buttons. `/recipe list` shows each recipe as a button with Run, Add step and Delete.

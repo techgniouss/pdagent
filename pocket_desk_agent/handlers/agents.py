@@ -349,7 +349,9 @@ async def _agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE, key
         from pocket_desk_agent.handlers import ai_models
 
         ai_models._bot_for_announce = context.bot
-        text, markup = await ai_models.start_subscription_signin(update.effective_user.id, "codex" if key == CODEX else "claude")
+        text, markup = await ai_models.start_subscription_signin(
+            update.effective_user.id, "codex" if key == CODEX else "claude", chat_id=update.effective_chat.id,
+        )
         await update.message.reply_text(text, reply_markup=markup)
         return
     if not _available(key):
