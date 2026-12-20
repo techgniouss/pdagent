@@ -391,6 +391,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | :--- | :--- |
 | `/start` | Initialize the bot |
 | `/menu` | Show the button menu (also shown by `/start`), with a 📖 Guide for each area and a quick tour |
+| `/cancel` | Stop a question the bot is waiting on (a menu button's reply prompt, or a picker like `/getfile`) and remove its reply bar |
 | `/restart` | Restart the bot |
 | `/scroll up\|down [amount]` | Scroll the active window |
 | `/watch [screen\|notify\|perm\|stop]` | One entry point for the screen, notification and permission watchers |

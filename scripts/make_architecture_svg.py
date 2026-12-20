@@ -179,7 +179,7 @@ def build(theme: str) -> str:
     o.append(rect(gx, cy + 100, gw, 40, t["panel"], t["line"], r=10))
     o.append(f'<rect x="{gx}" y="{cy + 100}" width="5" height="40" rx="2" fill="{ACCENT["tg"]}"/>')
     o.append(text(gx + 18, cy + 125, "Menu and commands", 13.5, 700, "text", t=t))
-    o.append(text(gx + 214, cy + 125, "89 commands in command_map  ·  button menu  ·  Guide and tour", 12.5, 400, "muted", t=t))
+    o.append(text(gx + 214, cy + 125, "90 commands in command_map  ·  button menu  ·  Guide and tour", 12.5, 400, "muted", t=t))
     o.append(badge(gx + gw - 14, cy + 72, 3, t))
 
     # Cards grid

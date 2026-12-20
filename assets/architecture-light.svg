@@ -50,7 +50,7 @@
 <rect x="510" y="220" width="714" height="40" rx="10" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
 <rect x="510" y="220" width="5" height="40" rx="2" fill="#229ed9"/>
 <text x="528" y="245" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1f2328" text-anchor="start">Menu and commands</text>
-<text x="724" y="245" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">89 commands in command_map  ·  button menu  ·  Guide and tour</text>
+<text x="724" y="245" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">90 commands in command_map  ·  button menu  ·  Guide and tour</text>
 <circle cx="1210" cy="192" r="11" fill="#229ed9"/><text x="1210" y="196.5" font-family="-apple-system, 'Segoe UI', Inter, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
 <rect x="510" y="278" width="228" height="212" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
 <rect x="510" y="278" width="228" height="5" rx="2" fill="#8b5cf6"/>
