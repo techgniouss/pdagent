@@ -42,6 +42,9 @@ _late_watch: Optional[asyncio.Task] = None
 _LATE_WATCH_SECS = 60 * 60
 _LATE_LOOK_SECS = 30
 _STOP_SECS = 3
+_SEND_AGAIN_SECS = 10
+# Looks under way; a stop has to end them too, because one can open a link.
+_looks: set[asyncio.Task] = set()
 
 Send = Callable[..., Awaitable[None]]
 
@@ -193,13 +196,14 @@ async def _sign_in(send: Send, user_id: int, bot: Any) -> None:
                        InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Approve the PC", url=link)]]))
             return
         asked = True
+        # First, because a message can arrive although Telegram's answer to it got lost.
+        _watch_late_sign_in(send)
         await send(
             "🔑 Open this page and sign in. I wait 10 minutes for it.\n\n"
             "Open it only yourself and never pass it on: whoever signs in there gets this PC in their account. "
             "The page can go on working for days.",
             InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Sign the PC in", url=link)]]),
         )
-        _watch_late_sign_in(send)
 
     await send("One moment, asking Tailscale…")
     state = await tailscale.sign_in(on_link)
@@ -207,18 +211,27 @@ async def _sign_in(send: Send, user_id: int, bot: Any) -> None:
         await _show(send, state, "The PC isn't signed in yet. If you still want to, start this step again." if asked else "")
         return
     if asked:
-        _stop_late_watch()
         await _say_account(send, state)
+        _stop_late_watch()
     await _next(send, state, user_id, bot, "" if asked else "✅ Tailscale is on.")
 
 
 async def _say_account(send: Send, state: State) -> None:
     """After a sign-in: whose account the PC is in now, and the way out."""
-    await send(
-        f"✅ This PC is now in the Tailscale account {state.account or '(no name shown)'}.\n\n"
-        "If that isn't your account, sign it out right away.",
-        InlineKeyboardMarkup([[_button("Not mine, sign it out", "signout")]]),
-    )
+    for tries_left in (4, 3, 2, 1, 0):
+        try:
+            await send(
+                f"✅ This PC is now in the Tailscale account {state.account or '(no name shown)'}.\n\n"
+                "If that isn't your account, sign it out right away.",
+                InlineKeyboardMarkup([[_button("Not mine, sign it out", "signout")]]),
+            )
+            return
+        except Exception as exc:
+            # This one matters, so a short network fault mustn't lose it.
+            logger.warning("[tailscale] could not say who is signed in: %s", type(exc).__name__)
+            if not tries_left:
+                raise
+        await asyncio.sleep(_SEND_AGAIN_SECS)
 
 
 def _watch_late_sign_in(send: Send) -> None:
@@ -240,21 +253,27 @@ async def _look_for_late_sign_in(send: Send) -> None:
     while time.monotonic() < end:
         await asyncio.sleep(_LATE_LOOK_SECS)
         if _running_step == "signin":
+            end = time.monotonic() + _LATE_WATCH_SECS
             continue  # that step tells it itself
         state = await asyncio.to_thread(tailscale.look, False)
-        if state.signed_in and _running_step != "signin":
+        if not state.signed_in or _running_step == "signin":
+            continue
+        try:
             await _say_account(send, state)
             await _show(send, state)
             return
+        except Exception as exc:
+            logger.warning("[tailscale] the late sign-in wasn't told yet: %s", type(exc).__name__)
 
 
 async def shutdown() -> None:
     """The bot stops: end the step under way, so its Tailscale program doesn't stay behind."""
     _stop_late_watch()
-    step = _running
-    if step is not None and not step.done():
-        step.cancel()
-        await asyncio.wait([step], timeout=_STOP_SECS)
+    open_steps = [task for task in (_running, *_looks) if task is not None and not task.done()]
+    for task in open_steps:
+        task.cancel()
+    if open_steps:
+        await asyncio.wait(open_steps, timeout=_STOP_SECS)
 
 
 async def _https(send: Send, user_id: int, bot: Any) -> None:
@@ -294,10 +313,10 @@ async def _sign_out(send: Send) -> None:
         await send("❌ I couldn't sign the PC out. Do it on the PC: Tailscale's icon near the clock, then Log out.")
 
 
-async def _guard(step: str, work: Awaitable[None], send: Send) -> None:
+async def _guard(step: str, work: Callable[[], Awaitable[None]], send: Send) -> None:
     global _running, _running_step, _running_user
     try:
-        await work
+        await work()
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -348,13 +367,15 @@ async def handle(action: str, *, user_id: int, chat_id: int, private: bool, bot:
     }
     if action not in steps:
         work = looks.get(action, lambda: _look_again(send, user_id, bot))
-        spawn_background_task(_guard(action, work(), send))
+        task = spawn_background_task(_guard(action, work, send))
+        _looks.add(task)
+        task.add_done_callback(_looks.discard)
         return
     if _running is not None and not _running.done():
         if _running_step == "install":
             await send("I'm still installing Tailscale. Look at the PC's screen: Windows waits for a Yes there.")
             return
-        if _running_user != user_id:
+        if _running_user != user_id and action != "signout":  # that one is for "not my account"
             await send("Someone else is setting up Tailscale on this PC right now. Try again in a few minutes.")
             return
         # A page that wasn't opened in time, or another step now: start over.
@@ -362,4 +383,4 @@ async def handle(action: str, *, user_id: int, chat_id: int, private: bool, bot:
         await asyncio.gather(_running, return_exceptions=True)
     _running_step, _running_user = action, user_id
     # The step waits for the user, and the bot must go on answering meanwhile.
-    _running = spawn_background_task(_guard(action, steps[action](), send))
+    _running = spawn_background_task(_guard(action, steps[action], send))

@@ -130,7 +130,7 @@ shows the one step that is missing:
 2. **Sign in:** the bot sends you Tailscale's sign-in page. Open it only
    yourself: whoever signs in there gets the PC in their account, and the page
    can go on working for days. The bot names the account as soon as somebody
-   signed in, also up to an hour after it stopped waiting, with a button to sign
+   signed in, also up to an hour after it stopped waiting (until a restart), with a button to sign
    the PC out again. The pages for the next steps show the account too.
 3. **Secure links:** approve one page of Tailscale's. The PC's name then goes
    into the public list of web certificates; the bot offers a plain name first.

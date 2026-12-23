@@ -220,8 +220,9 @@ def test_a_link_that_never_comes_leaves_the_tailscale_one_alone(both, monkeypatc
     async def scenario(world):
         await remote.start_remote_session(7, 7, world.bot)
         session = remote.get_for_user(7)
-        await _until(lambda: world.procs[0].returncode is not None)
-        assert not session.torn_down and session.base_url == TS and world.bot.sent == []
+        await _until(lambda: world.bot.sent)
+        assert "Your Tailscale link still works" in world.bot.sent[0][0] and world.procs[0].returncode is not None
+        assert not session.torn_down and session.base_url == TS
         assert not world.started_app  # nothing on the PC is started without a tap
 
     both.run(scenario)
@@ -262,8 +263,10 @@ def test_the_other_link_goes_on_when_one_stops(both) -> None:
     async def scenario(world):
         await remote.start_remote_session(7, 7, world.bot)
         session = remote.get_for_user(7)
+        assert remote.sanitized_status(7)["url"] == TS
         world.ts[0].returncode = 1
         await _until(lambda: world.bot.sent)
+        assert remote.sanitized_status(7)["url"] == "" and not remote.sanitized_status(7)["link_online"]
         assert "The Tailscale link stopped" in world.bot.sent[0][0] and session.waiting and not session.torn_down
         world.look = OPEN
         await _until(lambda: len(world.bot.sent) == 2)
@@ -313,6 +316,8 @@ def test_a_link_that_reaches_nothing_goes_through_tailscale(both, monkeypatch) -
     async def scenario(world):
         ok, text = await remote.start_remote_session(7, 7, world.bot)
         assert ok and f"Open: {TS}?t=" in text and world.procs[0].returncode is not None
+        # Why, without the advice that fits only when there is no link.
+        assert text.split("What went wrong: ")[1].split("\n")[0].endswith("so the phone would show an empty page.")
 
     both.run(scenario)
 
@@ -394,6 +399,7 @@ def test_without_cloudflared_tailscale_is_used_and_the_install_still_offered(bot
         text, markup = world.bot.sent[-1]
         assert says in text and f"Open: {TS}?t=" in text and "rmt:stop" in _callbacks(markup)
         assert any("install_cf_yes" in _callbacks(m) for _, m in world.bot.sent if m) and world.procs == []
+        assert not world.started_app
         await remote.stop_remote_session(7)
         # Without Tailscale it's the install alone, as always.
         world.bot.sent.clear()
@@ -403,6 +409,138 @@ def test_without_cloudflared_tailscale_is_used_and_the_install_still_offered(bot
         assert remote.get_for_user(7) is None
 
     both.run(scenario)
+
+
+def _install_tap(bot, answer):
+    async def edit(text, **kwargs):
+        bot.sent.append((text, None))
+
+    query = SimpleNamespace(data=answer, edit_message_text=edit, message=SimpleNamespace(chat=SimpleNamespace(type="private")))
+    return remote.handle_install_cloudflared_callback(
+        SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=7)), SimpleNamespace(bot=bot))
+
+
+@pytest.mark.parametrize("then", ["cancel", "install, link not opened", "install, link in use"])
+def test_the_install_offer_beside_a_running_session(both, monkeypatch, then) -> None:
+    from pocket_desk_agent.remote import install
+
+    _without_cloudflared(monkeypatch, "missing")
+
+    async def installed(force=False):
+        monkeypatch.setattr(tunnel, "resolve_binary", lambda: "cf")
+        return True, ""
+
+    monkeypatch.setattr(install, "winget_install_cloudflared", installed)
+
+    async def scenario(world):
+        await _send_remote(world.bot)
+        first = remote.get_for_user(7)
+        if then == "cancel":
+            await _install_tap(world.bot, "install_cf_no")
+            assert "Tailscale link stays" in world.bot.sent[-1][0] and not first.torn_down
+            return
+        if then.endswith("in use"):
+            first.bound_fingerprint = ("a", "b")
+        await _install_tap(world.bot, "install_cf_yes")
+        text = world.bot.sent[-1][0]
+        if then.endswith("in use"):
+            assert "goes on over Tailscale" in text and not first.torn_down and world.procs == []
+        else:
+            # It may not open on that phone, so Cloudflare's link is on its way now as well.
+            assert first.torn_down and "Cloudflare's link isn't online yet" in text and len(world.procs) == 1
+
+    both.run(scenario)
+
+
+def test_a_group_never_sees_the_account(both) -> None:
+    async def scenario(world):
+        _ok, text = await remote.start_remote_session(7, 7, world.bot)
+        assert "me@example.com" in text
+        await remote.stop_remote_session(7)
+        _ok, text = await remote.start_remote_session(7, -100, world.bot)
+        assert f"Open: {TS}?t=" in text and "me@example.com" not in text
+
+    both.run(scenario)
+
+
+def test_a_stop_while_the_link_is_sent_sends_no_dead_link(both, monkeypatch) -> None:
+    async def scenario(world):
+        world.state = tailscale.State(tailscale.NO_DEVICE)
+        await remote.start_remote_session(7, 7, world.bot)
+        world.state = READY
+
+        async def stop_meanwhile(**kwargs):
+            await remote.stop_remote_session(7)
+
+        world.bot.send_photo = stop_meanwhile
+        await remote.use_backup_now(7, world.bot)
+        assert not any(TS in text for text, _ in world.bot.sent) and world.ts[0].returncode is not None
+
+    both.run(scenario)
+
+
+def test_a_stop_of_the_bot_ends_a_link_that_is_being_opened(both, monkeypatch) -> None:
+    ended = []
+
+    async def slow(port, public):
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            ended.append(port)
+            raise
+
+    async def scenario(world):
+        world.state = tailscale.State(tailscale.NO_DEVICE)
+        await remote.start_remote_session(7, 7, world.bot)
+        world.state = READY
+        monkeypatch.setattr(tunnel, "start_tailscale", slow)
+        await _tap(world.bot, "show")
+        await _until(lambda: any("is ready" in text for text, _ in world.bot.sent))
+        await asyncio.sleep(0.02)
+        await remote.teardown_all_sessions()
+        assert ended and not tailscale_setup._looks
+
+    both.run(scenario)
+
+
+def test_the_answer_to_an_ai_request_goes_out_with_buttons(monkeypatch) -> None:
+    import time
+
+    from pocket_desk_agent import gemini_actions
+
+    bot, wanted = _Bot(), []
+
+    async def execute(pending, bot):
+        return gemini_actions.GeminiToolResult(False, remote._failed("opening the link", "no"))
+
+    async def edit(text, **kwargs):
+        wanted.append(text)
+
+    monkeypatch.setattr(gemini_actions, "_execute_confirmed_action", execute)
+    monkeypatch.setattr(remote, "_tunnel_mode", lambda: "quick")
+    monkeypatch.setitem(gemini_actions.pending_gemini_actions, "x", gemini_actions.PendingGeminiAction(
+        "x", 7, "start_remote_session_ai", {}, "remote", time.time(), 7))
+    query = SimpleNamespace(data=gemini_actions._CONFIRM_PREFIX + "x", edit_message_text=edit)
+    update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=7))
+    assert asyncio.run(gemini_actions.handle_gemini_confirmation_callback(update, SimpleNamespace(bot=bot)))
+    assert _callbacks(bot.sent[-1][1]) == ["rmt:ts"]
+
+
+def test_a_cloudflared_found_on_the_disk_needs_no_install(monkeypatch) -> None:
+    found = []
+
+    def resolve():
+        if not found:
+            raise tunnel.CloudflaredMissingError("cloudflared not found")
+        return found[0]
+
+    monkeypatch.setattr(Config, "REMOTE_TUNNEL", "quick")
+    monkeypatch.setattr(tunnel, "resolve_binary", resolve)
+    monkeypatch.setattr(remote, "_hydrate_cloudflared_path_from_installs", lambda: found.append("cf") or True)
+    assert not remote._needs_cloudflared_install()
+    found.clear()
+    monkeypatch.setattr(remote, "_hydrate_cloudflared_path_from_installs", lambda: True)  # found, and gone again
+    assert remote._needs_cloudflared_install()
 
 
 def test_an_ai_that_starts_remote_sends_the_buttons_too(both, monkeypatch) -> None:
@@ -484,7 +622,7 @@ def test_opening_the_viewer_reports_the_address_it_was_opened_at(monkeypatch) ->
     from aiohttp.test_utils import TestClient, TestServer
 
     from pocket_desk_agent.remote import web_server
-    from pocket_desk_agent.remote.session import RemoteSession
+    from pocket_desk_agent.remote.session import RemoteSession, get_for_user
 
     async def go():
         session, opened = RemoteSession.create(70, 70, 1, 10, 60, 1280), []
@@ -501,6 +639,7 @@ def test_opening_the_viewer_reports_the_address_it_was_opened_at(monkeypatch) ->
             answer = await client.post("/tgauth", data="x", headers={"Host": "pc.words.ts.net"})
             assert answer.status < 400
         session.torn_down = True
+        get_for_user(70)
         return opened
 
     assert asyncio.run(go()) == ["pc.words.ts.net:8443", "pc.words.ts.net", "pc.words.ts.net"]
@@ -626,13 +765,64 @@ def test_a_signed_in_pc_shows_its_account_and_the_way_out(monkeypatch, step) -> 
     assert "rmt:ts:signout" in _callbacks(_setup(monkeypatch, ask)[0][1])
 
 
+@pytest.mark.parametrize("trouble", ["the page's answer got lost", "the news didn't go out at first"])
+def test_a_sign_in_is_told_through_network_trouble(monkeypatch, trouble) -> None:
+    state = tailscale.State(tailscale.NO_HTTPS, address="pc.w.ts.net", account="who@example.com")
+
+    async def sign_in(on_link):
+        await on_link("https://login.tailscale.com/a/secret")
+        return state
+
+    monkeypatch.setattr(tailscale, "sign_in", sign_in)
+    monkeypatch.setattr(tailscale, "look", lambda start=True: state)
+    monkeypatch.setattr(tailscale_setup, "_LATE_LOOK_SECS", 0.01)
+    monkeypatch.setattr(tailscale_setup, "_SEND_AGAIN_SECS", 0.01)
+    failed = []
+
+    async def scenario(bot):
+        usual = bot.send_message
+
+        async def send_message(**kwargs):
+            hit = "Open this page" if trouble.startswith("the page") else "is now in"
+            if hit in kwargs["text"] and len(failed) < (1 if trouble.startswith("the page") else 3):
+                failed.append(1)
+                raise TimeoutError
+            await usual(**kwargs)
+
+        bot.send_message = send_message
+        await _tap(bot, "signin")
+        await _until(lambda: any("who@example.com" in text for text, _ in bot.sent))
+
+    told = [text for text, _ in _setup(monkeypatch, scenario) if "is now in the Tailscale account" in text]
+    assert len(told) == 1 and failed
+
+
+def test_a_wrong_account_can_be_signed_out_while_someone_else_is_busy(monkeypatch) -> None:
+    out = []
+
+    async def sign_in(on_link):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(tailscale, "sign_in", sign_in)
+    monkeypatch.setattr(tailscale, "sign_out", lambda: out.append(1) or True)
+    monkeypatch.setattr(tailscale, "look", lambda start=True: tailscale.State(tailscale.SIGNED_OUT))
+
+    async def two(bot):
+        await _tap(bot, "signin")
+        await _tap(bot, "signout", user=8)
+
+    assert "Signed out" in _setup(monkeypatch, two)[-1][0] and out
+
+
 def test_no_tick_where_tailscale_is_not_on(monkeypatch) -> None:
     for step in (tailscale.OTHER_USER, tailscale.MISSING, tailscale.CONNECTING):
         async def sign_in(on_link, step=step):
             return tailscale.State(step)
 
         monkeypatch.setattr(tailscale, "sign_in", sign_in)
-        assert "✅" not in str([text for text, _ in _setup(monkeypatch, lambda bot: _tap(bot, "signin"))])
+        monkeypatch.setattr(tailscale, "turn_on_https", sign_in)
+        for action in ("signin", "https"):
+            assert "✅" not in str([text for text, _ in _setup(monkeypatch, lambda bot: _tap(bot, action))])
 
 
 def test_nobody_else_can_cut_a_step_short(monkeypatch) -> None:

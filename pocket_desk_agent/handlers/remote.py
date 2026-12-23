@@ -31,6 +31,7 @@ import io
 import re
 import logging
 import socket
+import threading
 import time
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -107,9 +108,6 @@ def _gave_up_text() -> str:
     )
 
 
-_OTHER_WAY = "Tailscale in /remote setup is the other way in."
-
-
 def _link_problem(status: str, mode: str, port: int, confirmed: bool) -> tuple[bool, str]:
     """(stop, text) for a failed link check.
 
@@ -144,7 +142,7 @@ def _link_problem(status: str, mode: str, port: int, confirmed: bool) -> tuple[b
         return True, (
             "Cloudflare made the link, but this PC never connected to it. The PC's network, firewall or VPN is "
             "probably blocking it (it uses port 7844). Allow cloudflared in the firewall or security program, turn "
-            f"off the VPN, or try another network. {_OTHER_WAY}"
+            "off the VPN, or try another network. Tailscale in /remote setup is the other way in."
         )
     if status == health.SIGN_IN and own:
         return False, "A sign-in page is in front of your address, so the phone will ask you to sign in first."
@@ -318,6 +316,9 @@ async def _show_menu_button(session: RemoteSession, bot) -> None:
     async def _put_back() -> None:
         await bot.set_chat_menu_button(chat_id=session.chat_id, menu_button=MenuButtonDefault())
 
+    if session.torn_down:
+        await _put_back()  # it ended while Telegram was putting the button there
+        return
     session.on_teardown.append(_put_back)
 
 
@@ -393,7 +394,7 @@ def sanitized_status(user_id: int) -> dict:
     return {
         "active": True,
         "link_online": not session.waiting,
-        "url": session.base_url or redact_viewer_url(session.tunnel_url),
+        "url": "" if session.waiting else session.base_url or redact_viewer_url(session.tunnel_url),
         "idle_seconds": int(session.idle_seconds()),
         "fps": session.fps,
         "quality": session.quality,
@@ -687,6 +688,8 @@ async def _open_backup(session: RemoteSession, bot, why: str) -> Optional[str]:
     if expiry:
         notes.append(f"⚠️ {expiry}")
     text = await _open_session(session, url, bot)
+    if session.torn_down:
+        return None  # stopped while the link was on its way out
     _fetch_certificate(session, url)
     return "\n\n".join(notes + [text])
 
@@ -717,13 +720,18 @@ async def _backup_or_fail(session: RemoteSession, bot, mode: str, step: str, wha
             from pocket_desk_agent.remote.tunnel import stop_tunnel
 
             await stop_tunnel(failed)
-        reason = what.replace(_OTHER_WAY, "").strip()
-        text = await _open_backup(session, bot, f"{_FAILED_TEXT}\n\nWhat went wrong: {reason}")
+        text = await _open_backup(session, bot, f"{_FAILED_TEXT}\n\nWhat went wrong: {_reason_only(what)}")
         if text:
             session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
             return True, text
     await _rollback_partial_start(session)
     return False, _failed(step, f"{what}\n\n{session.backup_note}" if session.backup_note else what)
+
+
+def _reason_only(what: str) -> str:
+    """A failure's text without its advice about /remote, which doesn't fit beside a link that works."""
+    kept = [part for part in re.split(r"(?<=[.!?])\s+", what.strip()) if "/remote" not in part]
+    return " ".join(kept) or what
 
 
 async def _backup_without_cloudflared(session: RemoteSession, bot, problem: str) -> tuple[bool, str]:
@@ -871,6 +879,8 @@ async def _wait_for_link(session: RemoteSession, bot) -> None:
         if session.spare_proc is not None:
             logger.info("[remote] Cloudflare's link failed; the Tailscale link stays")
             _drop_spare(session)
+            await say("Cloudflare's link didn't come online, so I stopped waiting for it. Your Tailscale link still works.",
+                      session_markup(session.user_id, private=session.chat_id == session.user_id))
             return
         await _rollback_partial_start(session)
         await say(text, failure_markup(text))
@@ -1083,7 +1093,9 @@ async def handle_install_cloudflared_callback(update: Update, context: ContextTy
     chat_id = pending["chat_id"]
 
     if query.data == "install_cf_no":
-        await query.edit_message_text("Install cancelled. Remote tunnel not started.")
+        goes_on = get_for_user(user_id) is not None
+        await query.edit_message_text(
+            "Install cancelled. Your Tailscale link stays." if goes_on else "Install cancelled. Remote tunnel not started.")
         return
 
     from pocket_desk_agent.remote.install import winget_install_cloudflared
@@ -1095,6 +1107,18 @@ async def handle_install_cloudflared_callback(update: Update, context: ContextTy
         logger.info("[remote] cloudflared auto-install failed for user %s: %s", user_id, detail)
         return
 
+    running = get_for_user(user_id)
+    if running is not None and running.bound_fingerprint is not None:
+        # Someone is on the PC through the Tailscale link, so leave it alone.
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text="cloudflared is installed. Your session goes on over Tailscale. For Cloudflare's link, tap Stop and send /remote.",
+            reply_markup=session_markup(user_id, private=chat_id == user_id),
+        )
+        return
+    if running is not None:
+        # Nobody opened the Tailscale link, maybe because it doesn't open on that phone: start again with both.
+        await _rollback_partial_start(running)
     await context.bot.send_message(
         chat_id=chat_id,
         text="cloudflared is installed. Opening the remote link...",
@@ -1309,18 +1333,23 @@ def _setup_markup():
     return InlineKeyboardMarkup(rows)
 
 
+# Two quick taps save from two threads, and each writes the whole file.
+_save_lock = threading.Lock()
+
+
 def _save_remote_setting(key: str, env_name: str, value: str) -> None:
     from pocket_desk_agent import configure
 
-    configure.ensure_app_dir()
-    path = configure.config_path()
-    parser = configure.read_ini(path)
-    if not parser.has_section("remote"):
-        parser["remote"] = {}
-    parser["remote"][key] = value
-    configure.write_config_file(path, parser)
-    configure.set_saved_env(**{env_name: value})
-    Config.load()
+    with _save_lock:
+        configure.ensure_app_dir()
+        path = configure.config_path()
+        parser = configure.read_ini(path)
+        if not parser.has_section("remote"):
+            parser["remote"] = {}
+        parser["remote"][key] = value
+        configure.write_config_file(path, parser)
+        configure.set_saved_env(**{env_name: value})
+        Config.load()
 
 
 def _save_tunnel_token(token: str) -> None:
