@@ -25,7 +25,8 @@ from pocket_desk_agent.ai_history import (
     gemini_tools_to_openai,
     openai_message_to_gemini_parts,
 )
-from pocket_desk_agent.ai_tool_loop import finish_empty_reply, run_tool_turn
+from pocket_desk_agent.ai_rate_limit import ProviderLimiter, retry_after_seconds, wait_text
+from pocket_desk_agent.ai_tool_loop import READ_ONLY_TOOLS, finish_empty_reply, run_tool_turn
 from pocket_desk_agent.ai_types import ProviderResult
 from pocket_desk_agent.config import Config
 from pocket_desk_agent.gemini_client import DEFAULT_SYSTEM_INSTRUCTION, _get_api_tools
@@ -33,17 +34,21 @@ from pocket_desk_agent.gemini_client import DEFAULT_SYSTEM_INSTRUCTION, _get_api
 logger = logging.getLogger(__name__)
 
 _MAX_RETRIES = 3
+# The longest a message waits for one retry. The bot answers messages one at a
+# time, so a longer wait would freeze everything else in it.
+_MAX_RETRY_WAIT_SECS = 20.0
+
+# Requests a minute we allow ourselves on NVIDIA's hosted models. NVIDIA
+# publishes no fixed number (it varies by model and load); users report 40 for
+# new keys and errors after about 20 in a burst, so stay at the lower one.
+NVIDIA_REQUESTS_PER_MINUTE = 20
+_nvidia_limiter = ProviderLimiter(NVIDIA_REQUESTS_PER_MINUTE)
 
 
 def _retry_wait(resp: requests.Response, attempt: int) -> float:
     """Seconds to wait before retrying a 429 response. Respects Retry-After."""
-    retry_after = resp.headers.get("Retry-After")
-    if retry_after:
-        try:
-            return float(retry_after)
-        except ValueError:
-            pass
-    return min(5 * (2 ** attempt), 60)
+    retry_after = retry_after_seconds(resp.headers)
+    return min(5 * (2 ** attempt), 60) if retry_after is None else max(1.0, retry_after)
 
 
 class NvidiaClient:
@@ -58,6 +63,10 @@ class NvidiaClient:
     _text_only_models: frozenset = frozenset()
     label = "NVIDIA"
     request_timeout = 60
+    # Set for a provider whose limit is worth staying under (see
+    # ai_rate_limit); None keeps the plain retry for the others.
+    limiter: Optional[ProviderLimiter] = _nvidia_limiter
+    max_retries = 1
 
     def _api_key(self) -> str:
         return Config.NVIDIA_API_KEY
@@ -87,25 +96,63 @@ class NvidiaClient:
         headers.update(self._extra_headers())
         return headers
 
+    def _limit_key(self, model: Any = None) -> str:
+        return ProviderLimiter.key(self._api_key(), str(model or self._model()))
+
+    def allow_one_try(self) -> None:
+        """End a pause early, for a test the user asked for."""
+        if self.limiter is not None:
+            self.limiter.clear_pause(self._limit_key())
+
+    def _limited_text(self, pause: float) -> str:
+        return (
+            f"{self.label} answered \"too many requests\" (error 429). That limit is {self.label}'s, not a fault "
+            f"on your PC, and it can come after only a few messages. I won't ask it again for {wait_text(pause)}.\n\n"
+            "What you can do:\n"
+            "• Wait, then send your message again.\n"
+            "• Pick another NVIDIA model: /aimodel nvidia, then Pick a model. Limits differ by model.\n"
+            "• Add a second AI with /aimodel, and I'll switch to it by myself when this happens.\n\n"
+            "Your own limits are on build.nvidia.com, in the account menu at the top right."
+        )
+
     def _call_raw(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """One chat request. ``rate_limited`` is set when the provider's limit stopped it."""
         url = f"{self._base_url().rstrip('/')}/chat/completions"
+        limiter = self.limiter
+        limit_key = self._limit_key(payload.get("model")) if limiter is not None else ""
         last_error = "Unknown error"
-        for attempt in range(_MAX_RETRIES + 1):
+        for attempt in range(self.max_retries + 1):
+            if limiter is not None:
+                # Another message may have hit the limit while this one waited.
+                pause = limiter.paused_for(limit_key)
+                if pause > 0:
+                    return {"error": self._limited_text(pause), "rate_limited": True}
+                wait = limiter.reserve(limit_key)
+                if wait > 0:
+                    logger.info("%s: waiting %.0fs to stay under its request limit", self.label, wait)
+                    time.sleep(wait)
             try:
                 # A short connect timeout: a server that isn't running fails
                 # fast and the next provider answers instead.
                 resp = requests.post(url, headers=self._headers(), json=payload, timeout=(10, self.request_timeout))
                 if resp.status_code == 200:
+                    if limiter is not None:
+                        limiter.note_ok(limit_key)
                     return resp.json()
                 last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
-                if resp.status_code == 429 and attempt < _MAX_RETRIES:
+                if resp.status_code == 429:
                     wait = _retry_wait(resp, attempt)
-                    logger.info(
-                        "%s rate limited (429); retrying in %.0fs (attempt %d/%d)",
-                        self.label, wait, attempt + 1, _MAX_RETRIES,
-                    )
-                    time.sleep(wait)
-                    continue
+                    if attempt < self.max_retries and wait <= _MAX_RETRY_WAIT_SECS:
+                        logger.info(
+                            "%s rate limited (429); retrying in %.0fs (attempt %d/%d)",
+                            self.label, wait, attempt + 1, self.max_retries,
+                        )
+                        time.sleep(wait)
+                        continue
+                    if limiter is not None:
+                        pause = limiter.note_limited(limit_key, retry_after_seconds(resp.headers))
+                        logger.warning("%s rate limited (429); pausing it for %.0fs. %s", self.label, pause, last_error)
+                        return {"error": self._limited_text(pause), "rate_limited": True}
                 return {"error": last_error}
             except Exception as exc:
                 last_error = str(exc)
@@ -138,6 +185,7 @@ class NvidiaClient:
             tools = gemini_tools_to_openai(_get_api_tools()[0]["functionDeclarations"])
             system_prompt = Config.SYSTEM_PROMPT or DEFAULT_SYSTEM_INSTRUCTION
 
+            acted = False  # a tool that changes something has run for this message
             max_turns = 10
             for turn in range(max_turns):
                 def build(with_images: bool) -> dict:
@@ -164,10 +212,20 @@ class NvidiaClient:
 
                 if data.get("error"):
                     logger.error("%s API error on turn %d: %s", self.label, turn, data["error"])
+                    limited = bool(data.get("rate_limited"))
+                    if limited and acted:
+                        # Handing the message to another provider would run
+                        # those steps a second time, so stop here and keep
+                        # what was done in the conversation.
+                        text = (
+                            "⚠️ I did part of this, then had to stop before finishing.\n\n"
+                            f"{data['error']}\n\nAfter that, say \"continue\" and I'll carry on from here."
+                        )
+                        history.append({"role": "model", "parts": [{"text": text}]})
+                        return ProviderResult(text=text)
                     del history[base_history_len:]
-                    return ProviderResult(
-                        text=f"Error contacting {self.label}: {data['error']}", is_retryable_error=True
-                    )
+                    text = f"⚠️ {data['error']}" if limited else f"Error contacting {self.label}: {data['error']}"
+                    return ProviderResult(text=text, is_retryable_error=True)
 
                 choices = data.get("choices", [])
                 if not choices:
@@ -216,6 +274,7 @@ class NvidiaClient:
                         loop=loop,
                         turn=turn,
                     )
+                    acted = acted or turn_result.normalized_call["name"] not in READ_ONLY_TOOLS
 
                     response_parts.append({
                         "functionResponse": {
@@ -284,7 +343,8 @@ class NvidiaClient:
             data = await loop.run_in_executor(None, self._call_raw, payload)
 
             if data.get("error"):
-                return ProviderResult(text=f"Error contacting {self.label}: {data['error']}", is_retryable_error=True)
+                text = f"⚠️ {data['error']}" if data.get("rate_limited") else f"Error contacting {self.label}: {data['error']}"
+                return ProviderResult(text=text, is_retryable_error=True)
 
             choices = data.get("choices", [])
             if not choices:
@@ -304,6 +364,9 @@ class NvidiaClient:
 
 class OpenAICompatibleClient(NvidiaClient):
     """Any provider in ``ai_providers.PROVIDERS`` that speaks the OpenAI chat format."""
+
+    limiter = None
+    max_retries = _MAX_RETRIES
 
     def __init__(self, provider: str, *, label: str = "", request_timeout: int = 120) -> None:
         from pocket_desk_agent.ai_providers import PROVIDERS
@@ -500,7 +563,9 @@ class AnthropicClient(OpenAICompatibleClient):
                     return {"error": f"Claude's answer couldn't be read ({exc.__class__.__name__})"}
             last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
             if resp.status_code in (429, 529) and attempt < _MAX_RETRIES:
-                time.sleep(_retry_wait(resp, attempt))
-                continue
+                wait = _retry_wait(resp, attempt)
+                if wait <= _MAX_RETRY_WAIT_SECS:
+                    time.sleep(wait)
+                    continue
             break
         return {"error": last_error}

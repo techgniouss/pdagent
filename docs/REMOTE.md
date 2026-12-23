@@ -104,7 +104,7 @@ HTTPS for the PC; the bot passes on the page it names.
 ## Quick start
 
 1. In Telegram: `/remote`
-2. Bot replies within 5–10 seconds with a message like:
+2. Bot replies within 10–15 seconds with a message like:
 
    ```
    ✅ Remote desktop ready.
@@ -245,15 +245,36 @@ Tuning knobs when resources are tight:
 
 ## Troubleshooting
 
+`/remote` checks each step before it sends the link: that `cloudflared` starts,
+that the screen can be seen, that the link opens, and that this viewer answers
+behind it. When one fails, the message names the step and what to do.
+
+**The page is black**
+- The page now says why: the PC is locked or its screen is off, a part of the
+  bot is missing, the browser dropped the sign-in, or the network blocks the
+  live connection. "live" at the top left means a picture has arrived.
+
 **`cloudflared not found`**
-- Install with `winget install Cloudflare.cloudflared`, or download from
+- In Telegram, `/remote` offers to install it. The bot asks winget for the
+  single-file package first, which needs no permission prompt at the PC.
+- Or install with `winget install Cloudflare.cloudflared`, or download from
   <https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/>.
 - If it is installed but not on `PATH`, set `CLOUDFLARED_PATH` in
   `~/.pdagent/config`.
 
-**URL never arrives / times out after 25 s**
-- Cloudflared's outbound HTTPS is blocked. Check corporate firewalls and
-  proxies.
+**`cloudflared` is there but doesn't start**
+- The message says what Windows reported (blocked by Windows Security or an
+  app control rule, damaged file). `/remote` offers to install a fresh copy.
+
+**The PC has other Cloudflare tunnels**
+- The quick link runs with its own empty settings file
+  (`~/.pdagent/cloudflared-quick.yml`), because rules in
+  `~/.cloudflared/config.yml` would otherwise replace the viewer and the phone
+  would get an empty page. Your own settings aren't changed.
+
+**URL never arrives, or the PC never connects to it**
+- Cloudflare's connection uses port 7844. The bot tries UDP first and then
+  TCP (HTTP/2). Check the firewall, security program, VPN or company proxy.
 - Test manually: `cloudflared tunnel --url http://127.0.0.1:8000 --no-autoupdate`
   — you should see a `trycloudflare.com` URL within a few seconds.
 

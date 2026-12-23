@@ -16,7 +16,10 @@ sets it):
 * ``POST /tgauth``          — sign-in for the Remote button by the chat box:
   Telegram signs the Mini App's launch data with the bot token, so that
   button needs no code in its address.
-* ``GET /healthz``          — liveness probe (no auth).
+* ``GET /state``            — for the viewer: is it signed in, and why is
+  there no picture.
+* ``GET /healthz``          — liveness probe (no auth); its header says which
+  session answers, so the bot can check that a link reaches it.
 
 The HTML viewer is kept inline (no separate file, no static dir) so the
 package has exactly one extra file per remote feature area. Everything
@@ -199,13 +202,31 @@ async def _handle_root(request: Any) -> Any:
         session.bound_fingerprint = current_fp
         logger.info("[remote] refreshed root fingerprint for user %s", session.user_id)
 
-    response = web.Response(text=_VIEWER_HTML, content_type="text/html")
-    _set_session_cookie(response, session)
+    # no-store: a phone that comes back to the page must not get an old copy.
+    response = web.Response(text=_VIEWER_HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
+    _set_session_cookie(response, session, framed=_is_framed(request))
     session.touch()
     return response
 
 
-def _set_session_cookie(response: Any, session: RemoteSession) -> None:
+def _is_framed(request: Any) -> bool:
+    """True when the viewer loads inside another page, as in Telegram Web."""
+    return request.headers.get("Sec-Fetch-Dest") == "iframe" or request.headers.get("X-PDAgent-Framed") == "1"
+
+
+def _set_session_cookie(response: Any, session: RemoteSession, framed: bool = False) -> None:
+    max_age = max(60, int(session.idle_seconds() + 3600))
+    if framed:
+        # Telegram Web shows the viewer in a frame, where browsers drop a
+        # SameSite=Lax cookie: the page would open but never get a picture.
+        # "Partitioned" keeps this cookie to the viewer inside that one site.
+        # Written by hand because Python before 3.14 doesn't know the word.
+        response.headers.add(
+            "Set-Cookie",
+            f"{COOKIE_NAME}={session.token}; HttpOnly; Secure; SameSite=None; Partitioned; "
+            f"Path=/; Max-Age={max_age}",
+        )
+        return
     response.set_cookie(
         COOKIE_NAME,
         session.token,
@@ -213,7 +234,7 @@ def _set_session_cookie(response: Any, session: RemoteSession) -> None:
         secure=True,
         samesite="Lax",
         path="/",
-        max_age=max(60, int(session.idle_seconds() + 3600)),
+        max_age=max_age,
     )
 
 
@@ -275,7 +296,7 @@ async def _handle_tgauth(request: Any) -> Any:
     session.used_init_data.add(signed)
     session.bound_fingerprint = _fingerprint(request)
     response = web.Response(text="ok")
-    _set_session_cookie(response, session)
+    _set_session_cookie(response, session, framed=_is_framed(request))
     session.touch()
     return response
 
@@ -303,7 +324,20 @@ async def _handle_favicon(request: Any) -> Any:
 async def _handle_healthz(request: Any) -> Any:
     from aiohttp import web  # type: ignore
 
-    return web.Response(text="ok")
+    from pocket_desk_agent.remote.health import PROBE_HEADER
+
+    session: RemoteSession = request.app["session"]
+    return web.Response(text="ok", headers={PROBE_HEADER: session.probe_id, "Cache-Control": "no-store"})
+
+
+async def _handle_state(request: Any) -> Any:
+    """What the viewer asks when no picture comes."""
+    from aiohttp import web  # type: ignore
+
+    session: RemoteSession = request.app["session"]
+    if _authorize_http(session, request):
+        return web.json_response({"ok": False}, status=401)
+    return web.json_response({"ok": True, "problem": session.picture_problem}, headers={"Cache-Control": "no-store"})
 
 
 async def _discard_incoming(ws: Any) -> None:
@@ -343,10 +377,18 @@ async def _handle_ws_video(request: Any) -> Any:
     sent_frames = 0
     smooth_frames = 0
     reader = asyncio.create_task(_discard_incoming(ws))
+    told_problem = ""
     try:
         async for jpeg in capture.frame_iter(session, stream):
             if ws.closed or session.torn_down or reader.done():
                 break
+            if session.picture_problem != told_problem:
+                # Say why there's no picture instead of leaving a black page.
+                told_problem = session.picture_problem
+                try:
+                    await ws.send_json({"type": "problem", "message": told_problem})
+                except Exception:
+                    break
             if not jpeg:
                 # Explicit skip sentinel from frame_iter — keep loop cadence.
                 continue
@@ -494,6 +536,7 @@ def build_app(session: RemoteSession):
     app["session"] = session
     app.router.add_get("/", _handle_root)
     app.router.add_get("/healthz", _handle_healthz)
+    app.router.add_get("/state", _handle_state)
     app.router.add_get("/favicon.ico", _handle_favicon)
     app.router.add_get("/ws/video", _handle_ws_video)
     app.router.add_get("/ws/input", _handle_ws_input)
@@ -634,11 +677,24 @@ _VIEWER_HTML = r"""<!doctype html>
   .panel li.note { color:var(--muted); font-size:13px; padding:6px 2px; }
   #blocked { position:fixed; left:10px; right:10px; bottom:calc(env(safe-area-inset-bottom,0) + 72px); z-index:11; display:none; background:#7f1d1d; color:#fee2e2; border:1px solid #b91c1c; border-radius:12px; padding:10px 12px; font-size:14px; pointer-events:none; }
   #blocked.show { display:block; }
+  #problem { position:fixed; left:16px; right:16px; top:50%; transform:translateY(-50%); z-index:7; display:none; max-width:520px; margin:0 auto; background:#171717; color:var(--text); border:1px solid #525252; border-radius:14px; padding:16px; font-size:16px; line-height:1.45; white-space:pre-line; overflow-wrap:anywhere; pointer-events:none; }
+  #problem.show { display:block; }
   #viewTitle { max-width:40vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
 </style>
 </head>
 <body>
+<script>
+  // First, on its own: if the viewer's script fails, say so instead of
+  // leaving a black page.
+  window.onerror = function(message){
+    var box = document.getElementById('problem');
+    if (box && !window.pdaHasPicture) {
+      box.textContent = 'This browser could not run the viewer (' + message + ').\n\nOpen the link in an up-to-date Chrome, Edge or Safari: tap New link in Telegram for a fresh one.';
+      box.className = 'show';
+    }
+  };
+</script>
   <div id="stage"><canvas id="view" role="img" aria-label="Live view of your PC screen. Tap to click, long-press to right-click, long-press then move to drag, two fingers to scroll, pinch to zoom."></canvas></div>
   <div id="hud" aria-hidden="true">
     <span id="conn" class="pill">connecting...</span>
@@ -683,6 +739,8 @@ _VIEWER_HTML = r"""<!doctype html>
     </div>
   </div>
   <div id="blocked" role="alert"></div>
+  <div id="problem" role="alert"></div>
+  <noscript><p style="padding:24px">This page needs JavaScript. Turn it on in your browser, or open the link in Chrome or Safari.</p></noscript>
   <div id="bottom">
     <div id="settings" class="bar" role="group" aria-label="Stream settings">
       <label>Max quality <input id="slider" type="range" min="30" max="85" value="60" aria-label="Maximum picture quality" /></label>
@@ -984,8 +1042,13 @@ _VIEWER_HTML = r"""<!doctype html>
         releaseImage(img);
         vw = size.w; vh = size.h;
         haveFrame = true;
+        window.pdaHasPicture = true;
         draw();
         frameCount++;
+        if (!pcProblem) setConn('live', 'live');
+        setLocalProblem('');
+      } else if (!haveFrame) {
+        setLocalProblem('Your PC is sending its screen, but this browser can\'t show it. Try Chrome or Safari: tap New link in Telegram for a fresh link.');
       }
       done();
     });
@@ -1054,6 +1117,35 @@ _VIEWER_HTML = r"""<!doctype html>
     updateMeter();
   }, 1000);
 
+  // ── Why there is no picture ───────────────────────────────────────
+  // A black page with no words is the worst answer, so either the PC says
+  // what's wrong (pcProblem) or this page works it out (localProblem).
+  var problemEl = $('problem'), pcProblem = '', localProblem = '';
+  function renderProblem() {
+    var text = pcProblem || localProblem;
+    if (problemEl.textContent !== text) problemEl.textContent = text;
+    problemEl.className = text ? 'show' : '';
+  }
+  function setLocalProblem(text) { localProblem = text; renderProblem(); }
+  function setPcProblem(text) { pcProblem = text; renderProblem(); }
+  function diagnose() {
+    if (haveFrame || stopped || document.hidden) return;
+    var again = function(text){ if (!haveFrame && !stopped) setLocalProblem(text); };
+    fetch('/state', {credentials:'same-origin', cache:'no-store'}).then(function(r){
+      if (r.status === 401) {
+        again('This browser didn\'t keep the sign-in for this page, so your PC won\'t send its screen.\n\nTap New link in Telegram and open it in Chrome or Safari, outside private mode.');
+        return;
+      }
+      if (!r.ok) { again('The link works, but your PC isn\'t answering behind it (error ' + r.status + ').\n\nSend /remote in Telegram for a new link.'); return; }
+      if (videoWs && videoWs.readyState === 1) again('Connected to your PC. Waiting for its first picture...');
+      else again('This page reached your PC, but the live picture can\'t get through. A network, VPN or browser add-on may be blocking it.\n\nSwitch between Wi-Fi and mobile data, or try another browser with a New link.');
+    }, function(){
+      again('Can\'t reach your PC. It may be asleep or offline, or the remote session has ended.\n\nSend /remote in Telegram for a new link.');
+    });
+  }
+  setTimeout(diagnose, 6000);
+  setInterval(diagnose, 10000);
+
   // ── Video WebSocket ───────────────────────────────────────────────
   var videoWs = null, videoRetry = 0;
   function setConn(text, cls) { connEl.textContent = text; connEl.className = 'pill' + (cls ? ' ' + cls : ''); }
@@ -1063,7 +1155,9 @@ _VIEWER_HTML = r"""<!doctype html>
     var ws = new WebSocket(proto + '://' + location.host + '/ws/video');
     videoWs = ws;
     ws.binaryType = 'arraybuffer';
-    ws.onopen = function(){ videoRetry = 0; setConn('live', 'live'); };
+    // "live" only once a picture is on the page: an open connection that
+    // never sends one used to read as live over a black screen.
+    ws.onopen = function(){ setConn(haveFrame ? 'live' : 'waiting for picture', haveFrame ? 'live' : ''); };
     ws.onclose = function(){
       if (videoWs === ws) videoWs = null;
       if (stopped) return;
@@ -1072,7 +1166,16 @@ _VIEWER_HTML = r"""<!doctype html>
       videoRetry = Math.min(videoRetry + 1, 4);
       setTimeout(connectVideo, videoRetry === 1 ? 300 : 1000 * (videoRetry - 1));
     };
-    ws.onmessage = function(ev){ onFrame(ev.data); };
+    ws.onmessage = function(ev){
+      videoRetry = 0;
+      if (typeof ev.data !== 'string') { onFrame(ev.data); return; }
+      var data;
+      try { data = JSON.parse(ev.data); } catch (e) { return; }
+      if (data && data.type === 'problem') {
+        setPcProblem(data.message || '');
+        if (data.message) setConn('no picture', 'bad');
+      }
+    };
   }
 
   // ── Input WebSocket ───────────────────────────────────────────────
@@ -1993,13 +2096,16 @@ _TG_BOOT_HTML = r"""<!doctype html>
 (function(){
   'use strict';
   var msg = document.getElementById('msg');
+  var headers = {'Content-Type':'text/plain'};
+  // Telegram Web shows this page in a frame, which needs another cookie.
+  try { if (window.top !== window.self) headers['X-PDAgent-Framed'] = '1'; } catch (e) { headers['X-PDAgent-Framed'] = '1'; }
   function fail() {
     msg.textContent = 'This button works in your chat with the bot while a remote session runs. Send /remote there for a link.';
   }
   var data = '';
   try { data = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData') || ''; } catch (e) {}
   if (!data) { fail(); return; }
-  fetch('/tgauth', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'text/plain'}, body:data})
+  fetch('/tgauth', {method:'POST', credentials:'same-origin', headers:headers, body:data})
     .then(function(r){ if (r.ok) location.replace('/' + location.hash); else fail(); }, fail);
 })();
 </script>

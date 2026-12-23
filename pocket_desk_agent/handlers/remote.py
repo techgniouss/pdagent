@@ -43,15 +43,69 @@ from pocket_desk_agent.remote.session import (
 
 logger = logging.getLogger(__name__)
 
-_WATCHDOG_INTERVAL_SECS = 30
+_WATCHDOG_INTERVAL_SECS = 10
 _CLOUDFLARED_INSTALL_HINT = (
-    "cloudflared is required for the remote tunnel.\n\n"
-    "Install it once with:\n"
-    "`winget install Cloudflare.cloudflared`\n\n"
-    "Or download from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/\n"
-    "and set `CLOUDFLARED_PATH` in `~/.pdagent/config` to the binary path.\n\n"
-    "See docs/REMOTE.md for details."
+    "cloudflared is required for the remote tunnel, and this PC doesn't have it yet.\n\n"
+    "Send /remote and tap Install cloudflared, or run this on the PC:\n"
+    "winget install Cloudflare.cloudflared"
 )
+_CLOUDFLARED_BROKEN_PREFIX = "cloudflared is on this PC but doesn't start: "
+
+
+def _failed(step: str, what: str) -> str:
+    """One shape for every failure: which step broke, what happened, what to do."""
+    return f"❌ Remote desktop didn't start.\n\nStep that failed: {step}\n\n{what}"
+
+
+def _link_problem(status: str, mode: str, port: int, confirmed: bool) -> tuple[bool, str]:
+    """(stop, text) for a failed link check.
+
+    ``stop`` means the link can't work on the phone either; otherwise the text
+    is a warning to send along with it.
+    """
+    from pocket_desk_agent.remote import health
+
+    own = mode == "cloudflare"
+    if status == health.NO_VIEWER:
+        if own:
+            return True, (
+                f"Your Cloudflare tunnel is connected, but it doesn't find the viewer on this PC. In the Cloudflare "
+                f"dashboard, set the tunnel's public hostname to the service http://localhost:{port}."
+            )
+        return True, (
+            "The link reached this PC, but cloudflared couldn't open the viewer on it. A security program or VPN "
+            "may be blocking connections inside the PC. Allow cloudflared and python in it, or turn it off for a "
+            "moment to check, then send /remote again."
+        )
+    if status == health.OTHER_SERVER:
+        if own:
+            return True, (
+                f"Your Cloudflare address opens something other than the viewer. In the Cloudflare dashboard, set the "
+                f"tunnel's public hostname to the service http://localhost:{port}, and check the address in /remote setup."
+            )
+        return True, (
+            "The link opens, but something other than the viewer answers, so the phone would show an empty page. "
+            "Send /remote again for a new link. If it stays, update cloudflared on the PC: "
+            "winget upgrade Cloudflare.cloudflared"
+        )
+    if status == health.NOT_CONNECTED or not confirmed:
+        return True, (
+            "Cloudflare made the link, but this PC never connected to it. The PC's network, firewall or VPN is "
+            "probably blocking it (it uses port 7844). Allow cloudflared in the firewall or security program, turn "
+            "off the VPN, or try another network. Tailscale in /remote setup is the other way in."
+        )
+    if status == health.SIGN_IN:
+        return False, "A sign-in page is in front of your address, so the phone will ask you to sign in first."
+    if status == health.DNS:
+        return False, (
+            "The link is up, but this PC can't find its address yet. If your phone shows an empty page or "
+            "\"site can't be reached\", wait a minute and refresh, or switch between Wi-Fi and mobile data."
+        )
+    return False, (
+        "The link is up, but this PC couldn't open it to check it. If your phone shows an empty page, switch "
+        "between Wi-Fi and mobile data, or try Tailscale in /remote setup."
+    )
+
 
 # Pending auto-install approval: {user_id: {"chat_id": int, "created_at": float}}
 # Populated when /remote detects a missing cloudflared binary and asks the
@@ -243,6 +297,19 @@ def sanitized_status(user_id: int) -> dict:
     }
 
 
+# Taking one picture is quick; longer means it's stuck.
+_SCREEN_CHECK_SECS = 15
+
+
+def _missing_package_text(exc: ImportError) -> str:
+    name = (getattr(exc, "name", None) or "").split(".")[0] or "a package"
+    return (
+        f"A part of the bot is missing or blocked on the PC ({name}). On the PC run:\n"
+        "python -m pip install --upgrade --force-reinstall pocket-desk-agent\n"
+        "Then send /restart and /remote."
+    )
+
+
 async def _rollback_partial_start(session: Optional[RemoteSession]) -> None:
     """Best-effort cleanup after a failed ``start_remote_session``."""
     if session is None:
@@ -300,16 +367,17 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
         from pocket_desk_agent.remote import web_server as _web_server_mod
     except ImportError as exc:
         logger.warning("[remote] missing dependency: %s", exc)
-        return (
-            False,
-            "Remote feature is missing a required Python package. "
-            "Run `pip install --upgrade pocket-desk-agent` and try again.",
-        )
+        return False, _failed("loading the viewer", _missing_package_text(exc))
 
     mode = _tunnel_mod.tunnel_mode()
     try:
         if mode in ("quick", "cloudflare"):
-            _tunnel_mod.resolve_binary()
+            from pocket_desk_agent.remote.install import pick_working_binary
+
+            working, problem = await asyncio.to_thread(pick_working_binary, _tunnel_mod.resolve_binary())
+            if working is None:
+                return False, f"{_CLOUDFLARED_BROKEN_PREFIX}{problem}."
+            Config.CLOUDFLARED_PATH = working
         else:
             _tunnel_mod.resolve_tailscale()
     except _tunnel_mod.CloudflaredMissingError:
@@ -318,14 +386,14 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
         return False, str(exc)
     except Exception as exc:
         logger.exception("[remote] tunnel preflight failed")
-        return False, f"Could not find the tunnel program: {exc}"
+        return False, _failed("finding cloudflared", str(exc))
 
     fixed_port = _tunnel_mod.local_port_for_mode()
     try:
         port = fixed_port or _pick_free_port()
     except OSError as exc:
         logger.exception("[remote] port allocation failed")
-        return False, f"Could not allocate a local port: {exc}. Check firewall/AV."
+        return False, _failed("starting the viewer on the PC", f"Windows gave it no network port ({exc}). A security program may be blocking it.")
 
     session = RemoteSession.create(
         user_id=user_id,
@@ -337,6 +405,18 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
     )
 
     try:
+        # Look at the screen first: a link to a picture that can't be taken
+        # would only show a black page.
+        from pocket_desk_agent.remote import capture as _capture_mod
+
+        try:
+            screen_problem = await asyncio.wait_for(
+                asyncio.to_thread(_capture_mod.check_screen, session), timeout=_SCREEN_CHECK_SECS
+            )
+        except asyncio.TimeoutError:
+            screen_problem = _capture_mod.FAILED_TEXT
+        session.picture_problem = screen_problem
+
         try:
             runner, site = await _web_server_mod.start(session, Config.REMOTE_BIND_HOST)
         except OSError as exc:
@@ -348,11 +428,17 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
                     "Close that program, or set another port in the [remote] part of the config file "
                     "(and point your tunnel at it)."
                 )
-            return False, f"Remote server failed to start: {exc}"
+            return False, _failed(
+                "starting the viewer on the PC", f"{exc}\n\nA security program may be blocking it. Try /restart, then /remote."
+            )
+        except ImportError as exc:
+            logger.exception("[remote] aiohttp server failed to start")
+            await _rollback_partial_start(session)
+            return False, _failed("starting the viewer on the PC", _missing_package_text(exc))
         except Exception as exc:
             logger.exception("[remote] aiohttp server failed to start")
             await _rollback_partial_start(session)
-            return False, f"Remote server failed to start: {exc}"
+            return False, _failed("starting the viewer on the PC", f"{exc}\n\nTry /restart, then /remote.")
         session.server_runner = runner
         session.server_site = site
         session.bot = bot
@@ -367,13 +453,26 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
             return False, str(exc)
         except asyncio.TimeoutError:
             await _rollback_partial_start(session)
-            return False, "Tunnel did not open in time. Retry or check your outbound network access."
+            return False, _failed(
+                "opening the link", "It didn't open in time. Check the PC's internet connection, then send /remote again."
+            )
         except Exception as exc:
-            logger.exception("[remote] cloudflared failed")
+            logger.exception("[remote] tunnel failed")
             await _rollback_partial_start(session)
-            return False, f"Tunnel process failed: {exc}"
+            return False, _failed("opening the link", str(exc))
 
         session.tunnel_proc = proc
+        link_warning = ""
+        if mode in ("quick", "cloudflare"):
+            from pocket_desk_agent.remote import health as _health_mod
+
+            check = await asyncio.to_thread(_health_mod.check_link, url, session.probe_id)
+            if not check.ok:
+                stop, text = _link_problem(check.status, mode, port, _tunnel_mod.connection_confirmed(proc))
+                if stop:
+                    await _rollback_partial_start(session)
+                    return False, _failed("checking the link", text)
+                link_warning = text
         session.base_url = url
         viewer_url = _build_viewer_url(url, session.link_token)
         session.tunnel_url = viewer_url
@@ -408,13 +507,14 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
         ]
         if Config.REMOTE_MENU_BUTTON and chat_id == user_id:
             lines.append("- While it runs, the Remote button next to the message box opens it too.")
-        if mode == "quick":
-            lines.append("- If the page does not open instantly, wait 2-3 seconds and refresh once.")
+        for warning in (session.picture_problem, link_warning):
+            if warning:
+                lines += ["", f"⚠️ {warning}"]
         return True, "\n".join(lines)
     except Exception as exc:
         logger.exception("[remote] unexpected start failure")
         await _rollback_partial_start(session)
-        return False, f"Failed to start remote session: {exc}. Everything cleaned up."
+        return False, _failed("starting the session", f"{exc}\n\nTry /restart, then /remote.")
 
 
 async def stop_remote_session(user_id: int, bot=None, reason: str = "stopped") -> tuple[bool, str]:
@@ -440,11 +540,17 @@ async def stop_remote_session(user_id: int, bot=None, reason: str = "stopped") -
 
 
 async def _idle_watchdog(session: RemoteSession, bot) -> None:
-    """Tear down the session when it has been idle longer than the limit."""
+    """Tear down the session when it is idle too long or its link has died."""
     try:
         while not session.torn_down:
             await asyncio.sleep(_WATCHDOG_INTERVAL_SECS)
             if session.torn_down:
+                return
+            if session.tunnel_proc is not None and session.tunnel_proc.returncode is not None:
+                logger.warning("[remote] tunnel program exited for user %s", session.user_id)
+                await stop_remote_session(
+                    session.user_id, bot=bot, reason="the link's program stopped on the PC; send /remote for a new link"
+                )
                 return
             if session.idle_seconds() > Config.REMOTE_IDLE_TIMEOUT_SECS:
                 logger.info("[remote] idle watchdog tearing down session for user %s", session.user_id)
@@ -478,30 +584,48 @@ async def teardown_all_sessions(bot=None) -> None:
             logger.debug("[remote] shutdown teardown failed for user %s: %s", session.user_id, exc)
 
 
-async def _prompt_cloudflared_install(update: Update, user_id: int, chat_id: int) -> None:
-    """Ask the user for approval to auto-install cloudflared via winget."""
+def _is_broken_cloudflared_message(message: str) -> bool:
+    return message.startswith(_CLOUDFLARED_BROKEN_PREFIX)
+
+
+async def _prompt_cloudflared_install(bot, user_id: int, chat_id: int, broken: str = "") -> None:
+    """Ask the user for approval to install cloudflared (again) via winget."""
     pending_cloudflared_install[user_id] = {
         "chat_id": chat_id,
         "created_at": time.time(),
+        "force": bool(broken),
     }
     keyboard = InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("Install cloudflared", callback_data="install_cf_yes"),
+                InlineKeyboardButton(
+                    "Install it again" if broken else "Install cloudflared", callback_data="install_cf_yes"
+                ),
                 InlineKeyboardButton("Cancel", callback_data="install_cf_no"),
             ]
         ]
     )
     text = (
-        "cloudflared is not installed - the remote tunnel needs it.\n\n"
-        "I can install it for you by running:\n"
-        "`winget install Cloudflare.cloudflared`\n\n"
-        "Windows may show a UAC prompt on your PC. Proceed?"
+        f"{broken}\n\nI can install a fresh copy with winget, Windows' own installer. Go ahead?"
+        if broken
+        else "cloudflared is not installed on the PC. It makes the link your phone opens.\n\n"
+        "I can install it with winget, Windows' own installer. Go ahead?"
     )
-    try:
-        await update.message.reply_text(text, parse_mode="Markdown", reply_markup=keyboard)
-    except Exception:
-        await update.message.reply_text(text, reply_markup=keyboard)
+    text += (
+        "\n\nIt normally needs nothing at the PC. If Windows asks for permission there, someone has to press Yes."
+    )
+    await bot.send_message(chat_id=chat_id, text=text, reply_markup=keyboard)
+
+
+async def _offer_install_if_needed(bot, user_id: int, chat_id: int, message: str) -> bool:
+    """Show the install buttons when a start failed because of cloudflared itself."""
+    if _is_broken_cloudflared_message(message):
+        await _prompt_cloudflared_install(bot, user_id, chat_id, broken=message)
+        return True
+    if message == _CLOUDFLARED_INSTALL_HINT:
+        await _prompt_cloudflared_install(bot, user_id, chat_id)
+        return True
+    return False
 
 
 async def handle_install_cloudflared_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -528,7 +652,7 @@ async def handle_install_cloudflared_callback(update: Update, context: ContextTy
     from pocket_desk_agent.remote.install import winget_install_cloudflared
 
     await query.edit_message_text("Installing cloudflared via winget... this can take 1-2 minutes.")
-    ok, detail = await winget_install_cloudflared()
+    ok, detail = await winget_install_cloudflared(force=bool(pending.get("force")))
     if not ok:
         await context.bot.send_message(chat_id=chat_id, text=f"Install failed.\n\n{detail}")
         logger.info("[remote] cloudflared auto-install failed for user %s: %s", user_id, detail)
@@ -536,7 +660,7 @@ async def handle_install_cloudflared_callback(update: Update, context: ContextTy
 
     await context.bot.send_message(
         chat_id=chat_id,
-        text=f"cloudflared installed at: {detail}\nStarting remote tunnel...",
+        text="cloudflared is installed. Opening the remote link...",
     )
 
     success, message = await start_remote_session(user_id, chat_id, context.bot)
@@ -552,7 +676,7 @@ async def handle_install_cloudflared_callback(update: Update, context: ContextTy
         logger.info(
             "[remote] post-install /remote start failed for user %s: %s",
             user_id,
-            message.splitlines()[0],
+            " ".join(message.split())[:300],
         )
 
 
@@ -592,14 +716,14 @@ async def remote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if _hydrate_cloudflared_path_from_installs():
             logger.info("[remote] recovered cloudflared path from local install")
         else:
-            await _prompt_cloudflared_install(update, user_id, chat_id)
+            await _prompt_cloudflared_install(context.bot, user_id, chat_id)
             return
     except Exception as exc:
         # Older environments may not raise CloudflaredMissingError consistently.
         if _is_missing_cloudflared_message(str(exc)) and _hydrate_cloudflared_path_from_installs():
             logger.info("[remote] recovered cloudflared path after preflight error")
         elif _is_missing_cloudflared_message(str(exc)):
-            await _prompt_cloudflared_install(update, user_id, chat_id)
+            await _prompt_cloudflared_install(context.bot, user_id, chat_id)
             return
         else:
             # Non-missing errors fall through to start_remote_session's own handling.
@@ -609,17 +733,20 @@ async def remote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if _tunnel_mod.tunnel_mode() in ("quick", "cloudflare"):
             _tunnel_mod.resolve_binary()
     except _tunnel_mod.CloudflaredMissingError:
-        await _prompt_cloudflared_install(update, user_id, chat_id)
+        await _prompt_cloudflared_install(context.bot, user_id, chat_id)
         return
     except Exception as exc:
         logger.debug("[remote] preflight re-validation raised: %s", exc)
 
-    wait_hint = "this usually takes 5-10 seconds" if _tunnel_mod.tunnel_mode() == "quick" else "a few seconds"
+    wait_hint = "this usually takes 10-15 seconds" if _tunnel_mod.tunnel_mode() == "quick" else "a few seconds"
     progress = await update.message.reply_text(f"Opening remote tunnel... {wait_hint}.")
 
     success, message = await start_remote_session(user_id, chat_id, context.bot)
-    if not success and _is_missing_cloudflared_message(message):
-        await _prompt_cloudflared_install(update, user_id, chat_id)
+    if not success and await _offer_install_if_needed(context.bot, user_id, chat_id, message):
+        try:
+            await progress.delete()
+        except Exception:
+            pass
         return
     markup = session_markup(user_id, private=update.effective_chat.type == "private") if success else None
     try:
@@ -628,7 +755,7 @@ async def remote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     except Exception:
         await update.message.reply_text(message, reply_markup=markup)
     if not success:
-        logger.info("[remote] /remote start failed for user %s: %s", user_id, message.splitlines()[0])
+        logger.info("[remote] /remote start failed for user %s: %s", user_id, " ".join(message.split())[:300])
 
 
 _MODE_LABELS = {
@@ -899,6 +1026,8 @@ async def handle_remote_callback(update: Update, context: ContextTypes.DEFAULT_T
             return True
         await send("Opening remote tunnel... this can take a few seconds.")
         success, text = await start_remote_session(user_id, chat_id, context.bot)
+        if not success and await _offer_install_if_needed(context.bot, user_id, chat_id, text):
+            return True
         await send(text, session_markup(user_id, private=private) if success else None)
         return True
 

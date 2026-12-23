@@ -54,7 +54,8 @@ pocket-desk-agent/
 │   ├── remote/                 # Live remote desktop subpackage
 │   │   ├── capture.py          # MSS screen capture helpers
 │   │   ├── input_bridge.py     # Mouse/keyboard input event forwarding
-│   │   ├── install.py          # cloudflared auto-install via winget
+│   │   ├── install.py          # Finds, checks and installs cloudflared (winget)
+│   │   ├── health.py           # Checks from the PC that the link reaches the viewer
 │   │   ├── session.py          # Per-user RemoteSession state object
 │   │   ├── tunnel.py           # cloudflared quick-tunnel lifecycle
 │   │   └── web_server.py       # aiohttp WebSocket server + HTML/JS viewer

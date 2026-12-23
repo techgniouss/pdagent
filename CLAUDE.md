@@ -55,7 +55,8 @@ pocket-desk-agent/
 │   │   ├── capture.py          # Async JPEG frame iterator (mss screen capture)
 │   │   ├── input_bridge.py     # InputDispatcher — translates JSON events to pyautogui calls
 │   │   ├── tunnel.py           # Cloudflared quick-tunnel supervisor (spawn + URL capture)
-│   │   ├── install.py          # Winget-based auto-installer for the cloudflared binary
+│   │   ├── install.py          # Finds, checks and installs the cloudflared binary (winget)
+│   │   ├── health.py           # Opens the finished link from the PC and says which part failed
 │   │   └── web_server.py       # aiohttp server: /ws/video, /ws/input, / (viewer HTML)
 │   ├── cli.py                  # Entry point for `pdagent` CLI
 │   ├── main.py                 # Application bootstrap, scheduler loop
@@ -68,6 +69,7 @@ pocket-desk-agent/
 │   ├── gemini_actions.py       # Gemini tool definitions, rate-limiting, and confirmation flows
 │   ├── nvidia_client.py        # NVIDIA NIM (OpenAI-compatible) fallback AI client
 │   ├── ai_router.py            # Cross-provider fallback — tries providers in AI_PROVIDER_ORDER
+│   ├── ai_rate_limit.py        # Spaces out and pauses requests to a rate-limited provider (NVIDIA)
 │   ├── ai_history.py           # Gemini <-> OpenAI history/tool-call format converters
 │   ├── ai_tool_loop.py         # Shared tool allowlist + dispatch loop used by both providers
 │   ├── ai_types.py             # ProviderResult — the common return type for both AI clients
@@ -297,8 +299,9 @@ file_manager  # FileManager — sandboxed file I/O
 - `RemoteSession` (session.py) tracks per-user state: cloudflared process, aiohttp runner, JPEG capture queue, idle timer, session token, and browser fingerprint.
 - `capture.py` feeds JPEG frames via an async generator into `/ws/video` WebSocket clients.
 - `input_bridge.py` (`InputDispatcher`) translates JSON events (`click`, `move`, `down`, `up`, `scroll`, `key`, `hotkey`, `text`, `relmove`, `pointer_click`) into pyautogui calls.
-- `tunnel.py` spawns cloudflared, reads the `trycloudflare.com` URL from its stdout, and retries once on failure.
-- `install.py` can auto-install cloudflared via `winget` when the binary is missing; the handler prompts the user for approval before running.
+- `tunnel.py` spawns cloudflared with a settings file of its own (another `config.yml` on the PC would replace `--url`), reads the `trycloudflare.com` URL from its stdout, and retries once over HTTP/2.
+- `install.py` can auto-install cloudflared via `winget` when the binary is missing or doesn't start; the handler prompts the user for approval before running.
+- `health.py` checks the link from the PC (`/healthz` + `probe_id`) before the user gets it. No step may fail silently: `session.picture_problem` reaches the viewer as a `problem` message.
 - `web_server.py` serves the mobile viewer (inline HTML — no static files) and enforces cookie + browser-fingerprint session binding on all WebSocket routes. Backpressure is applied when the write buffer exceeds 512 KB.
 
 ---

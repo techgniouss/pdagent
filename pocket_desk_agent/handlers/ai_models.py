@@ -154,7 +154,12 @@ async def test_provider(provider: str) -> str:
         "messages": [{"role": "user", "content": "Reply with the single word: ready"}],
         "max_tokens": 20,
     }
+    allow = getattr(client, "allow_one_try", None)
+    if allow is not None:
+        allow()  # the user asked to know now, even during a pause
     data = await asyncio.to_thread(client._call_raw, payload)
+    if data.get("rate_limited"):
+        return f"❌ {data['error']}"
     if data.get("error"):
         return f"❌ {providers.PROVIDERS[provider].label} didn't answer: {str(data['error'])[:300]}"
     try:

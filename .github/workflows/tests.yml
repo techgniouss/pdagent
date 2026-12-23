@@ -18,6 +18,10 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
         python: ["3.11", "3.12"]
+        include:
+          # What someone installing today usually gets.
+          - os: windows-latest
+            python: "3.14"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

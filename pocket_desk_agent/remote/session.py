@@ -60,6 +60,12 @@ class RemoteSession:
     capture_title: str = ""
     # Bumped when a viewer asks for a whole picture (it fell behind).
     keyframe_requests: int = 0
+    # Why the viewer has no useful picture right now, in plain words ("" when
+    # it does). The viewer shows it instead of staying black.
+    picture_problem: str = ""
+    # Not a secret: /healthz returns it, so the bot can tell that a link
+    # reaches this viewer and not some other server.
+    probe_id: str = field(default_factory=lambda: secrets.token_hex(8))
 
     server_runner: Any = None
     server_site: Any = None

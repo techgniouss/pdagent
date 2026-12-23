@@ -356,6 +356,26 @@ ALLOWED_TOOLS = frozenset({
     "update_bot",
 })
 
+# Tools that only look. A message that used nothing else can be started over
+# on another provider; after any other tool that would do the same thing twice.
+READ_ONLY_TOOLS = frozenset({
+    "list_directory",
+    "get_tree_structure",
+    "read_file",
+    "search_files",
+    "get_file_info",
+    "get_current_directory",
+    "get_battery_status",
+    "capture_screenshot",
+    "list_open_windows",
+    "view_clipboard",
+    "list_custom_commands",
+    "list_schedules",
+    "find_text_on_screen",
+    "capture_labeled_screenshot",
+    "get_remote_session_status",
+})
+
 
 EMPTY_AFTER_TOOLS_TEXT = "✅ Done."
 

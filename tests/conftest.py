@@ -17,3 +17,15 @@ for _var in ("NVIDIA_API_KEY", "GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN"):
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_provider_limits():
+    """A 429 in one test must not pause the provider in the next one."""
+    from pocket_desk_agent import nvidia_client
+
+    nvidia_client._nvidia_limiter.__init__(nvidia_client.NVIDIA_REQUESTS_PER_MINUTE)
+    yield

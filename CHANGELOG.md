@@ -4,6 +4,17 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Fixed
+- Remote desktop works on more PCs: networks that block Cloudflare's usual connection, PCs that already have other Cloudflare settings, and fresh installs that the bot couldn't find before.
+- Remote desktop no longer leaves you with a blank page. The page says what's wrong (locked PC, screen off, blocked connection, lost sign-in) and what to do.
+- When `/remote` can't start, it names the step that failed and how to fix it, and it checks that the link works before sending it to you.
+- NVIDIA "too many requests" errors: the bot now stays under NVIDIA's limit, stops asking while the limit lasts, and switches to your next AI at once. You get a plain explanation with what you can do.
+- The bot no longer freezes for up to half a minute at a time while NVIDIA is limiting it.
+- Remote desktop opens inside Telegram Web too.
+
+### Changed
+- Installing cloudflared from Telegram normally needs no permission click at the PC, and a copy that doesn't start can be reinstalled from Telegram.
+
 ## [3.10.1] - 2026-12-20
 
 ### Fixed
