@@ -25,11 +25,14 @@ import logging
 import os
 import secrets
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional, Sequence
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
+
+from pocket_desk_agent.async_utils import split_message
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +48,13 @@ def _timeout_from_env() -> int:
     return max(1, min(720, minutes)) * 60
 
 
-DEFAULT_TIMEOUT_SECS = _timeout_from_env()
-_SUMMARY_LIMIT = 1500
+def turn_timeout(work_secs: float) -> float:
+    """How long one agent turn may take: its work, plus one full wait for a tap."""
+    return work_secs + _timeout_from_env()
+
+
+_SUMMARY_LIMIT = 3400
+_FULL_TEXT_LIMIT = 20000
 
 APPROVE = "accept"
 DECLINE = "decline"
@@ -66,10 +74,14 @@ class _Pending:
     on_choice: Optional[OnChoice] = None
     message_id: Optional[int] = None
     group: Optional[str] = None
+    # Set when the request is too long for one message.
+    full_text: str = ""
 
 
 _pending: dict[str, _Pending] = {}
 _background: set["asyncio.Task[None]"] = set()
+# Requests that were answered lately: a double tap must not change their message.
+_answered: deque[str] = deque(maxlen=200)
 
 
 def _spawn(coro) -> None:
@@ -88,7 +100,19 @@ def pending_count() -> int:
 
 def _clip(text: str, limit: int = _SUMMARY_LIMIT) -> str:
     text = (text or "").strip()
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "…\n\n✂️ This is only the start. Read all of it in the messages above before you approve."
+
+
+def _full_text(summary: str) -> str:
+    """The whole request when the message with the buttons can't hold it."""
+    text = (summary or "").strip()
+    if len(text) <= _SUMMARY_LIMIT:
+        return ""
+    if len(text) > _FULL_TEXT_LIMIT:
+        text = text[:_FULL_TEXT_LIMIT] + f"\n\n✂️ {len(text) - _FULL_TEXT_LIMIT} more characters aren't shown."
+    return text
 
 
 def _header(app: str, summary: str) -> str:
@@ -104,6 +128,9 @@ def _markup(request_id: str, options: dict[str, str]) -> InlineKeyboardMarkup:
 
 
 async def _send(bot, pending: _Pending, request_id: str) -> None:
+    if pending.full_text:
+        for chunk in split_message(pending.full_text):
+            await bot.send_message(chat_id=pending.chat_id, text=chunk)
     message = await bot.send_message(
         chat_id=pending.chat_id,
         text=pending.header,
@@ -162,7 +189,7 @@ async def ask(
     Callers treat ``None`` as a decline.
     """
     if timeout is None:
-        timeout = DEFAULT_TIMEOUT_SECS
+        timeout = _timeout_from_env()  # read each time: /settings can change it
     _sweep_expired(bot)
     request_id = secrets.token_urlsafe(6)
     loop = asyncio.get_running_loop()
@@ -174,6 +201,7 @@ async def ask(
         expires_at=time.time() + timeout,
         future=loop.create_future(),
         group=group,
+        full_text=_full_text(summary),
     )
     _pending[request_id] = pending
     try:
@@ -183,6 +211,11 @@ async def ask(
         if _pending.get(request_id) is pending:
             await _edit(bot, pending, "⌛ No answer in time, so it was declined.")
         return None
+    except asyncio.CancelledError:
+        # The agent was stopped while it waited: don't leave live buttons.
+        if _pending.get(request_id) is pending:
+            _spawn(_edit(bot, pending, "⏹ Stopped before an answer, so nothing was done."))
+        raise
     except Exception:
         # Couldn't send the buttons (no network, chat blocked…): never approve.
         logger.warning("Approval request could not be sent; treating it as declined", exc_info=True)
@@ -205,7 +238,7 @@ async def offer(
 ) -> str:
     """Send buttons that run ``on_choice(key)`` when tapped. Returns the request id."""
     if ttl is None:
-        ttl = DEFAULT_TIMEOUT_SECS
+        ttl = _timeout_from_env()
     _sweep_expired(bot)
     request_id = secrets.token_urlsafe(6)
     pending = _Pending(
@@ -216,6 +249,7 @@ async def offer(
         expires_at=time.time() + ttl,
         on_choice=on_choice,
         group=group,
+        full_text=_full_text(summary),
     )
     _pending[request_id] = pending
     try:
@@ -270,6 +304,8 @@ async def handle_approval_callback(update: Update, context: ContextTypes.DEFAULT
     user = update.effective_user
     if pending is not None and (user is None or user.id != pending.user_id):
         return True  # someone else's request: leave it untouched
+    if pending is None and request_id in _answered:
+        return True  # a second tap on a request that was just answered
     if pending is None or pending.expires_at < time.time():
         _pending.pop(request_id, None)
         try:
@@ -281,6 +317,7 @@ async def handle_approval_callback(update: Update, context: ContextTypes.DEFAULT
         return True
     # One answer per request: remove it before acting so a double tap does nothing.
     _pending.pop(request_id, None)
+    _answered.append(request_id)
     label = pending.options[key]
     if pending.future is not None:
         if not pending.future.done():

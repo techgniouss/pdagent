@@ -184,7 +184,7 @@ All variables live in `~/.pdagent/config` (INI) or as environment variables.
 | `REMOTE_ENABLED` | `true` | bool | Master switch. When `false`, `/remote` replies with a "disabled" message and no tunnel is spawned. |
 | `REMOTE_AI_TOOLS_ENABLED` | `true` | bool | When `false`, Gemini's natural-language shortcuts for starting/stopping remote are disabled. `/remote` still works. |
 | `REMOTE_BIND_HOST` | `127.0.0.1` | host | Local bind for the aiohttp server. Leave as `127.0.0.1`; cloudflared is the only ingress. |
-| `REMOTE_IDLE_TIMEOUT_SECS` | `900` | ≥ 60 | Auto-end after this many seconds of no input. |
+| `REMOTE_IDLE_TIMEOUT_SECS` | `900` | ≥ 60 | Auto-end after this many seconds with nobody viewing and no input. |
 | `REMOTE_MAX_SESSION_SECS` | `14400` | ≥ 600 | Auto-end after this many seconds in total, even while the viewer is open. |
 | `REMOTE_DEFAULT_FPS` | `10` | 2..30 | Initial capture rate. |
 | `REMOTE_JPEG_QUALITY` | `60` | 30..85 | Initial JPEG quality. |
@@ -210,8 +210,8 @@ Changes take effect on next bot start.
 | Telegram allowlist | Only `AUTHORIZED_USER_IDS` can even call `/remote`. `safe_command` enforces this before anything else runs. |
 | One-time link + cookie | Two separate 256-bit secrets. The `?t=` link code works for one browser load (link-preview crawlers don't use it up) and is swapped for the httpOnly `pdremote` cookie, whose value never appears in a URL. Sending `/remote` again issues a fresh link for the same session. The bot sends links with previews turned off. |
 | Cookie binding | `/ws/video` and `/ws/input` require the cookie to equal the session token. The query token only works once; sharing the URL **after** it has been opened does not share the session. |
-| Fingerprint | On first hit, `(User-Agent, sha256(remote IP))` is recorded. Later WS upgrades must match — a different phone or a second browser is rejected with 401. |
-| Input rate limit | The server caps mouse/key events at 200/sec per session. Overflow is dropped. |
+| Fingerprint | On first hit, `(User-Agent, sha256(remote IP))` is recorded. It is only a note for the log: phones change network and address in the middle of a session, so the cookie decides, and a browser without it gets 401. |
+| Input rate limit | The server caps pointer moves and scrolling at 200/sec per session and drops the rest. Clicks and keys are never dropped. |
 | Bind host | aiohttp binds `127.0.0.1`. cloudflared is the single ingress. |
 | Remote button by the chat box | Its address has no code. The page signs in with the launch data Telegram signs with the bot token for your user id (checked with HMAC, under 10 minutes old, usable once), then gets the same cookie. |
 | Files | Only your approved folders, never the bot's own or other credential folders, and no programs or scripts. Changes need the viewer's own origin. Telegram's downloader gets a link for one file that works once, for two minutes. |
@@ -221,7 +221,7 @@ Changes take effect on next bot start.
 What a leaked URL can NOT do:
 
 - It cannot bypass `AUTHORIZED_USER_IDS` — they control `/remote` creation in the first place.
-- After the first browser has opened it, the token is tied to that phone; a second opener gets 401.
+- After the first browser has opened it, the code is used up; a second opener gets "Not found".
 - After `/remote stop` or idle timeout, the URL is gone.
 
 ---

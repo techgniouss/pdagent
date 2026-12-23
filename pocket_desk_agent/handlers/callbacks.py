@@ -220,7 +220,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             from pocket_desk_agent.updater import restart_bot_after_delay
 
             await query.edit_message_text("♻️ Restarting the bot…")
-            spawn_background_task(restart_bot_after_delay())
+            spawn_background_task(restart_bot_after_delay(bot=context.bot, chat_id=query.message.chat_id))
             return
         # stopbot / shutdown continue into the existing branches below.
         query_data = f"confirm_{action}"

@@ -304,7 +304,10 @@ async def post_init(application: Application):
 
 
 async def post_shutdown(application: Application):
-    """Tear down remote-desktop sessions and coding agents cleanly on bot exit."""
+    """Tear down remote-desktop sessions and coding agents cleanly on bot exit.
+
+    Called twice on a normal stop; the second time there is nothing left to do.
+    """
     try:
         await teardown_all_sessions(application.bot)
     except Exception as exc:
@@ -553,6 +556,9 @@ def main():
         Application.builder()
         .bot(bot)
         .post_init(post_init)
+        # post_stop runs while Telegram can still be reached; by post_shutdown
+        # the open approval buttons could no longer be marked.
+        .post_stop(post_shutdown)
         .post_shutdown(post_shutdown)
         .build()
     )

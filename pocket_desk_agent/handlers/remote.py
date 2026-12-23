@@ -423,6 +423,11 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
             logger.exception("[remote] aiohttp server failed to start")
             await _rollback_partial_start(session)
             if fixed_port:
+                if any(other.port == port and other is not session for other in ACTIVE_SESSIONS.values()):
+                    return False, (
+                        "Someone else is using remote desktop on this PC right now, and a fixed port takes one "
+                        "session at a time. Try again when they're done."
+                    )
                 return False, (
                     f"Port {port} on this PC is taken by another program, so the remote viewer can't use it. "
                     "Close that program, or set another port in the [remote] part of the config file "

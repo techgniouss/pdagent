@@ -932,7 +932,7 @@ async def update_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if success:
         await progress.update(msg + "\n\n♻️ Restarting bot… it will say here when it's back.", parse_mode="Markdown")
-        spawn_background_task(restart_bot_after_delay())
+        spawn_background_task(restart_bot_after_delay(bot=context.bot, chat_id=update.effective_chat.id))
     else:
         await progress.update(msg, parse_mode="Markdown")
 

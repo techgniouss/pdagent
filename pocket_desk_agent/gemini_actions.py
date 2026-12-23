@@ -1803,7 +1803,7 @@ async def _execute_confirmed_action(pending: PendingGeminiAction, bot: Any) -> G
         loop = asyncio.get_running_loop()
         success, message = await loop.run_in_executor(None, apply_pypi_update)
         if success:
-            spawn_background_task(restart_bot_after_delay(3.0))
+            spawn_background_task(restart_bot_after_delay(3.0, bot=bot, chat_id=pending.chat_id))
             return GeminiToolResult(True, f"{message}\n\n♻️ Restarting bot…")
         return GeminiToolResult(success, message)
 

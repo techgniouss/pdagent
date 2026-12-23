@@ -51,10 +51,70 @@ def running_bot_pid(pid_file: Path) -> Optional[int]:
     return None
 
 
+def _own_helpers(proc: psutil.Process) -> list[psutil.Process]:
+    """The bot's children that make this PC reachable: tunnel programs and Claude Remote Control.
+
+    Only these: the bot also starts the user's own apps, which stay open.
+    """
+    found = []
+    try:
+        children = proc.children(recursive=True)
+    except (psutil.Error, OSError):
+        return []
+    for child in children:
+        try:
+            name = child.name().lower()
+            if name.startswith(("cloudflared", "tailscale")) or "remote-control" in child.cmdline():
+                found.append(child)
+        except (psutil.Error, OSError):
+            continue
+    return found
+
+
+def kill_tree(pid: int, timeout: float = 3.0) -> None:
+    """End ``pid`` and everything it started. Blocking; never raises.
+
+    Needed for programs installed with npm: what was started is a small
+    wrapper, and ending only that leaves the real program running.
+    """
+    try:
+        parent = psutil.Process(pid)
+        family = [*parent.children(recursive=True), parent]
+    except (psutil.Error, OSError):
+        return
+    for member in family:
+        try:
+            member.terminate()
+        except (psutil.Error, OSError):
+            pass
+    # Not psutil.wait_procs: it would take the exit code away from asyncio,
+    # which waits for the programs it started itself.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and any(_alive(member) for member in family):
+        time.sleep(0.05)
+    for member in family:
+        if _alive(member):
+            try:
+                member.kill()
+            except (psutil.Error, OSError):
+                pass
+
+
+def _alive(proc: psutil.Process) -> bool:
+    try:
+        return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+    except (psutil.Error, OSError):
+        return False
+
+
 def stop_process(pid: int, timeout: float = 10.0) -> bool:
     """Terminate ``pid`` (gracefully, then forcibly) and wait until it is gone."""
+    helpers: list[psutil.Process] = []
     try:
         proc = psutil.Process(pid)
+        # On Windows the bot gets no chance to clean up, and a link program
+        # left behind would keep the PC's remote address open.
+        helpers = _own_helpers(proc)
         proc.terminate()
         try:
             proc.wait(timeout=timeout)
@@ -66,6 +126,8 @@ def stop_process(pid: int, timeout: float = 10.0) -> bool:
     except (psutil.AccessDenied, psutil.TimeoutExpired, OSError) as exc:
         logger.warning("Could not stop PID %s: %s", pid, exc)
         return False
+    for helper in helpers:
+        kill_tree(helper.pid)
     return not psutil.pid_exists(pid)
 
 

@@ -52,7 +52,29 @@ const sentTypes = (s, from) => s.sent.slice(from).filter(m => m.type !== 'ping' 
   let {d, touch, input} = p;
   const cv = d.getElementById('view');
   check('opens input and video sockets', p.sockets.length === 2);
-  check('sends config with quality, fps and width', input().sent.some(m => m.type==='config' && m.quality===60 && m.fps===10 && m.width===1280));
+  check('leaves quality, fps and width to the PC until the phone chooses', !input().sent.some(m => m.type==='config'));
+  const fpsSel = d.getElementById('fpsSel');
+  fpsSel.value = '20'; fpsSel.dispatchEvent(new p.w.Event('change')); await sleep(230);
+  check('sends only the setting that was changed', input().sent.filter(m => m.type==='config').every(m => m.fps===20 && m.quality===undefined && m.width===undefined) && input().sent.some(m => m.type==='config'));
+
+  // desktop mouse: a drag that ends outside the picture still lets go
+  let m0 = input().sent.length;
+  const mdown = new p.w.MouseEvent('mousedown', {clientX:100, clientY:50, bubbles:true, cancelable:true});
+  cv.dispatchEvent(mdown);
+  d.getElementById('toolbar').dispatchEvent(new p.w.MouseEvent('mouseup', {clientX:10, clientY:220, bubbles:true}));
+  let mev = sentTypes(input(), m0).map(m => m.type);
+  check('releasing outside the picture releases the button', mev[0]==='down' && mev[mev.length-1]==='up', mev);
+  check('clicking the picture keeps the keyboard field focused', mdown.defaultPrevented);
+
+  // the files panel keeps its list when only part of a folder is shown
+  const realFetch = p.w.fetch;
+  p.w.fetch = () => Promise.resolve({json: () => Promise.resolve({ok:true, path:'C:\\work', parent:'', roots:['C:\\work','D:\\more'], dirs:[], files:[{name:'a.txt', path:'C:\\work\\a.txt', size:1}], more:true})});
+  d.getElementById('filesBtn').click(); await sleep(10);
+  let flist = d.getElementById('filesList').textContent;
+  check('a cut list keeps its files and says so', flist.includes('a.txt') && flist.includes('Only the first items'), flist);
+  check('other approved folders are offered at the top', flist.includes('D:\\more') , flist);
+  d.getElementById('filesBtn').click();
+  p.w.fetch = realFetch;
 
   // tap → left click
   let n = input().sent.length;
@@ -120,6 +142,20 @@ const sentTypes = (s, from) => s.sent.slice(from).filter(m => m.type !== 'ping' 
   d.getElementById('kbBtn').click();
   check('keys button shows the key row', d.getElementById('keyrow').classList.contains('show'));
   const S = '\u200b\u200b';
+  {
+    let k0 = input().sent.length;
+    d.querySelector('[data-mod="shift"]').click();
+    ime.value = S + 'a'; ime.dispatchEvent(new p.w.Event('input'));
+    let kv = sentTypes(input(), k0);
+    check('sticky Shift types a capital', kv.length===1 && kv[0].type==='text' && kv[0].text==='A', kv);
+    k0 = input().sent.length;
+    ime.dispatchEvent(new p.w.KeyboardEvent('keydown', {key:'Tab', shiftKey:true, cancelable:true}));
+    kv = sentTypes(input(), k0);
+    check('a real Shift+Tab stays Shift+Tab', kv.length===1 && kv[0].type==='hotkey' && kv[0].keys.join('+')==='shift+tab', kv);
+    k0 = input().sent.length;
+    ime.dispatchEvent(new p.w.KeyboardEvent('keydown', {key:'@', ctrlKey:true, altKey:true, modifierAltGraph:true, cancelable:true}));
+    check('AltGr characters are left to the field', sentTypes(input(), k0).length===0);
+  }
   n = input().sent.length;
   ime.value = S + 'hi'; ime.dispatchEvent(new p.w.Event('input'));
   ime.value = S.slice(0,1); ime.dispatchEvent(new p.w.Event('input'));
@@ -227,7 +263,7 @@ const sentTypes = (s, from) => s.sent.slice(from).filter(m => m.type !== 'ping' 
   d.getElementById('filesBtn').click();
   await sleep(20);
   const fileButtons = Array.from(d.querySelectorAll('#filesList button'));
-  check('files panel lists folders and files', fileButtons.length === 3 && /sub/.test(fileButtons[0].textContent) && p.fetches[0][0] === '/files?path=', fileButtons.map(b => b.textContent));
+  check('files panel lists folders and files', fileButtons.length === 3 && /sub/.test(fileButtons[0].textContent) && p.fetches[0][0].startsWith('/files?path='), fileButtons.map(b => b.textContent));
   fileButtons[1].click();
   check('tapping a file offers download or send', d.getElementById('fileActions').classList.contains('show'));
   d.getElementById('fileChatBtn').click();

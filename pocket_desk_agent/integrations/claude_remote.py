@@ -39,7 +39,9 @@ def available() -> bool:
 
 
 def find_url(text: str) -> Optional[str]:
-    match = URL_RE.search(text or "")
+    from pocket_desk_agent.integrations.cli_login import clean
+
+    match = URL_RE.search(clean(text or ""))
     return match.group(0).rstrip(".,)") if match else None
 
 
@@ -54,8 +56,10 @@ def current(user_id: int) -> Optional[RemoteSession]:
 async def start(user_id: int, folder: str, name: str) -> tuple[bool, str]:
     """Start Remote Control in ``folder``. Returns (ok, url or explanation)."""
     existing = current(user_id)
-    if existing:
+    if existing and existing.folder == folder:
         return True, existing.url
+    if existing:
+        await stop(user_id)  # one session per person, in the folder they're in now
     exe = tools.find_claude_cli()
     if not exe:
         return False, "Claude Code isn't installed on this PC."
@@ -72,27 +76,35 @@ async def start(user_id: int, folder: str, name: str) -> tuple[bool, str]:
         env=tools.child_env(),
         **kwargs,
     )
-    seen: list[str] = []
+    seen = ""
 
     async def wait_for_url() -> Optional[str]:
+        # Not line by line: a status line that redraws itself has no line end.
+        nonlocal seen
         assert process.stdout is not None
         while True:
-            line = await process.stdout.readline()
-            if not line:
-                return None
-            text = line.decode("utf-8", "replace")
-            seen.append(text.strip())
-            url = find_url(text)
-            if url:
+            chunk = await process.stdout.read(4096)
+            if chunk:
+                seen = (seen + chunk.decode("utf-8", "replace"))[-20000:]
+            url = find_url(seen)
+            # The link may still be arriving; it is complete once something follows it.
+            if url and (not chunk or not clean(seen).endswith(url)):
                 return url
+            if not chunk:
+                return None
+
+    from pocket_desk_agent.integrations.cli_login import clean
 
     try:
         url = await asyncio.wait_for(wait_for_url(), START_TIMEOUT_SECS)
     except asyncio.TimeoutError:
-        url = None
+        url = find_url(seen)
+    except BaseException:
+        await tools.end_process(process)
+        raise
     if not url:
-        await _stop_process(process)
-        tail = " ".join(line for line in seen[-6:] if line)[:500]
+        await tools.end_process(process)
+        tail = " ".join(line.strip() for line in clean(seen).splitlines()[-6:] if line.strip())[:500]
         lowered = tail.lower()
         if "trust" in lowered or "enable remote control" in lowered or "(y/n)" in lowered:
             return False, (
@@ -108,29 +120,17 @@ async def start(user_id: int, folder: str, name: str) -> tuple[bool, str]:
 async def _drain(process: asyncio.subprocess.Process) -> None:
     # Keep reading so the child never blocks on a full output pipe.
     try:
-        while process.stdout and await process.stdout.readline():
+        while process.stdout and await process.stdout.read(4096):
             pass
     except Exception:
         pass
-
-
-async def _stop_process(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is None:
-        try:
-            process.terminate()
-            await asyncio.wait_for(process.wait(), 10)
-        except Exception:
-            try:
-                process.kill()
-            except Exception:
-                pass
 
 
 async def stop(user_id: int) -> bool:
     session = _sessions.pop(user_id, None)
     if session is None:
         return False
-    await _stop_process(session.process)
+    await tools.end_process(session.process)
     return True
 
 

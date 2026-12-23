@@ -49,7 +49,7 @@ async def _run(args: list[str], *, cwd: Optional[str] = None, stdin_text: Option
             process.communicate(stdin_text.encode("utf-8") if stdin_text is not None else None), timeout
         )
     except asyncio.TimeoutError:
-        process.kill()
+        await tools.end_process(process)
         return 124, "T3 Code didn't answer in time."
     return process.returncode or 0, out.decode("utf-8", "replace").strip()
 

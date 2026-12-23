@@ -26,6 +26,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from pocket_desk_agent import ai_providers as providers
+from pocket_desk_agent.async_utils import reply_later, spawn_background_task
 from pocket_desk_agent.config import Config
 
 logger = logging.getLogger(__name__)
@@ -325,6 +326,18 @@ async def start_subscription_signin(
     return text, InlineKeyboardMarkup(rows)
 
 
+def begin_subscription_signin(
+    message, user_id: int, tool: str, device: bool = False, chat_id: Optional[int] = None,
+) -> "asyncio.Task":
+    """Start the sign-in beside the bot's other work; its link can take most of a minute."""
+
+    async def run() -> None:
+        text, markup = await start_subscription_signin(user_id, tool, device=device, chat_id=chat_id)
+        await message.reply_text(text, reply_markup=markup)
+
+    return spawn_background_task(run())
+
+
 _bot_for_announce = None
 
 
@@ -372,15 +385,17 @@ async def _signin_command(update: Update, context: ContextTypes.DEFAULT_TYPE, ar
     if which in SUBSCRIPTION_TOOLS:
         tool = SUBSCRIPTION_TOOLS[which]
         if not pasted:
-            text, markup = await start_subscription_signin(user_id, tool, chat_id=update.effective_chat.id)
-            await update.message.reply_text(text, reply_markup=markup)
+            begin_subscription_signin(update.message, user_id, tool, chat_id=update.effective_chat.id)
             return
         from pocket_desk_agent.integrations import cli_login
 
         await _delete(context, update)
         await update.message.reply_text("Handing it to the sign-in on your PC…")
-        ok, text = await cli_login.finish(user_id, pasted)
-        await update.message.reply_text(text)
+
+        async def finish() -> str:
+            return (await cli_login.finish(user_id, pasted))[1]
+
+        reply_later(update.message, finish())
         return
     await update.message.reply_text("Sign in to: /aimodel signin claudecode, /aimodel signin codex or /aimodel signin openrouter")
 
@@ -407,10 +422,9 @@ async def handle_aimodel_callback(update: Update, context: ContextTypes.DEFAULT_
         global _bot_for_announce
         _bot_for_announce = context.bot
         await query.message.reply_text("Starting the sign-in on your PC…")
-        text, markup = await start_subscription_signin(
-            user_id, parts[2], device=parts[3:] == ["device"], chat_id=query.message.chat_id,
+        begin_subscription_signin(
+            query.message, user_id, parts[2], device=parts[3:] == ["device"], chat_id=query.message.chat_id,
         )
-        await query.message.reply_text(text, reply_markup=markup)
         return True
     if parts[1] == "paste" and len(parts) == 3 and parts[2] in ("claude", "codex", "openrouter"):
         from pocket_desk_agent.handlers.menu import ask_for_input

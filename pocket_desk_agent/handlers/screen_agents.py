@@ -16,7 +16,7 @@ from typing import Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from pocket_desk_agent.async_utils import spawn_background_task, split_message
+from pocket_desk_agent.async_utils import reply_later, spawn_background_task, split_message
 from pocket_desk_agent.integrations import approvals
 from pocket_desk_agent.integrations import screen_agents as sa
 
@@ -28,11 +28,19 @@ SAG_PREFIX = "sag"
 def _raw_task(update: Update, command: str, skip: int) -> str:
     """The text after ``/command`` (and ``skip`` words), keeping its spacing."""
     text = (update.message.text or "").strip()
-    if text.startswith("/"):
-        text = text.partition(" ")[2]
-    for _ in range(skip):
-        text = text.strip().partition(" ")[2]
+    for _ in range(skip + text.startswith("/")):
+        words = text.split(None, 1)  # the task may start on the next line
+        text = words[1] if len(words) > 1 else ""
     return text.strip()
+
+
+_QUESTION_GROUP = "screen-agent"
+
+
+async def _stop(bot) -> str:
+    text = await sa.stop()
+    approvals.withdraw_group(_QUESTION_GROUP, bot, "Stopped before an answer, so nothing was done.")
+    return text
 
 
 async def status_text(agent: sa.Agent) -> str:
@@ -94,6 +102,7 @@ async def offer_task(bot, user_id: int, chat_id: int, agent: sa.Agent, task: str
     async def ask(question: str) -> bool:
         choice = await approvals.ask(
             bot, user_id=user_id, chat_id=chat_id, app=agent.label, summary=f"{agent.label} asks:\n\n{question}",
+            group=_QUESTION_GROUP,
         )
         return choice == approvals.APPROVE
 
@@ -135,9 +144,9 @@ async def _command(update: Update, context: ContextTypes.DEFAULT_TYPE, agent: sa
         markup = status_markup(agent, best) if agent.executable() else None
         await update.message.reply_text(await status_text(agent), reply_markup=markup)
     elif sub == "stop" and len(args) == 1:
-        await update.message.reply_text(await sa.stop())
+        await update.message.reply_text(await _stop(bot))
     elif sub == "check" and len(args) == 1:
-        await update.message.reply_text(await sa.check(agent))
+        reply_later(update.message, sa.check(agent))
     elif sub in ("preview", "run") and len(args) > 1:
         await offer_task(bot, user_id, chat_id, agent, _raw_task(update, agent.key, 1), preview=sub == "preview")
     else:
@@ -175,9 +184,9 @@ async def handle_sag_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             prefix_args=(action,),
         )
     elif action == "stop":
-        await query.message.reply_text(await sa.stop())
+        await query.message.reply_text(await _stop(bot))
     elif action == "check":
-        await query.message.reply_text(await sa.check(agent))
+        reply_later(query.message, sa.check(agent))
     elif action == "profile" and len(parts) == 4 and agent is sa.LOCALDIVE:
         path = await sa.config_path()
         if not path:
@@ -200,7 +209,10 @@ async def handle_sag_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
                 return "Nothing was downloaded."
 
             async def go() -> None:
-                result = await sa.pull_models(profile)
+                try:
+                    result = await sa.pull_models(profile)
+                except OSError as exc:
+                    result = f"❌ The download couldn't start: {exc}"
                 await bot.send_message(chat_id=chat_id, text=result)
 
             spawn_background_task(go())

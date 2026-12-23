@@ -16,6 +16,7 @@ phone (``codex login --device-auth``), which needs nothing pasted back.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import logging
 import re
 import subprocess
@@ -110,11 +111,12 @@ def parse_output(tool: str, text: str, device: bool) -> tuple[str, str, str]:
 
 async def _read(run: LoginRun) -> None:
     stream = run.process.stdout
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
     while stream is not None:
         chunk = await stream.read(1024)
         if not chunk:
             break
-        run.output += chunk.decode("utf-8", errors="replace")
+        run.output += decoder.decode(chunk)
         if len(run.output) > 20000:
             run.output = run.output[-20000:]
 
@@ -185,6 +187,10 @@ async def finish(user_id: int, pasted: str) -> tuple[bool, str]:
     """Hand the pasted code or callback address to the waiting login."""
     run = current(user_id)
     if run is None:
+        ended = _runs.get(user_id)
+        if ended is not None and ended.finished():
+            # It ended without the paste: the PC's own browser finished it.
+            return await wait_done(user_id, 1)
         return False, "No sign-in is waiting. Start it again from /aimodel."
     pasted = pasted.strip()
     if pasted.lower().startswith("http"):
@@ -250,10 +256,7 @@ async def cancel(user_id: int, run: Optional[LoginRun] = None) -> None:
     if run:
         run.cancelled = True
     if run and not run.finished():
-        try:
-            run.process.kill()
-        except ProcessLookupError:
-            pass
+        await tools.end_process(run.process)
 
 
 def is_signed_in(tool: str) -> bool:
@@ -263,7 +266,7 @@ def is_signed_in(tool: str) -> bool:
     argv = [path, "auth", "status"] if tool == CLAUDE else [path, "login", "status"]
     try:
         done = subprocess.run(
-            argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+            argv, capture_output=True, encoding="utf-8", errors="replace", timeout=20, stdin=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=tools.child_env(),
         )
     except (OSError, subprocess.TimeoutExpired):

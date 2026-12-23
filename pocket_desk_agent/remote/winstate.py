@@ -143,8 +143,17 @@ def _process_elevated(pid: Optional[int] = None) -> Optional[bool]:
     try:
         from ctypes import wintypes
 
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        advapi32 = ctypes.windll.advapi32  # type: ignore[attr-defined]
+        # Handles are 64 bits wide on 64-bit Windows; without these types
+        # ctypes cuts them to 32. (A private copy: windll is shared.)
+        kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+        advapi32 = ctypes.WinDLL("advapi32")  # type: ignore[attr-defined]
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ]
         process_query_limited_information = 0x1000
         token_query = 0x0008
         token_elevation = 20

@@ -34,9 +34,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest, NetworkError, RetryAfter
 from telegram.ext import ContextTypes
 
-from pocket_desk_agent.async_utils import spawn_background_task, split_message
+from pocket_desk_agent.async_utils import reply_later, spawn_background_task, split_message
 from pocket_desk_agent.integrations import approvals, tools
 from pocket_desk_agent.integrations.base import SessionInfo, TurnResult, short
 from pocket_desk_agent.integrations.rpc import RpcError
@@ -46,6 +47,7 @@ logger = logging.getLogger(__name__)
 AGENT_PREFIX = "agt"
 _EDIT_EVERY_SECS = 1.5
 _LIVE_TAIL_CHARS = 3500
+_RETRY_SECS = 3.0
 
 CODEX, CLAUDE, AGY = "cdx", "cc", "agy"
 NAMES = {CODEX: "Codex", CLAUDE: "Claude Code", AGY: "Antigravity"}
@@ -58,12 +60,19 @@ class _UserAgent:
     continue_last: bool = False
     task: Optional["asyncio.Task[Any]"] = None
     listed: list[SessionInfo] = field(default_factory=list)
+    list_id: str = ""  # which list the buttons belong to
+    # Folder the conversation works in; agents keep conversations per folder.
+    cwd: Optional[str] = None
+    # Goes up when the user picks another conversation, so a turn that ends
+    # later doesn't switch back to its own.
+    version: int = 0
+    group: str = ""  # approvals of the turn that's running
 
 
 _state: dict[tuple[int, str], _UserAgent] = {}
 _t3_threads: dict[int, str] = {}
 _SESSIONS_FILE = "agent_sessions.json"
-_saved_sessions: Optional[dict[str, str]] = None
+_saved_sessions: Optional[dict[str, Any]] = None
 
 
 def _sessions_path():
@@ -72,23 +81,25 @@ def _sessions_path():
     return app_path(_SESSIONS_FILE)
 
 
-def _load_saved() -> dict[str, str]:
+def _load_saved() -> dict[str, Any]:
     """Conversation ids kept across restarts (an /update restarts the bot)."""
     global _saved_sessions
     if _saved_sessions is None:
         try:
             data = json.loads(_sessions_path().read_text(encoding="utf-8"))
-            _saved_sessions = {str(k): str(v) for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+            _saved_sessions = {
+                str(k): v for k, v in data.items() if isinstance(v, str) or (isinstance(v, dict) and v.get("id"))
+            } if isinstance(data, dict) else {}
         except (OSError, ValueError):
             _saved_sessions = {}
     return _saved_sessions
 
 
-def _remember(user_id: int, key: str, session_id: Optional[str]) -> None:
+def _remember(user_id: int, key: str, session_id: Optional[str], cwd: Optional[str] = None) -> None:
     saved = _load_saved()
     slot = f"{user_id}:{key}"
     if session_id:
-        saved[slot] = session_id
+        saved[slot] = {"id": session_id, "cwd": cwd} if cwd else session_id
     else:
         saved.pop(slot, None)
     try:
@@ -102,14 +113,19 @@ def _remember(user_id: int, key: str, session_id: Optional[str]) -> None:
 def _get(user_id: int, key: str) -> _UserAgent:
     state = _state.get((user_id, key))
     if state is None:
-        state = _UserAgent(session_id=_load_saved().get(f"{user_id}:{key}"))
+        saved = _load_saved().get(f"{user_id}:{key}")
+        if isinstance(saved, dict):
+            state = _UserAgent(session_id=str(saved["id"]), cwd=saved.get("cwd") or None)
+        else:
+            state = _UserAgent(session_id=saved)
         _state[(user_id, key)] = state
     return state
 
 
 def _set_session(user_id: int, key: str, session_id: Optional[str], continue_last: bool = False) -> None:
     state = _get(user_id, key)
-    state.session_id, state.continue_last = session_id, continue_last
+    state.session_id, state.continue_last, state.cwd = session_id, continue_last, None
+    state.version += 1
     _remember(user_id, key, session_id)
 
 
@@ -117,6 +133,13 @@ def _cwd(user_id: int) -> str:
     from pocket_desk_agent.handlers._shared import file_manager
 
     return str(file_manager.get_current_dir(user_id))
+
+
+def _turn_cwd(user_id: int, state: _UserAgent) -> str:
+    """The folder for the next turn: the conversation's own, else the current one."""
+    if state.session_id and state.cwd and Path(state.cwd).is_dir():
+        return state.cwd
+    return _cwd(user_id)
 
 
 def _backend(key: str):
@@ -162,6 +185,7 @@ class LiveMessage:
         self._last_edit = 0.0
         self._latest = ""
         self._shown = ""
+        self._done = False
         self._lock = asyncio.Lock()
 
     async def open(self) -> None:
@@ -172,22 +196,22 @@ class LiveMessage:
         self._latest = text
         if time.monotonic() - self._last_edit < _EDIT_EVERY_SECS:
             return
-        await self._flush(final=False)
+        await self._flush()
 
-    async def _flush(self, final: bool) -> None:
+    async def _flush(self) -> None:
         async with self._lock:
             body = self._latest.strip()
-            if not final:
-                body = ("…" + body[-_LIVE_TAIL_CHARS:]) if len(body) > _LIVE_TAIL_CHARS else body
-                text = f"⏳ {self.title} is working…\n\n{body}" if body else f"⏳ {self.title} is working…"
-            else:
-                text = body
-            if text == self._shown or self.message_id is None:
+            body = ("…" + body[-_LIVE_TAIL_CHARS:]) if len(body) > _LIVE_TAIL_CHARS else body
+            text = f"⏳ {self.title} is working…\n\n{body}" if body else f"⏳ {self.title} is working…"
+            if text == self._shown or self.message_id is None or self._done:
                 return
             self._last_edit = time.monotonic()
             try:
                 await self.bot.edit_message_text(chat_id=self.chat_id, message_id=self.message_id, text=text)
                 self._shown = text
+            except RetryAfter as exc:
+                # Telegram asks for a pause; go on with the live text after it.
+                self._last_edit = time.monotonic() + _pause_secs(exc)
             except Exception as exc:
                 logger.debug("Live message edit skipped: %s", exc)
 
@@ -197,14 +221,53 @@ class LiveMessage:
             "interrupted": f"⏹ {self.title} was stopped.",
             "failed": f"⚠️ {self.title} reported a problem.",
         }.get(result.status, f"{self.title}: {result.status}")
-        body = (result.text or "").strip() or "(no text reply)"
+        body = (result.text or "").strip()
         notes = "\n".join(result.notes)
-        full = f"{status_line}\n\n{body}" + (f"\n\n{notes}" if notes else "")
+        if not body and not (notes and result.status == "failed"):
+            body = "(no text reply)"
+        full = "\n\n".join(part for part in (status_line, body, notes) if part)
         chunks = split_message(full)
-        self._latest = chunks[0]
-        await self._flush(final=True)
+        async with self._lock:
+            self._done = True
+            await self._deliver_first(chunks[0])
         for chunk in chunks[1:]:
-            await self.bot.send_message(chat_id=self.chat_id, text=chunk)
+            await _send_patiently(lambda text=chunk: self.bot.send_message(chat_id=self.chat_id, text=text))
+
+    async def _deliver_first(self, text: str) -> None:
+        """Put the result in the live message, or in a new one when that can't be edited."""
+        if self.message_id is not None:
+            try:
+                await _send_patiently(
+                    lambda: self.bot.edit_message_text(chat_id=self.chat_id, message_id=self.message_id, text=text)
+                )
+                return
+            except Exception as exc:
+                if "not modified" in str(exc).lower():
+                    return
+                logger.info("The live message couldn't be edited, so the reply goes in a new one: %s", exc)
+        await _send_patiently(lambda: self.bot.send_message(chat_id=self.chat_id, text=text))
+
+
+def _pause_secs(exc: RetryAfter) -> float:
+    wait = exc.retry_after
+    return float(wait.total_seconds() if hasattr(wait, "total_seconds") else wait)
+
+
+async def _send_patiently(call) -> None:
+    """Run one Telegram call; try again after a flood pause or a network error."""
+    for attempt in range(3):
+        try:
+            await call()
+            return
+        except RetryAfter as exc:
+            if attempt == 2:
+                raise
+            await asyncio.sleep(min(_pause_secs(exc) + 1, 120))
+        except NetworkError as exc:
+            # BadRequest is a NetworkError too, and trying that again is useless.
+            if attempt == 2 or isinstance(exc, BadRequest):
+                raise
+            await asyncio.sleep(_RETRY_SECS)
 
 
 def _make_approve(bot, user_id: int, chat_id: int, app: str, group: Optional[str] = None):
@@ -236,38 +299,46 @@ async def _run_turn(bot, key: str, user_id: int, chat_id: int, prompt: str) -> N
     live = LiveMessage(bot, chat_id, name)
     # Approvals from this turn share a group, so any still open when the turn
     # ends (stopped, crashed, timed out) are withdrawn instead of left live.
-    group = f"{key}:{user_id}:{secrets.token_hex(4)}"
+    group = state.group = f"{key}:{user_id}:{secrets.token_hex(4)}"
     approve = _make_approve(bot, user_id, chat_id, name, group)
+    version, asked_for = state.version, state.session_id
+    cwd = _turn_cwd(user_id, state)
     try:
-        await live.open()
+        try:
+            await live.open()
+        except Exception as exc:
+            logger.warning("Couldn't show the live message; the reply comes when it's done: %s", exc)
+        extra: dict[str, Any] = {}
         if key == CLAUDE:
-            result = await backend.run(
-                prompt,
-                cwd=_cwd(user_id),
-                session_id=state.session_id,
-                continue_last=state.continue_last,
-                on_text=live.update,
-                approve=approve,
-                choose=_make_choose(bot, user_id, chat_id, name, group),
-                user_id=user_id,
+            extra = {
+                "continue_last": state.continue_last,
+                "choose": _make_choose(bot, user_id, chat_id, name, group),
+            }
+        result = await backend.run(
+            prompt, cwd=cwd, session_id=asked_for, on_text=live.update, approve=approve, user_id=user_id, **extra
+        )
+        if state.version == version:  # else the user picked another conversation meanwhile
+            state.session_id = result.session_id or state.session_id
+            state.continue_last = False
+            if key != CODEX or not asked_for:
+                state.cwd = cwd
+            _remember(user_id, key, state.session_id, state.cwd)
+        if asked_for and cwd != _cwd(user_id):
+            result.notes.append(
+                f"This conversation works in {cwd}. For {_cwd(user_id)}, send /{COMMANDS[key]} new first."
             )
-        else:
-            result = await backend.run(
-                prompt, cwd=_cwd(user_id), session_id=state.session_id, on_text=live.update, approve=approve
-            )
-        if result.session_id and result.session_id != state.session_id:
-            _remember(user_id, key, result.session_id)
-        state.session_id = result.session_id or state.session_id
-        state.continue_last = False
-        await live.finish(result)
     except (RpcError, OSError, tools.UnsafeArgument) as exc:
-        await live.finish(TurnResult(session_id=state.session_id, text=str(exc), status="failed"))
+        result = TurnResult(session_id=asked_for, text=str(exc), status="failed")
     except Exception as exc:
         logger.exception("%s turn failed", name)
-        await live.finish(TurnResult(session_id=state.session_id, text=f"{type(exc).__name__}: {exc}", status="failed"))
+        result = TurnResult(session_id=asked_for, text=f"{type(exc).__name__}: {exc}", status="failed")
+        if asked_for and "no conversation found" in str(exc).lower() and state.version == version:
+            _set_session(user_id, key, None)
+            result.notes.append("That conversation isn't there any more, so your next message starts a new one.")
     finally:
         state.task = None
         approvals.withdraw_group(group, bot, "The turn ended before an answer, so nothing was done.")
+    await live.finish(result)
 
 
 def _available(key: str) -> bool:
@@ -287,24 +358,24 @@ async def _start_turn(update: Update, context: ContextTypes.DEFAULT_TYPE, key: s
     )
 
 
-async def _stop(update: Update, key: str) -> None:
+async def _stop(update: Update, context: ContextTypes.DEFAULT_TYPE, key: str) -> None:
     user_id = update.effective_user.id
     state = _get(user_id, key)
     backend = _backend(key)
     stopped = False
     if state.task is not None and not state.task.done():
-        if key == CLAUDE:
-            stopped = await backend.stop(user_id)
-        else:
-            # A new conversation has no id until its first reply, so stop
-            # whatever this backend is running.
-            stopped = await backend.stop_running()
+        # A new conversation has no id until its first reply, so this goes by
+        # user, not by conversation.
+        stopped = await (backend.stop(user_id) if key == CLAUDE else backend.stop_running(user_id))
+        if stopped:
+            # An agent that waits for an answer stops only once it has one.
+            approvals.withdraw_group(state.group, context.bot, "Stopped, so nothing was done.")
     await update.message.reply_text("Asked it to stop." if stopped else f"{NAMES[key]} isn't working on anything.")
 
 
-def _session_markup(key: str, sessions: list[SessionInfo]) -> InlineKeyboardMarkup:
+def _session_markup(key: str, sessions: list[SessionInfo], list_id: str = "") -> InlineKeyboardMarkup:
     rows = [
-        [InlineKeyboardButton(short(s.title, 50), callback_data=f"{AGENT_PREFIX}:{key}:t:{i}")]
+        [InlineKeyboardButton(short(s.title, 50), callback_data=f"{AGENT_PREFIX}:{key}:t:{i}:{list_id}")]
         for i, s in enumerate(sessions[:8])
     ]
     rows.append([InlineKeyboardButton("➕ New", callback_data=f"{AGENT_PREFIX}:{key}:new")])
@@ -321,10 +392,10 @@ async def _show_sessions(update: Update, key: str) -> None:
         except (RpcError, OSError) as exc:
             await update.message.reply_text(f"Couldn't list Codex threads: {exc}")
             return
-        state.listed = sessions
+        state.listed, state.list_id = sessions, secrets.token_hex(3)
         await update.message.reply_text(
             f"Codex threads (folder for new ones: {_cwd(user_id)}).\n{current}\n\nPick one to continue, or send /codex <message>.",
-            reply_markup=_session_markup(key, sessions),
+            reply_markup=_session_markup(key, sessions, state.list_id),
         )
         return
     buttons = [[InlineKeyboardButton("➕ New", callback_data=f"{AGENT_PREFIX}:{key}:new")]]
@@ -349,18 +420,18 @@ async def _agent_command(update: Update, context: ContextTypes.DEFAULT_TYPE, key
         from pocket_desk_agent.handlers import ai_models
 
         ai_models._bot_for_announce = context.bot
-        text, markup = await ai_models.start_subscription_signin(
-            update.effective_user.id, "codex" if key == CODEX else "claude", chat_id=update.effective_chat.id,
+        ai_models.begin_subscription_signin(
+            update.message, update.effective_user.id, "codex" if key == CODEX else "claude",
+            chat_id=update.effective_chat.id,
         )
-        await update.message.reply_text(text, reply_markup=markup)
         return
-    if not _available(key):
+    if not await asyncio.to_thread(_available, key):
         await update.message.reply_text(await asyncio.to_thread(_missing_message, key))
         return
     if not args:
         await _show_sessions(update, key)
     elif sub == "stop" and len(args) == 1:
-        await _stop(update, key)
+        await _stop(update, context, key)
     elif sub == "new" and len(args) == 1:
         _set_session(update.effective_user.id, key, None)
         await update.message.reply_text(f"Your next /{COMMANDS[key]} message starts a new conversation in {_cwd(update.effective_user.id)}.")
@@ -377,11 +448,8 @@ def _raw_args(update: Update, command: str) -> str:
     text = update.message.text or ""
     if not text.startswith("/"):
         return ""
-    first, _, rest = text.partition(" ")
-    if "\n" in first:
-        first, _, extra = text.partition("\n")
-        rest = extra + (" " + rest if rest else "")
-    return rest.strip()
+    words = text.split(None, 1)  # the text may start on the next line
+    return words[1].strip() if len(words) > 1 else ""
 
 
 async def codex_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -405,22 +473,25 @@ async def _claude_remote(update: Update, stop: bool, message=None) -> None:
         stopped = await claude_remote.stop(user_id)
         await target.reply_text("Remote Control stopped." if stopped else "Remote Control wasn't running.")
         return
-    if not claude_remote.available():
+    if not await asyncio.to_thread(claude_remote.available):
         await target.reply_text("Claude Code isn't installed on this PC, so Remote Control can't start.")
         return
     folder = _cwd(user_id)
     await target.reply_text(f"Starting Claude Code Remote Control in {folder}…")
-    try:
-        ok, detail = await claude_remote.start(user_id, folder, name=_remote_name(folder))
-    except (OSError, tools.UnsafeArgument) as exc:
-        ok, detail = False, f"Remote Control didn't start: {exc}"
-    if ok:
-        await target.reply_text(
+
+    async def start() -> str:
+        try:
+            ok, detail = await claude_remote.start(user_id, folder, name=_remote_name(folder))
+        except (OSError, tools.UnsafeArgument) as exc:
+            return f"Remote Control didn't start: {exc}"
+        if not ok:
+            return detail
+        return (
             f"Open this in the Claude app to continue there (approvals happen in the app):\n{detail}\n\n"
             "Send /claudecode remote stop to end it."
         )
-    else:
-        await target.reply_text(detail)
+
+    reply_later(target, start())
 
 
 def _remote_name(folder: str) -> str:
@@ -451,8 +522,10 @@ async def handle_agent_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.edit_message_text("Your next /claudecode message continues your latest Claude Code session in this folder.")
     elif action == "remote" and key == CLAUDE:
         await _claude_remote(update, stop=False, message=query.message)
-    elif action == "t" and len(parts) == 4:
+    elif action == "t" and len(parts) >= 4:
         try:
+            if parts[4:] != [state.list_id]:
+                raise ValueError("an older list")
             picked = state.listed[int(parts[3])]
         except (IndexError, ValueError):
             await query.edit_message_text("This list is out of date. Send /codex again.")
@@ -481,7 +554,10 @@ async def deskdive_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     args = list(context.args or [])
     sub = args[0].lower() if args else "status"
     if sub == "status" and len(args) <= 1:
-        await update.message.reply_text("DeskDive check:\n\n" + await deskdive.doctor())
+        async def check() -> str:
+            return "DeskDive check:\n\n" + await deskdive.doctor()
+
+        reply_later(update.message, check())
         return
     if sub == "stop" and len(args) == 1:
         await update.message.reply_text(await deskdive.stop())
@@ -495,6 +571,8 @@ async def deskdive_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     async def on_choice(choice: str) -> str:
         if choice != approvals.APPROVE:
             return "Nothing was done."
+        if deskdive.running():
+            return "DeskDive is already doing a task, so this one didn't start."
 
         async def run() -> None:
             try:
@@ -534,8 +612,10 @@ async def t3_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     args = list(context.args or [])
     sub = args[0].lower() if args else "list"
     if sub == "list" and len(args) <= 1:
-        for chunk in split_message("T3 Code threads:\n\n" + await t3code.list_threads()):
-            await update.message.reply_text(chunk)
+        async def threads() -> str:
+            return "T3 Code threads:\n\n" + await t3code.list_threads()
+
+        reply_later(update.message, threads())
         return
     if sub == "new" and len(args) == 1:
         _t3_threads.pop(user_id, None)
@@ -727,10 +807,16 @@ async def shutdown(bot) -> None:
     from pocket_desk_agent.integrations.antigravity_acp import backend as agy_backend
     from pocket_desk_agent.integrations.codex import backend as codex_backend
 
-    from pocket_desk_agent.integrations import cli_login, screen_agents
+    from pocket_desk_agent.integrations import cli_login, deskdive, screen_agents
 
-    for close in (codex_backend.close, agy_backend.close, claude_remote.stop_all, screen_agents.stop, cli_login.cancel_all):
+    async def step(close) -> None:
         try:
             await asyncio.wait_for(close(), 10)
         except Exception as exc:
             logger.debug("Agent shutdown step failed: %s", exc)
+
+    # Side by side: a restart waits only a few seconds for all of them.
+    await asyncio.gather(*(step(close) for close in (
+        codex_backend.close, agy_backend.close, claude_remote.stop_all, screen_agents.stop, deskdive.stop,
+        cli_login.cancel_all,
+    )))

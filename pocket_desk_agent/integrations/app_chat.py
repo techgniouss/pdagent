@@ -109,6 +109,12 @@ def new_text(before: str, after: str) -> str:
     """What appeared after the message was sent (the reply, as far as the window shows)."""
     if not before:
         return after
+    # Text that always stands at the bottom (a footer, the message box) is no reply.
+    old, new = before.rstrip().splitlines(), after.rstrip().splitlines()
+    while old and new and old[-1] == new[-1]:
+        old.pop()
+        new.pop()
+    before, after = "\n".join(old), "\n".join(new)
     if after.startswith(before):
         return after[len(before):].strip()
     # The window scrolled: keep what follows the last line we had seen.

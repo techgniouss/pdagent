@@ -44,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 COOKIE_NAME = "pdremote"
 _BACKPRESSURE_BYTES = 512 * 1024
+_SLOW_SEND_SECS = 0.25
 # After this many frames sent without backpressure, step quality back up.
 _QUALITY_RECOVERY_FRAMES = 15
 # Tasks started by the viewer's "end" button; kept so they aren't collected.
@@ -215,7 +216,11 @@ def _is_framed(request: Any) -> bool:
 
 
 def _set_session_cookie(response: Any, session: RemoteSession, framed: bool = False) -> None:
-    max_age = max(60, int(session.idle_seconds() + 3600))
+    from pocket_desk_agent.config import Config
+
+    # As long as the session can last: a phone that reconnects after an hour
+    # must still be signed in. The session's end makes the cookie worthless.
+    max_age = max(3600, int(Config.REMOTE_MAX_SESSION_SECS))
     if framed:
         # Telegram Web shows the viewer in a frame, where browsers drop a
         # SameSite=Lax cookie: the page would open but never get a picture.
@@ -411,9 +416,16 @@ async def _handle_ws_video(request: Any) -> Any:
                     pass
 
             try:
+                started = time.monotonic()
                 await ws.send_bytes(jpeg)
                 sent_frames += 1
-                smooth_frames += 1
+                # send_bytes waits until the link has taken the frame, so a
+                # slow link shows in the time it needs, not in the buffer.
+                if time.monotonic() - started > max(_SLOW_SEND_SECS, 2.0 / max(1, session.fps)):
+                    session.adapt_quality(congested=True)
+                    smooth_frames = 0
+                else:
+                    smooth_frames += 1
                 if smooth_frames >= _QUALITY_RECOVERY_FRAMES:
                     smooth_frames = 0
                     session.adapt_quality(congested=False)
@@ -438,6 +450,27 @@ async def _handle_ws_video(request: Any) -> Any:
             session.user_id,
         )
     return ws
+
+
+def _end_session(session: RemoteSession) -> None:
+    """Tear the session down in the background, after the caller has answered."""
+    from pocket_desk_agent.remote.session import teardown
+
+    logger.info("[remote] viewer ended the session for user %s", session.user_id)
+    task = asyncio.create_task(teardown(session))
+    _END_TASKS.add(task)
+    task.add_done_callback(_END_TASKS.discard)
+
+
+async def _handle_end(request: Any) -> Any:
+    """The End button when the viewer's control connection is down."""
+    from aiohttp import web  # type: ignore
+
+    session: RemoteSession = request.app["session"]
+    if _authorize_http(session, request, write=True):
+        return web.json_response({"ok": False}, status=401)
+    asyncio.get_running_loop().call_later(0.2, _end_session, session)  # let this answer go out first
+    return web.json_response({"ok": True})
 
 
 async def _handle_ws_input(request: Any) -> Any:
@@ -476,12 +509,7 @@ async def _handle_ws_input(request: Any) -> Any:
                 if etype == "end":
                     # The viewer's end button: tear the whole session down
                     # (tunnel and server too), not just this browser tab.
-                    logger.info("[remote] viewer ended the session for user %s", session.user_id)
-                    from pocket_desk_agent.remote.session import teardown
-
-                    task = asyncio.create_task(teardown(session))
-                    _END_TASKS.add(task)
-                    task.add_done_callback(_END_TASKS.discard)
+                    _end_session(session)
                     break
                 if etype == "keyframe":
                     # The viewer fell behind and dropped parts of the picture.
@@ -519,6 +547,12 @@ async def _handle_ws_input(request: Any) -> Any:
                 break
     finally:
         session.active_ws.discard(ws)
+        if dispatcher.held:
+            # The phone went away in the middle of a drag.
+            try:
+                await asyncio.shield(asyncio.to_thread(dispatcher.release_held))
+            except (Exception, asyncio.CancelledError) as exc:
+                logger.debug("[remote] releasing held buttons: %s", exc)
         if not ws.closed:
             try:
                 await ws.close()
@@ -534,7 +568,8 @@ def build_app(session: RemoteSession):
 
     app = web.Application(client_max_size=256 * 1024)
     app["session"] = session
-    app.router.add_get("/", _handle_root)
+    # No HEAD: a program that only looks at the link would use up its code.
+    app.router.add_get("/", _handle_root, allow_head=False)
     app.router.add_get("/healthz", _handle_healthz)
     app.router.add_get("/state", _handle_state)
     app.router.add_get("/favicon.ico", _handle_favicon)
@@ -542,10 +577,11 @@ def build_app(session: RemoteSession):
     app.router.add_get("/ws/input", _handle_ws_input)
     app.router.add_get("/ws/audio", _handle_ws_audio)
     app.router.add_post("/tgauth", _handle_tgauth)
+    app.router.add_post("/end", _handle_end)
     from pocket_desk_agent.remote import files as _files
 
     app.router.add_get("/files", _files.handle_list)
-    app.router.add_get("/download", _files.handle_download)
+    app.router.add_get("/download", _files.handle_download, allow_head=False)
     app.router.add_post("/upload", _files.handle_upload)
     app.router.add_post("/sendfile", _files.handle_send_to_chat)
     app.router.add_post("/dlkey", _files.handle_download_key)
@@ -612,7 +648,9 @@ async def start(session: RemoteSession, host: str) -> tuple[Any, Any]:
     from aiohttp import web  # type: ignore
 
     app = build_app(session)
-    runner = web.AppRunner(app)
+    # No access log (its lines hold the one-time codes), and no long wait for
+    # a running transfer when the session ends.
+    runner = web.AppRunner(app, access_log=None, shutdown_timeout=2.0)
     await runner.setup()
     site = web.TCPSite(runner, host, session.port)
     await site.start()
@@ -929,11 +967,16 @@ _VIEWER_HTML = r"""<!doctype html>
   // ── Layout ────────────────────────────────────────────────────────
   function resize() {
     var ar = vw / vh;
-    var cw = window.innerWidth, ch = window.innerHeight;
+    // The picture ends above the button bar, so the Windows taskbar at its
+    // bottom can be tapped.
+    var barH = $('bottom').offsetHeight || 0;
+    var cw = window.innerWidth, ch = Math.max(80, window.innerHeight - barH);
+    $('stage').style.bottom = barH + 'px';
     if (cw / ch > ar) { canvas.style.height = ch + 'px'; canvas.style.width = (ch * ar) + 'px'; }
     else { canvas.style.width = cw + 'px'; canvas.style.height = (cw / ar) + 'px'; }
   }
-  window.addEventListener('resize', function(){ resize(); queueRedraw(); });
+  function relayout() { resize(); queueRedraw(); }
+  window.addEventListener('resize', relayout);
   resize();
 
   var statusTimer = null;
@@ -1128,11 +1171,14 @@ _VIEWER_HTML = r"""<!doctype html>
   }
   function setLocalProblem(text) { localProblem = text; renderProblem(); }
   function setPcProblem(text) { pcProblem = text; renderProblem(); }
+  var videoDownSince = 0;  // when the picture's connection broke, 0 while it's up
+  function pictureStuck() { return !haveFrame || (videoDownSince > 0 && Date.now() - videoDownSince > 8000); }
   function diagnose() {
-    if (haveFrame || stopped || document.hidden) return;
-    var again = function(text){ if (!haveFrame && !stopped) setLocalProblem(text); };
+    if (stopped || document.hidden || !pictureStuck()) return;
+    var again = function(text){ if (pictureStuck() && !stopped) setLocalProblem(text); };
     fetch('/state', {credentials:'same-origin', cache:'no-store'}).then(function(r){
       if (r.status === 401) {
+        if (haveFrame) { again('Your sign-in for this page has run out.\n\nSend /remote in Telegram for a new link.'); return; }
         again('This browser didn\'t keep the sign-in for this page, so your PC won\'t send its screen.\n\nTap New link in Telegram and open it in Chrome or Safari, outside private mode.');
         return;
       }
@@ -1157,11 +1203,17 @@ _VIEWER_HTML = r"""<!doctype html>
     ws.binaryType = 'arraybuffer';
     // "live" only once a picture is on the page: an open connection that
     // never sends one used to read as live over a black screen.
-    ws.onopen = function(){ setConn(haveFrame ? 'live' : 'waiting for picture', haveFrame ? 'live' : ''); };
+    ws.onopen = function(){
+      videoDownSince = 0;
+      // The PC says it again if it still has a problem.
+      setPcProblem('');
+      setConn(haveFrame ? 'live' : 'waiting for picture', haveFrame ? 'live' : '');
+    };
     ws.onclose = function(){
       if (videoWs === ws) videoWs = null;
       if (stopped) return;
       if (document.hidden) { setConn('paused'); return; }
+      if (!videoDownSince) videoDownSince = Date.now();
       setConn('reconnecting...', 'bad');
       videoRetry = Math.min(videoRetry + 1, 4);
       setTimeout(connectVideo, videoRetry === 1 ? 300 : 1000 * (videoRetry - 1));
@@ -1179,13 +1231,13 @@ _VIEWER_HTML = r"""<!doctype html>
   }
 
   // ── Input WebSocket ───────────────────────────────────────────────
-  var inputWs = null, inputRetry = 0;
+  var inputWs = null, inputRetry = 0, lastPong = 0;
   function connectInput() {
     if (stopped || inputWs) return;
     var proto = location.protocol === 'https:' ? 'wss' : 'ws';
     var ws = new WebSocket(proto + '://' + location.host + '/ws/input');
     inputWs = ws;
-    ws.onopen = function(){ inputRetry = 0; sendConfig(); ping(); };
+    ws.onopen = function(){ inputRetry = 0; lastPong = Date.now(); sendConfig(); ping(); };
     ws.onclose = function(){
       if (inputWs === ws) inputWs = null;
       if (stopped) return;
@@ -1200,6 +1252,7 @@ _VIEWER_HTML = r"""<!doctype html>
         curNorm.x = data.x; curNorm.y = data.y;
         if (mouseMode) updateCursorOverlay();
       } else if (data.type === 'pong') {
+        lastPong = Date.now();
         if (typeof data.t === 'number') rttMs = performance.now() - data.t;
         lastStats = data.stats || {};
         monitor = data.monitor || 1;
@@ -1207,13 +1260,16 @@ _VIEWER_HTML = r"""<!doctype html>
         if (data.screen && data.screen.length === 2) { hostW = data.screen[0]; hostH = data.screen[1]; }
         monBtn.hidden = monitorCount < 2;
         monBtn.textContent = 'Screen ' + monitor + '/' + monitorCount;
+        [['quality', slider, data.quality], ['fps', fpsSel, data.fps], ['width', widthSel, data.width]].forEach(function(s){
+          if (s[2] && loadSetting(s[0], '') === '') s[1].value = String(s[2]);
+        });
         updateViewState(data);
         updateBlocked(data.blocked);
         updateMeter();
       } else if (data.type === 'clipboard') {
         onClipboardFromPc(data);
       } else if (data.type === 'clipboard_set') {
-        showStatus(data.ok ? (data.pasted ? 'Pasted on PC' : 'Copied to PC clipboard') : 'Could not reach the PC clipboard');
+        showStatus(data.ok ? (pasteCut ? 'Pasted the first 10,000 characters' : data.pasted ? 'Pasted on PC' : 'Copied to PC clipboard') : 'Could not reach the PC clipboard');
       } else if (data.type === 'windows') {
         renderApps(data.items || []);
       } else if (data.type === 'focus_window') {
@@ -1229,10 +1285,29 @@ _VIEWER_HTML = r"""<!doctype html>
     try { inputWs.send(JSON.stringify(ev)); return true; } catch (e) { return false; }
   }
   function ping() { send({type:'ping', t: performance.now()}); }
-  setInterval(function(){ if (!document.hidden) ping(); }, 2000);
+  setInterval(function(){
+    if (document.hidden || stopped) return;
+    if (inputWs && inputWs.readyState === 1 && Date.now() - lastPong > 12000) {
+      // After sleep or a network switch a connection can look open while
+      // nothing gets through; taps would do nothing.
+      var dead = inputWs;
+      inputWs = null;
+      dead.onclose = null; dead.onmessage = null;
+      try { dead.close(); } catch (e) {}
+      connectInput();
+      return;
+    }
+    ping();
+  }, 2000);
 
+  // Only what was chosen on this phone; otherwise the PC's own settings hold.
   function sendConfig() {
-    send({type:'config', quality: parseInt(slider.value, 10), fps: parseInt(fpsSel.value, 10), width: parseInt(widthSel.value, 10)});
+    var ev = {type:'config'}, some = false;
+    [['quality', 'quality'], ['fps', 'fps'], ['width', 'width']].forEach(function(pair){
+      var value = parseInt(loadSetting(pair[0], ''), 10);
+      if (value > 0) { ev[pair[1]] = value; some = true; }
+    });
+    if (some) send(ev);
   }
 
   // Pause the stream while the page is hidden (phone locked, app switched)
@@ -1246,6 +1321,7 @@ _VIEWER_HTML = r"""<!doctype html>
       connectVideo();
       connectInput();
       connectAudio();
+      lastPong = Date.now();
       ping();
     }
   });
@@ -1358,17 +1434,30 @@ _VIEWER_HTML = r"""<!doctype html>
     }
   }
 
+  // Pan: one finger moves the zoomed view, on the picture and the touchpad.
+  function panStart(e) {
+    if (e.touches.length === 1) {
+      var rect = canvas.getBoundingClientRect(), vp = getViewport();
+      panDrag = {cx:e.touches[0].clientX, cy:e.touches[0].clientY, panX:viewPanX, panY:viewPanY, srcW:vp.w, srcH:vp.h, rectW:Math.max(1, rect.width), rectH:Math.max(1, rect.height)};
+    } else if (e.touches.length === 2) {
+      panDrag = null; startTwo(e);
+    }
+  }
+  function panMove(e) {
+    if (panDrag && e.touches.length === 1) {
+      var dx0 = e.touches[0].clientX - panDrag.cx, dy0 = e.touches[0].clientY - panDrag.cy;
+      viewPanX = panDrag.panX - (dx0 / panDrag.rectW) * panDrag.srcW;
+      viewPanY = panDrag.panY - (dy0 / panDrag.rectH) * panDrag.srcH;
+      queueRedraw();
+    } else if (e.touches.length === 2) {
+      moveTwo(e, true);
+    }
+  }
+  function panEnd(e) { if (!e.touches.length) { panDrag = null; two = null; } }
+
   canvas.addEventListener('touchstart', function(e){
     e.preventDefault();
-    if (panMode) {
-      if (e.touches.length === 1) {
-        var rect = canvas.getBoundingClientRect(), vp = getViewport();
-        panDrag = {cx:e.touches[0].clientX, cy:e.touches[0].clientY, panX:viewPanX, panY:viewPanY, srcW:vp.w, srcH:vp.h, rectW:Math.max(1, rect.width), rectH:Math.max(1, rect.height)};
-      } else if (e.touches.length === 2) {
-        panDrag = null; startTwo(e);
-      }
-      return;
-    }
+    if (panMode) { panStart(e); return; }
     clearLong();
     if (e.touches.length >= 2) {
       if (dragging && touch) send({type:'up', x:touch.last.x, y:touch.last.y, button:'left'});
@@ -1393,17 +1482,7 @@ _VIEWER_HTML = r"""<!doctype html>
 
   canvas.addEventListener('touchmove', function(e){
     e.preventDefault();
-    if (panMode) {
-      if (panDrag && e.touches.length === 1) {
-        var dx0 = e.touches[0].clientX - panDrag.cx, dy0 = e.touches[0].clientY - panDrag.cy;
-        viewPanX = panDrag.panX - (dx0 / panDrag.rectW) * panDrag.srcW;
-        viewPanY = panDrag.panY - (dy0 / panDrag.rectH) * panDrag.srcH;
-        queueRedraw();
-      } else if (e.touches.length === 2) {
-        moveTwo(e, true);
-      }
-      return;
-    }
+    if (panMode) { panMove(e); return; }
     if (e.touches.length >= 2) { moveTwo(e, true); return; }
     if (!touch) return;
     var p = point(e), pos = remoteAt(p.cx, p.cy);
@@ -1425,7 +1504,7 @@ _VIEWER_HTML = r"""<!doctype html>
 
   canvas.addEventListener('touchend', function(e){
     e.preventDefault();
-    if (panMode) { if (!e.touches.length) { panDrag = null; two = null; } return; }
+    if (panMode) { panEnd(e); return; }
     clearLong();
     clearHoldDot();
     if (two) {
@@ -1496,6 +1575,7 @@ _VIEWER_HTML = r"""<!doctype html>
 
   padSurface.addEventListener('touchstart', function(e){
     e.preventDefault();
+    if (panMode) { panStart(e); return; }
     clearPadLong();
     if (e.touches.length >= 2) {
       if (padDragging) { send({type:'up', button:'left'}); padDragging = false; }
@@ -1516,6 +1596,7 @@ _VIEWER_HTML = r"""<!doctype html>
 
   padSurface.addEventListener('touchmove', function(e){
     e.preventDefault();
+    if (panMode) { panMove(e); return; }
     if (e.touches.length >= 2) { moveTwo(e, false); return; }
     if (!pad) return;
     var t = e.touches[0];
@@ -1538,6 +1619,7 @@ _VIEWER_HTML = r"""<!doctype html>
 
   padSurface.addEventListener('touchend', function(e){
     e.preventDefault();
+    if (panMode) { panEnd(e); return; }
     clearPadLong();
     if (two) {
       if (e.touches.length > 0) return;
@@ -1588,16 +1670,29 @@ _VIEWER_HTML = r"""<!doctype html>
 
   // ── Mouse on the picture (desktop browsers) ──────────────────────
   function mouseButton(e) { return e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left'); }
-  var lastMouseMove = 0;
-  canvas.addEventListener('mousemove', function(e){
+  var lastMouseMove = 0, mouseHeld = null;
+  function mouseMoved(e) {
     var now = performance.now();
     if (now - lastMouseMove < 12) return;  // about 80 moves a second is plenty
     lastMouseMove = now;
     var pos = remoteAt(e.clientX, e.clientY);
     send({type:'move', x:pos.x, y:pos.y});
+  }
+  canvas.addEventListener('mousemove', mouseMoved);
+  canvas.addEventListener('mousedown', function(e){
+    e.preventDefault();  // keeps the keyboard field focused, so typing goes on
+    mouseHeld = mouseButton(e);
+    var pos = remoteAt(e.clientX, e.clientY);
+    send({type:'down', x:pos.x, y:pos.y, button:mouseHeld});
   });
-  canvas.addEventListener('mousedown', function(e){ var pos = remoteAt(e.clientX, e.clientY); send({type:'down', x:pos.x, y:pos.y, button:mouseButton(e)}); });
-  canvas.addEventListener('mouseup', function(e){ var pos = remoteAt(e.clientX, e.clientY); send({type:'up', x:pos.x, y:pos.y, button:mouseButton(e)}); });
+  // On the window: a drag can end over the buttons or outside the picture.
+  window.addEventListener('mousemove', function(e){ if (mouseHeld !== null && e.target !== canvas) mouseMoved(e); });
+  window.addEventListener('mouseup', function(e){
+    if (mouseHeld === null) return;
+    var pos = remoteAt(e.clientX, e.clientY);
+    send({type:'up', x:pos.x, y:pos.y, button:mouseHeld});
+    mouseHeld = null;
+  });
   canvas.addEventListener('contextmenu', function(e){ e.preventDefault(); });
   canvas.addEventListener('wheel', function(e){
     e.preventDefault();
@@ -1634,7 +1729,9 @@ _VIEWER_HTML = r"""<!doctype html>
   function sendTyped(text) {
     if (!text) return;
     var held = activeMods();
-    if (held.length && text.length === 1 && !(held.length === 1 && held[0] === 'shift')) {
+    var shiftOnly = held.length === 1 && held[0] === 'shift';
+    if (shiftOnly && text.length === 1) text = text.toUpperCase();
+    if (held.length && text.length === 1 && (!shiftOnly || /[0-9]/.test(text))) {
       send({type:'hotkey', keys: held.concat([text.toLowerCase()])});
       releaseMods();
       return;
@@ -1676,10 +1773,12 @@ _VIEWER_HTML = r"""<!doctype html>
     // Plain Backspace is read from the field's change (see readIme), since
     // phone keyboards may delete the character as well as report the key.
     if (!key && withMods && e.key === 'Backspace') key = 'backspace';
+    // AltGr (@, the euro sign and so on) reports as Ctrl+Alt; the field gets the character.
+    if (!key && e.getModifierState && e.getModifierState('AltGraph')) return;
     if (!key && withMods && e.key && e.key.length === 1) key = e.key.toLowerCase();
     if (!key) return;
     e.preventDefault();
-    if (withMods) {
+    if (withMods || e.shiftKey) {
       var list = [];
       if (e.ctrlKey) list.push('ctrl');
       if (e.altKey) list.push('alt');
@@ -1693,6 +1792,7 @@ _VIEWER_HTML = r"""<!doctype html>
 
   function setKeyboard(on) {
     keyrow.classList.toggle('show', on);
+    relayout();
     setPressed(kbBtn, on);
     if (on) { resetIme(); ime.focus(); }
     else { ime.blur(); releaseMods(); }
@@ -1724,9 +1824,13 @@ _VIEWER_HTML = r"""<!doctype html>
     clipText.value = text || '';
     clipPanel.classList.add('show');
   }
+  var MAX_PASTE = 10000, pasteCut = false;  // the PC takes this many characters at once
   function sendClipboard(text) {
     if (!text) { showStatus('Clipboard is empty'); return; }
-    if (send({type:'clipboard_set', text:text, paste:true})) showStatus('Pasting on PC...');
+    var cut = text.length > MAX_PASTE;
+    if (send({type:'clipboard_set', text: cut ? text.slice(0, MAX_PASTE) : text, paste:true})) pasteCut = cut;
+    else { showStatus('Not connected to the PC right now. Try again in a moment'); return; }
+    showStatus('Pasting on PC...');
   }
   pasteBtn.addEventListener('click', function(){
     if (navigator.clipboard && navigator.clipboard.readText) {
@@ -1812,23 +1916,28 @@ _VIEWER_HTML = r"""<!doctype html>
     var on = !settings.classList.contains('show');
     settings.classList.toggle('show', on);
     setPressed(setBtn, on);
+    relayout();
   });
 
   var cfgTimer = null;
-  function settingChanged() {
-    saveSetting('quality', slider.value);
-    saveSetting('fps', fpsSel.value);
-    saveSetting('width', widthSel.value);
+  function settingChanged(name, el) {
+    saveSetting(name, el.value);
     clearTimeout(cfgTimer);
     cfgTimer = setTimeout(sendConfig, 200);
   }
-  slider.addEventListener('input', settingChanged);
-  fpsSel.addEventListener('change', settingChanged);
-  widthSel.addEventListener('change', settingChanged);
+  slider.addEventListener('input', function(){ settingChanged('quality', slider); });
+  fpsSel.addEventListener('change', function(){ settingChanged('fps', fpsSel); });
+  widthSel.addEventListener('change', function(){ settingChanged('width', widthSel); });
 
   endBtn.addEventListener('click', function(){
     if (!window.confirm('End the remote session? You will need a new link from the bot to connect again.')) return;
-    send({type:'end'});
+    if (send({type:'end'})) { showEnded(); return; }
+    api('/end', {method:'POST'}).then(function(res){
+      if (res.ok) showEnded();
+      else showStatus('Your PC didn\'t answer, so the session may still run. Send /remote stop in Telegram');
+    });
+  });
+  function showEnded() {
     stopped = true;
     stopSound();
     setTimeout(function(){
@@ -1838,7 +1947,7 @@ _VIEWER_HTML = r"""<!doctype html>
     if (wakeLock) { try { wakeLock.release(); } catch (e) {} }
     tgPost('web_app_setup_closing_behavior', {need_confirmation:false});
     document.body.innerHTML = '<div style="color:#d4d4d4;font:16px system-ui;padding:32px;text-align:center">Remote session ended. You can close this page.</div>';
-  });
+  }
 
   // ── Apps and window view ──────────────────────────────────────────
   function closePanels(except) {
@@ -1846,6 +1955,9 @@ _VIEWER_HTML = r"""<!doctype html>
   }
   function listNote(list, text) {
     list.textContent = '';
+    addNote(list, text);
+  }
+  function addNote(list, text) {
     var li = document.createElement('li');
     li.className = 'note';
     li.textContent = text;
@@ -1949,8 +2061,12 @@ _VIEWER_HTML = r"""<!doctype html>
         fileActions.classList.add('show');
       });
     });
-    if (!(res.dirs || []).length && !(res.files || []).length) listNote(filesList, 'This folder is empty.');
-    if (res.more) listNote(filesList, 'Only the first items are shown.');
+    // At the top of an approved folder, offer the other approved ones.
+    if (!filesParent) (res.roots || []).forEach(function(root){
+      if (root !== res.path) fileButton('\ud83d\uddc2\ufe0f ' + root, function(){ openFiles(root); });
+    });
+    if (!(res.dirs || []).length && !(res.files || []).length) addNote(filesList, 'This folder is empty.');
+    if (res.more) addNote(filesList, 'Only the first items are shown.');
   }
   filesBtn.addEventListener('click', function(){
     if (filesPanel.classList.contains('show')) { filesPanel.classList.remove('show'); return; }

@@ -20,8 +20,10 @@ need the viewer's own origin.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import secrets
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import unquote
@@ -80,8 +82,10 @@ def list_folder(session, raw: str = "") -> dict:
         entries = sorted(folder.iterdir(), key=lambda p: p.name.lower())
     except OSError:
         return {"ok": False, "message": "That folder can't be read."}
+    more = False
     for entry in entries:
         if len(dirs) + len(files) >= _MAX_LIST_ITEMS:
+            more = True
             break
         try:
             if not manager._is_safe_path(entry):
@@ -106,7 +110,7 @@ def list_folder(session, raw: str = "") -> dict:
         "roots": roots,
         "dirs": dirs,
         "files": files,
-        "more": len(entries) > len(dirs) + len(files),
+        "more": more,
     }
 
 
@@ -149,7 +153,6 @@ def take_download_key(session, key: str, path: str) -> bool:
 
 
 async def handle_download_key(request: Any) -> Any:
-    import secrets
     import time
     from urllib.parse import quote
 
@@ -257,7 +260,7 @@ async def handle_upload(request: Any) -> Any:
         return web.json_response({"ok": False, "message": "That folder isn't one of your approved folders."}, status=400)
     if manager.is_blocked_download_file(target):
         return web.json_response({"ok": False, "message": "Programs and scripts can't be saved this way."}, status=400)
-    partial = target.with_name(target.name + ".part")
+    partial = target.with_name(f"{target.name}.{secrets.token_hex(4)}.part")
     written = 0
     try:
         with partial.open("xb") as handle:
@@ -274,10 +277,14 @@ async def handle_upload(request: Any) -> Any:
             {"ok": False, "message": f"Files up to {Config.REMOTE_UPLOAD_MAX_MB} MB can be sent this way."},
             status=413,
         )
-    except FileExistsError:
-        return web.json_response({"ok": False, "message": "Another upload with that name is running."}, status=409)
+    except asyncio.CancelledError:
+        # The session ended or the phone went away in the middle.
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
+        raise
     except Exception as exc:
-        partial.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
         logger.info("[remote] upload failed: %s", exc)
         return web.json_response({"ok": False, "message": "The file couldn't be saved."}, status=500)
     logger.info("[remote] saved an upload of %d bytes for user %s", written, session.user_id)

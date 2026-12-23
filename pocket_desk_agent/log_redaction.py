@@ -32,7 +32,7 @@ _SECRET_PATTERNS = (
     # Authorization headers / bearer tokens
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{20,}"),
     # key=... / api_key=... / access_token=... query parameters
-    re.compile(r"(?i)([?&](?:key|api_key|apikey|access_token|token|code|refresh_token)=)[^&\s'\"]+"),
+    re.compile(r"(?i)([?&](?:key|api_key|apikey|access_token|token|code|refresh_token|t|k)=)[^&\s'\"]+"),
 )
 
 
