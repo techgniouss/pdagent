@@ -8,6 +8,8 @@ included, however the update was made.
 
 * What belongs to the bot is repaired: its own packages, its saved model
   names, its own startup task. Doing it again changes nothing.
+* agent-desktop, which works the apps' buttons, is offered once when it's
+  missing, with a button that installs it. Nothing is installed without a tap.
 * Anything else is the user's (cloudflared, their Cloudflare or Tailscale
   settings, their folders): the bot says what is missing and what to do.
 
@@ -39,15 +41,20 @@ class Report:
     fixed: list[str] = field(default_factory=list)
     # {name of the point: what is wrong and what to do}
     todo: dict[str, str] = field(default_factory=dict)
+    # The same for what would make the bot better but isn't needed.
+    offers: dict[str, str] = field(default_factory=dict)
 
     def text(self, todo_keys: Optional[set[str]] = None) -> str:
-        """The message for Telegram, with only ``todo_keys`` of the open points; "" when empty."""
+        """The message for Telegram, with only ``todo_keys`` of the open points and offers; "" when empty."""
         todo = [text for key, text in self.todo.items() if todo_keys is None or key in todo_keys]
+        offers = [text for key, text in self.offers.items() if todo_keys is None or key in todo_keys]
         blocks = []
         if self.fixed:
             blocks.append("Fixed:\n" + "\n".join(f"• {line}" for line in self.fixed))
         if todo:
             blocks.append("Needs you:\n" + "\n".join(f"• {line}" for line in todo))
+        if offers:
+            blocks.append("Recommended:\n" + "\n".join(f"• {line}" for line in offers))
         return "🔧 I checked this PC's setup.\n\n" + "\n\n".join(blocks) if blocks else ""
 
 
@@ -214,6 +221,22 @@ def _check_remote(report: Report) -> None:
         Config.CLOUDFLARED_PATH = working
 
 
+# ── agent-desktop ───────────────────────────────────────────────────────
+def _check_agent_desktop(report: Report) -> None:
+    from pocket_desk_agent import agent_desktop_install
+    from pocket_desk_agent.handlers.setup import HOW_IT_INSTALLS, WHAT_IT_DOES
+
+    if agent_desktop_install.is_offered():
+        report.offers["agent_desktop"] = f"Add agent-desktop. {WHAT_IT_DOES} {HOW_IT_INSTALLS}"
+    elif agent_desktop_install.needs_newer_copy():
+        # The user asked for it once; keeping it current is the bot's own job.
+        try:
+            agent_desktop_install.install()
+            report.fixed.append("Updated agent-desktop, which works your apps' buttons.")
+        except agent_desktop_install.InstallError as exc:
+            logger.info("[setup] agent-desktop not updated, using the older copy: %s", exc)
+
+
 # ── Folders ─────────────────────────────────────────────────────────────
 def _check_folders(report: Report) -> None:
     from pocket_desk_agent.config import Config
@@ -234,6 +257,7 @@ def check(version: str, state: Optional[dict[str, Any]] = None) -> Report:
         ("models", lambda: _check_models(report)),
         ("startup", lambda: _check_startup(report)),
         ("remote", lambda: _check_remote(report)),
+        ("agent-desktop", lambda: _check_agent_desktop(report)),
         ("folders", lambda: _check_folders(report)),
     )
     for name, step in steps:
@@ -247,38 +271,46 @@ def check(version: str, state: Optional[dict[str, Any]] = None) -> Report:
     return report
 
 
-def check_at_start(version: str) -> tuple[str, bool]:
-    """(what to tell the user or "", whether the remote button helps). Blocking."""
+def check_at_start(version: str) -> tuple[str, set[str]]:
+    """(what to tell the user or "", the open points in it). Blocking."""
     state = _read_state()
     report = check(version, state)
     told = {str(key) for key in state.get("told") or []}
-    new = set(report.todo) - told
+    new = (set(report.todo) | set(report.offers)) - told
     # A point that was solved is told again if it ever comes back.
-    state["told"] = sorted(report.todo)
+    state["told"] = sorted({*report.todo, *report.offers})
     state["version"] = version
     _write_state(state)
     for line in report.fixed:
         logger.info("[setup] fixed: %s", line)
     for key, line in report.todo.items():
         logger.warning("[setup] open: %s: %s", key, line)
-    return report.text(new), "remote" in new
+    return report.text(new), new
 
 
-def remote_markup() -> Any:
+def markup(points: Any) -> Any:
+    """Buttons for the open points that have one, or None."""
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🖥️ Set up remote desktop", callback_data="rmt:start")]])
+    from pocket_desk_agent.handlers.setup import INSTALL_CALLBACK, INSTALL_LABEL
+
+    rows = []
+    if "agent_desktop" in points:
+        rows.append([InlineKeyboardButton(INSTALL_LABEL, callback_data=INSTALL_CALLBACK)])
+    if "remote" in points:
+        rows.append([InlineKeyboardButton("🖥️ Set up remote desktop", callback_data="rmt:start")])
+    return InlineKeyboardMarkup(rows) if rows else None
 
 
 async def check_and_tell(bot: Any, user_ids: list[int], version: str) -> None:
     """The check at the bot's start, in the background."""
     import asyncio
 
-    text, remote = await asyncio.to_thread(check_at_start, version)
+    text, points = await asyncio.to_thread(check_at_start, version)
     if not text:
         return
     for user_id in user_ids:
         try:
-            await bot.send_message(chat_id=user_id, text=text, reply_markup=remote_markup() if remote else None)
+            await bot.send_message(chat_id=user_id, text=text, reply_markup=markup(points))
         except Exception as exc:
             logger.warning("[setup] could not tell user %s: %s", user_id, exc)

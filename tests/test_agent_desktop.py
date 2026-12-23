@@ -109,12 +109,17 @@ class _Msg:
         self.replies.append((text, kwargs))
 
 
-def test_appbuttons_without_agent_desktop_explains_how_to_install(monkeypatch) -> None:
+def test_appbuttons_without_agent_desktop_offers_to_install_it(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop_install
+
     monkeypatch.setattr(agent_desktop, "is_available", lambda: False)
+    monkeypatch.setattr(agent_desktop_install, "is_offered", lambda: True)
     msg = _Msg()
     update = SimpleNamespace(message=msg, effective_user=SimpleNamespace(id=1))
     asyncio.run(desktop_apps.appbuttons_command(update, SimpleNamespace(args=["Claude"])))
-    assert "npm install -g agent-desktop" in msg.replies[0][0]
+    text, kwargs = msg.replies[0]
+    assert "isn't on this PC yet" in text
+    assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "su:ad"
 
 
 def test_claude_composer_is_found_by_its_name_among_other_text_fields(monkeypatch) -> None:

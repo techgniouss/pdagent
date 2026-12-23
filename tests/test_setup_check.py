@@ -6,7 +6,7 @@ import configparser
 import pytest
 
 from pocket_desk_agent import config as config_module
-from pocket_desk_agent import configure, setup_check, startup_manager, update_install
+from pocket_desk_agent import agent_desktop_install, configure, setup_check, startup_manager, update_install
 from pocket_desk_agent.config import Config
 from pocket_desk_agent.remote import install, tunnel
 
@@ -21,6 +21,7 @@ def _own_folder(tmp_path, monkeypatch):
     # The PC running the tests must not decide the result; tests that need Windows say so.
     monkeypatch.setattr(setup_check.platform, "system", lambda: "Linux")
     monkeypatch.setattr(startup_manager.StartupManager, "is_supported", lambda self: False)
+    monkeypatch.setattr(agent_desktop_install, "is_offered", lambda: False)
     return tmp_path
 
 
@@ -32,7 +33,7 @@ def _windows(monkeypatch, mode="quick"):
 
 
 def test_a_complete_setup_says_nothing_and_changes_nothing(_own_folder) -> None:
-    assert setup_check.check_at_start("9.0") == ("", False)
+    assert setup_check.check_at_start("9.0") == ("", set())
     assert [p.name for p in _own_folder.iterdir()] == ["setup_check.json"]
 
 
@@ -43,7 +44,7 @@ def test_missing_packages_are_installed_once_for_each_version(monkeypatch) -> No
 
     text, _ = setup_check.check_at_start("9.0")
     assert "Needs you" in text and "mss" in text and "pip install -U pocket-desk-agent" in text
-    assert setup_check.check_at_start("9.0") == ("", False)  # told once, and pip isn't run at every start
+    assert setup_check.check_at_start("9.0") == ("", set())  # told once, and pip isn't run at every start
     assert len(installs) == 1
 
     def works(items):
@@ -54,7 +55,7 @@ def test_missing_packages_are_installed_once_for_each_version(monkeypatch) -> No
     monkeypatch.setattr(update_install, "install_requirements", works)
     text, _ = setup_check.check_at_start("9.1")
     assert "Fixed" in text and "mss" in text and "Needs you" not in text
-    assert setup_check.check_at_start("9.1") == ("", False)
+    assert setup_check.check_at_start("9.1") == ("", set())
 
 
 def test_missing_requirements_reads_this_versions_own_list(monkeypatch) -> None:
@@ -111,11 +112,11 @@ def test_missing_cloudflared_is_offered_once_and_again_if_it_goes_away(monkeypat
     monkeypatch.setattr(install, "pick_working_binary", lambda path: (path, ""))
     text, remote = setup_check.check_at_start("9.0")
     assert remote and "cloudflared" in text
-    assert setup_check.check_at_start("9.1") == ("", False)
+    assert setup_check.check_at_start("9.1") == ("", set())
     there[0] = True
-    assert setup_check.check_at_start("9.1") == ("", False)
+    assert setup_check.check_at_start("9.1") == ("", set())
     there[0] = False
-    assert setup_check.check_at_start("9.1")[1] is True
+    assert setup_check.check_at_start("9.1")[1] == {"remote"}
 
 
 def test_a_cloudflared_that_does_not_start_is_named_with_its_reason(monkeypatch) -> None:
@@ -136,7 +137,7 @@ def test_the_users_own_tunnel_is_never_changed_only_explained(monkeypatch, mode,
 
     monkeypatch.setattr(tunnel, "resolve_tailscale", missing)
     text, remote = setup_check.check_at_start("9.0")
-    assert words in text and not remote and Config.REMOTE_TUNNEL == mode
+    assert words in text and remote == {"remote_settings"} and Config.REMOTE_TUNNEL == mode
 
 
 def test_folders_that_are_all_gone_are_reported(_own_folder, monkeypatch) -> None:
@@ -156,7 +157,7 @@ def test_one_failing_check_does_not_stop_the_others(_own_folder, monkeypatch) ->
 
 
 def test_the_user_is_told_in_telegram_with_a_button(monkeypatch) -> None:
-    monkeypatch.setattr(setup_check, "check_at_start", lambda version: ("something", True))
+    monkeypatch.setattr(setup_check, "check_at_start", lambda version: ("something", {"remote"}))
     sent = []
 
     class Bot:

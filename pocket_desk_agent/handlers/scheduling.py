@@ -1462,7 +1462,7 @@ async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, la
                 bot, task,
                 (
                     f"The {target.title()} approval watcher needs agent-desktop to send prompts here as buttons. "
-                    "Install it (pdagent setup), or start the watcher with mode=auto. Nothing will be clicked."
+                    "Send /setup agent-desktop to install it, or start the watcher with mode=auto. Nothing will be clicked."
                 ),
             )
         return True, None

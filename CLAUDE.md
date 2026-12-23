@@ -205,6 +205,7 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `GOOGLE_OAUTH_CLIENT_SECRET` | No | built-in | Override the built-in Antigravity plugin OAuth client secret |
 | `GOOGLE_API_KEY` | API key mode | — | Gemini API key (used when `GOOGLE_OAUTH_ENABLED=false`) |
 | `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model selection |
+| `AI_AUTO_MODELS` | No | `true` | Move each provider from the bot's default to the newest suitable model (`model_lookup.py`, choices in `~/.pdagent/models.json`); a model the user picked is kept |
 | `NVIDIA_API_KEY` | No | — | NVIDIA NIM (build.nvidia.com) API key, enables the NVIDIA fallback provider |
 | `NVIDIA_BASE_URL` | No | `https://integrate.api.nvidia.com/v1` | NVIDIA NIM OpenAI-compatible API base URL |
 | `NVIDIA_MODEL` | No | `nvidia/nemotron-3-super-120b-a12b` | NVIDIA NIM model selection |
@@ -228,7 +229,7 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `REMOTE_IDLE_TIMEOUT_SECS` | No | `900` | Seconds of inactivity before auto-close (min 60) |
 | `REMOTE_MAX_SESSION_SECS` | No | `14400` | Hard limit on a remote session's total length (min 600) |
 | `VSCODE_PATH` / `ANTIGRAVITY_PATH` / `CLAUDE_DESKTOP_PATH` | No | auto-discovered | Full path to the app's `.exe` when it isn't found automatically |
-| `AGENT_DESKTOP_ENABLED` | No | `auto` | Use the optional agent-desktop CLI when installed; `false` never uses it |
+| `AGENT_DESKTOP_ENABLED` | No | `auto` | Use agent-desktop when installed (`agent_desktop_install.py` installs a pinned copy into `~/.pdagent/tools`); `false` never uses or offers it |
 | `AGENT_DESKTOP_PATH` | No | auto-discovered | Full path to `agent-desktop.exe` |
 | `REMOTE_DEFAULT_FPS` | No | `10` | Default stream frame rate (clamped 2–30) |
 | `REMOTE_JPEG_QUALITY` | No | `60` | Default JPEG quality (clamped 30–85) |

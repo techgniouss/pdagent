@@ -1,11 +1,11 @@
-"""Optional backend: drive desktop apps through Vercel Labs' agent-desktop CLI.
+"""Drive desktop apps through Vercel Labs' agent-desktop, the recommended way.
 
 agent-desktop (https://github.com/vercel-labs/agent-desktop, Apache-2.0)
 reads an app's accessibility tree through Windows UI Automation and acts on
 elements by reference, without screenshots, OCR or the window being in
-front. Pocket Desk Agent uses it when it is installed
-(``npm install -g agent-desktop``) and falls back to the OCR / pywinauto code
-when it is not, so nothing here is required.
+front. The bot installs it with one tap (``agent_desktop_install``); a copy
+installed with npm works too. Without it the bot falls back to the OCR /
+pywinauto code, so nothing here is required.
 
 Rules this wrapper keeps:
 - The native ``.exe`` is started directly with a list of arguments; never
@@ -31,6 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from pocket_desk_agent.app_paths import app_path
+
 logger = logging.getLogger(__name__)
 
 _TIMEOUT_SECS = 20
@@ -52,6 +54,26 @@ class DesktopElement:
 
 def _enabled_setting() -> str:
     return os.getenv("AGENT_DESKTOP_ENABLED", "auto").strip().lower()
+
+
+def is_turned_off() -> bool:
+    return _enabled_setting() in {"0", "false", "no", "off"}
+
+
+def own_folder() -> Path:
+    """Where the bot keeps the copy it installed itself, one folder for each version."""
+    return app_path("tools", "agent-desktop")
+
+
+def own_copy() -> Optional[Path]:
+    """The newest copy the bot installed itself, or None."""
+    def version(exe: Path) -> tuple[int, ...]:
+        return tuple(int(part) if part.isdigit() else 0 for part in exe.parent.name.split("."))
+
+    try:
+        return max(own_folder().glob("*/agent-desktop.exe"), key=version, default=None)
+    except OSError:
+        return None
 
 
 def _exe_from_cmd_shim(shim: Path) -> Optional[Path]:
@@ -81,7 +103,7 @@ def find_executable() -> Optional[Path]:
     _remember_check()
     _cached_exe = None
 
-    if _enabled_setting() in {"0", "false", "no", "off"}:
+    if is_turned_off():
         return None
 
     override = os.getenv("AGENT_DESKTOP_PATH", "").strip()
@@ -102,6 +124,8 @@ def find_executable() -> Optional[Path]:
         else:
             cmd = path.with_suffix(".cmd")
             _cached_exe = _exe_from_cmd_shim(cmd) if cmd.is_file() else None
+    if _cached_exe is None and platform.system() == "Windows":
+        _cached_exe = own_copy()
     return _cached_exe
 
 
@@ -122,9 +146,11 @@ def is_available() -> bool:
     return find_executable() is not None
 
 
-def run(args: list[str], *, headed: bool = False, timeout: float = _TIMEOUT_SECS) -> Optional[dict[str, Any]]:
+def run(
+    args: list[str], *, headed: bool = False, timeout: float = _TIMEOUT_SECS, exe: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
     """Run one agent-desktop command and return its JSON envelope, or None."""
-    exe = find_executable()
+    exe = exe or find_executable()
     if exe is None:
         return None
     argv = [str(exe)] + (["--headed"] if headed else []) + [str(arg) for arg in args]

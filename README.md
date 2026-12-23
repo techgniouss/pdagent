@@ -93,11 +93,14 @@ The remote desktop from `/remote`, in a phone-sized browser: tap an app, type fr
 
 ```bash
 pip install pocket-desk-agent
-pdagent setup     # Tesseract OCR, agent-desktop and the coding agents, each only after you say yes
-pdagent           # first run opens the setup wizard, then starts the bot
+pdagent           # the first run guides you through the setup, then starts the bot
 ```
 
-3. Message your bot from your phone and send `/menu`.
+   It checks the token, finds your Telegram ID, and offers Tesseract OCR and agent-desktop, each only after you say yes.
+
+3. On your phone, open your bot and send `/setup`. It shows what is ready and helps with the rest, step by step. `/menu` has everything else.
+
+`pdagent setup` looks for the programs again later, the coding agents included.
 
 To drive Claude Code through the SDK, install the extra: `pip install "pocket-desk-agent[claude]"`.
 
@@ -108,7 +111,7 @@ To drive Claude Code through the SDK, install the extra: `pip install "pocket-de
 | Windows 10 or 11, Python 3.11+ | Everything (files, AI chat and schedules also run on macOS and Linux) | [python.org](https://www.python.org/downloads/) |
 | A Telegram bot token and your user ID | Everything | [@BotFather](https://t.me/BotFather), [@userinfobot](https://t.me/userinfobot) |
 | Tesseract OCR | Click-by-text, screen watchers | `pdagent setup` (winget) |
-| agent-desktop (Node.js) | `/appsend`, `/appread`, `/appbuttons`, approvals from app windows | `pdagent setup` (npm) |
+| agent-desktop (recommended) | `/appsend`, `/appread`, `/appbuttons`, approvals from app windows | One tap in `/setup` in Telegram, or `pdagent setup` |
 | Codex app or Codex CLI | `/codex` | Codex app, or `npm install -g @openai/codex` |
 | Claude Agent SDK | `/claudecode` | `pip install "pocket-desk-agent[claude]"` |
 | Claude Code CLI | `/claudecode remote` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) |
@@ -250,7 +253,7 @@ For the full local development guide (virtual environment setup, live reloader, 
 pdagent configure
 ```
 
-On the **first run**, `pdagent configure` walks through all three sections (Telegram, Gemini auth, and optional settings) and saves everything to `~/.pdagent/config`.
+On the **first run**, `pdagent configure` checks your bot's token with Telegram, reads your user ID from a message you send to the bot, walks through all three sections (Telegram, Gemini auth, and optional settings) and saves everything to `~/.pdagent/config`.
 
 On **subsequent runs** (when a config already exists), it shows your current values and presents a **selective update menu** — you can change a single field (e.g. Authorized User IDs or Approved Directories) without re-entering everything else.
 
@@ -314,7 +317,8 @@ GOOGLE_OAUTH_CLIENT_SECRET="your_client_secret"
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model to use. If your account can't use it, the bot tries a newer Flash model by itself |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model to use. The bot moves from its default to newer Flash models by itself (see `AI_AUTO_MODELS`); a model you set here is kept |
+| `AI_AUTO_MODELS` | `true` | Keep each AI provider on the newest suitable version of its model: looked up once a day, tested before use. Only the bot's own defaults move. `false` keeps the models set here |
 | `GEMINI_AUTH_MODE` | `antigravity` | Auth provider: `antigravity`, `gemini-cli`, or `apikey` |
 | `ALLOW_GROUP_CHATS` | `false` | Serve commands from group chats. Off by default so screenshots, clipboard text and remote-viewer links are never posted where other people can read them |
 | `GOOGLE_PROJECT_ID` | `(unset)` | Optional Antigravity project override if auto-detection fails |
@@ -400,7 +404,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/schedules` | Scheduled tasks and watchers together |
 | `/help` | Show the help menu |
 | `/status` | Check Gemini API and session status |
-| `/aimodel` | Set up AI providers with buttons: paste a key, set your own server, pick a model, test it, sign in from your phone |
+| `/aimodel` | Set up AI providers with buttons: paste a key, set your own server, pick a model or let the bot keep the newest, test it, sign in from your phone |
 | `/aiprovider [order]` | View or set the order AI providers are tried in (`gemini`, `nvidia`, `openai`, `claude`, `openrouter`, `local`) |
 | `/login` | Choose an authentication method and start the OAuth login flow |
 | `/authcode <code>` | Enter an OAuth verification code |
@@ -410,6 +414,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/new` | Clear chat history and start fresh |
 | `/enhance <prompt>` | Let Gemini improve a prompt |
 | `/update` | Upgrade the installed package and restart; says what's new |
+| `/setup` | What is ready on this PC and what is left, with a button for each step. `/setup agent-desktop` installs agent-desktop |
 | `/settings` | Start with Windows, update notices and the approval wait as buttons, with Check setup and the bot log |
 | `/sync` | Force-sync the command list with Telegram's bot menu |
 | `/selftest` | Run non-GUI functional checks for command wiring |

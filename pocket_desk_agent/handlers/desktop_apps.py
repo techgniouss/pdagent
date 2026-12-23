@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
+from pocket_desk_agent.handlers.setup import offer_agent_desktop
+
 APPBUTTON_PREFIX = "apb"
 _LIST_TTL_SECS = 300
 _MAX_BUTTONS = 24
@@ -33,12 +35,6 @@ class _PendingClick:
 
 
 _pending: dict[str, _PendingClick] = {}
-
-_NOT_INSTALLED = (
-    "This needs agent-desktop, which isn't installed (or AGENT_DESKTOP_ENABLED is off).\n\n"
-    "Install it on the PC with: npm install -g agent-desktop\n"
-    "Then try again. Without it, /smartclick and /findtext still work by reading the screen."
-)
 
 
 def _purge() -> None:
@@ -58,7 +54,7 @@ async def appbuttons_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text("Usage: /appbuttons <app name>\nExample: /appbuttons Claude")
         return
     if not await asyncio.to_thread(agent_desktop.is_available):
-        await update.message.reply_text(_NOT_INSTALLED)
+        await offer_agent_desktop(update.message)
         return
 
     elements = await asyncio.to_thread(
@@ -137,7 +133,7 @@ async def appread_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await update.message.reply_text("Usage: /appread <app name>\nExample: /appread Claude")
         return
     if not await asyncio.to_thread(agent_desktop.is_available):
-        await update.message.reply_text(_NOT_INSTALLED)
+        await offer_agent_desktop(update.message)
         return
     text = await asyncio.to_thread(agent_desktop.last_text, app)
     if not text:

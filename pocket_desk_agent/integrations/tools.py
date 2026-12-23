@@ -258,7 +258,7 @@ def status() -> list[ToolInfo]:
         ToolInfo("agy", "Antigravity command line (agy)", bool(agy), agy,
                  "Install the Antigravity CLI and sign in once with: agy"),
         ToolInfo("agentdesktop", "agent-desktop (works the desktop apps' windows)", ad is not None, str(ad or ""),
-                 "npm install -g agent-desktop  (or run: pdagent setup)"),
+                 "Send /setup agent-desktop and I'll install it"),
         ToolInfo("deskdive", "DeskDive (screen control, last resort)", bool(deskdive), deskdive,
                  "Optional. See github.com/lymvista/DeskDive and run: deskdive doctor"),
         ToolInfo("freefall", "Freefall (screen agent)", bool(freefall), freefall,

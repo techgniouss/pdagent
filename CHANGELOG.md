@@ -5,10 +5,24 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 ## [Unreleased]
 
 ### Added
+- The bot keeps each AI provider on its newest suitable model by itself. Once a day it looks for a newer version of the kind of model you use, tests it, and moves to it only when it works. If anything goes wrong it stays on, or goes back to, the model you had. A model you picked yourself is kept; if its provider turns it off, the bot moves to a current one and tells you. Turn this off, look now or pick a model in `/aimodel`. A newer version can cost more on a paid plan.
+- Install agent-desktop from Telegram with one tap. It lets the bot press buttons, read and type in your apps without taking over the screen. It no longer needs Node.js or anything at the PC, and the bot offers it once to everyone who doesn't have it.
+- `/setup` in Telegram shows what is ready on this PC and what is left, explains the next step, and has a button for it.
+- The first setup on the PC guides you: it checks your bot's token right away, reads your Telegram ID from a message you send to the bot, and ends with what to do next on your phone.
 - After every update the bot checks your PC's setup, however old your version was, and repairs what it can: missing packages, AI models that were turned off, and Start with Windows after a Python change. It tells you once what it fixed and what needs you. Your own settings stay as they are.
 - Check setup button in `/settings` runs the same check any time.
 
 ### Fixed
+- A full check of the whole bot found and fixed over 100 smaller problems. The ones you may have noticed:
+- AI chat: the bot goes on answering your other messages while the AI works. An expired Google sign-in renews itself instead of signing you out. A long file or an unusual answer no longer breaks the conversation. The AI says so when it was cut off, instead of "Done".
+- Buttons: an old list no longer acts on the wrong item, and long names and long lists work.
+- Files: voice notes, music and videos you send are saved, larger files are accepted, and sign-in files are protected.
+- Coding agents: long requests are shown whole before you approve them, and the final answer always arrives.
+- Schedules and recordings: tasks that were cut off by a restart are reported, repeats no longer drift, and a recording stops when a step can't find its target.
+- An AI's schedule shows every step before you approve it.
+- PC control: only the app you named is closed, clicks land on the right screen with several monitors, and line breaks in typed text are kept.
+- Settings: every remote desktop setting in the config file is used, and a damaged or locked file is never overwritten.
+- Start with Windows works for every Windows language and user name.
 - AI models that providers turned off no longer break the bot. Claude's old default stopped working on 30 November, and new Google accounts can't use the old Gemini default; the bot now moves to a current model by itself.
 - OpenAI's newer models work. They refused every message before, because they need other settings.
 - Newer Gemini models can use the bot's tools.

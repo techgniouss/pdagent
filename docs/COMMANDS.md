@@ -36,7 +36,7 @@ Manage the fundamental runtime state, session lifecycle, and system capabilities
 | `/help` | Show the interactive help menu. | `/help` |
 | `/status` | Verify Gemini API and session status. | `/status` |
 | `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`, `local`, `openrouter`, `openai`, `anthropic`; `claude`, `ollama` and `chatgpt` also work). | `/aiprovider local,gemini` |
-| `/aimodel` | Set up every AI provider with buttons: paste an API key (your message is deleted after saving), set your own model's server, pick a model, test it, try it first or turn it off. Also signs you in to OpenRouter from your phone, and to Claude Code and Codex with your Claude or ChatGPT plan. | `/aimodel`, `/aimodel local ollama qwen3.8:27b` |
+| `/aimodel` | Set up every AI provider with buttons: keep each one on its newest suitable model by itself (`/aimodel auto on\|off\|now`, `/aimodel <provider> model <name>\|auto`), paste an API key (your message is deleted after saving), set your own model's server, pick a model, test it, try it first or turn it off. Also signs you in to OpenRouter from your phone, and to Claude Code and Codex with your Claude or ChatGPT plan. | `/aimodel`, `/aimodel local ollama qwen3.8:27b` |
 | `/login` | Choose an authentication method and generate an OAuth link for Gemini access. | `/login` |
 | `/authcode <code>` | Complete OAuth login with the authorization code from your browser. | `/authcode 4/1ABCDEF...` |
 | `/checkauth` | Verify current authentication status and token health. | `/checkauth` |
@@ -44,7 +44,7 @@ Manage the fundamental runtime state, session lifecycle, and system capabilities
 | `/setnvidiakey <key>` | Configure the NVIDIA NIM fallback API key (used automatically when Gemini's quota is exhausted). | `/setnvidiakey nvapi-...` |
 | `/new` | Purge current Gemini chat history and start a fresh session. | `/new` |
 | `/enhance <text>` | Ask Gemini to rewrite or improve a prompt. | `/enhance write an email to my boss` |
-| `/sync` | Force-sync the command list with Telegram's bot menu. Use this after saving a new macro or if the `/help` menu looks stale. | `/sync` |
+| `/sync` | Force-sync the command list with Telegram's bot menu. Use it when the list looks out of date. Your saved macros aren't in that list; `/listcommands` shows them. | `/sync` |
 | `/selftest` | Run safe non-GUI functional checks for command wiring and parser/runtime paths. | `/selftest` |
 | `/update` | Upgrade the installed package and restart the bot. | `/update` |
 | `/stopbot` | Shut down the bot process gracefully (requires confirmation). | `/stopbot` |
@@ -86,6 +86,7 @@ Direct Windows system management.
 
 | Command | Description | Example |
 | :--- | :--- | :--- |
+| `/setup` | What is ready on this PC and what is left: AI, agent-desktop, remote desktop, screen reading, start with Windows. Explains the next step, with a button for each. `/setup agent-desktop` installs agent-desktop right away; add `remove` to take it out again. | `/setup` |
 | `/settings` | Buttons for start with Windows, automatic updates and how long agents' approvals wait, plus Check setup (looks for missing or broken parts and repairs what it can) and the bot log (keys and tokens hidden). `/settings log` shows the log directly. | `/settings` |
 | `/sysinfo` | PC health: processor and memory use, free disk space, battery, and the programs using the most memory, each with a Close button that asks first. | `/sysinfo` |
 | `/media` | Volume down, mute, volume up, previous, play/pause, next, and lock the PC. | `/media` |
@@ -223,7 +224,7 @@ Record, save, and replay multi-step automation workflows.
 | `/listcommands` | Show all saved macros. | `/listcommands` |
 | `/deletecommand <name>` | Delete a saved macro. | `/deletecommand deploy` |
 
-To run a saved macro, send `/<name>` — e.g., `/deploy`. Macros replay each recorded command in sequence with no delay between steps. After saving, run `/sync` to make the macro appear in Telegram's command menu.
+To run a saved macro, send `/<name>` — e.g., `/deploy`. Macros replay each recorded command in sequence with no delay between steps. `/listcommands` shows them all.
 
 ---
 
@@ -380,7 +381,7 @@ See [BUILD_WORKFLOW.md](BUILD_WORKFLOW.md) for the full build guide.
 | `/scroll up\|down [amount]` | Scroll the active window. | `/scroll down 5` |
 | `/watch [screen\|notify\|perm\|stop] ...` | One entry point for watchers: no argument lists them, otherwise it runs `/watch screen`, `/watch notify`, `/watchperm` or `/watch stop` with the rest. | `/watch perm claude every 1m for 15m` |
 | `/schedules` | Scheduled tasks and active watchers together. | `/schedules` |
-| `/appbuttons <app>` | List the buttons of a desktop app as Telegram buttons; tapping one clicks it through UI Automation without moving the mouse. Needs [agent-desktop](https://github.com/vercel-labs/agent-desktop) (`npm install -g agent-desktop`). | `/appbuttons Claude` |
+| `/appbuttons <app>` | List the buttons of a desktop app as Telegram buttons; tapping one clicks it through UI Automation without moving the mouse. Needs [agent-desktop](https://github.com/vercel-labs/agent-desktop) (one tap in `/setup`). | `/appbuttons Claude` |
 
 When agent-desktop is installed, `/watchperm` clicks approval buttons through it without bringing the window to the front, and prompts to Claude desktop focus the composer through it. Antigravity only shows its buttons to agent-desktop when started with `--force-renderer-accessibility`; `/openantigravity` adds that switch when agent-desktop is installed, so restart Antigravity through it (an already running window keeps its old setting).
 

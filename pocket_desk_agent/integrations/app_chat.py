@@ -77,7 +77,7 @@ def send(spec: AppSpec, text: str) -> tuple[bool, str]:
     from pocket_desk_agent import agent_desktop
 
     if not agent_desktop.is_available():
-        return False, "This needs agent-desktop on the PC (npm install -g agent-desktop, or: pdagent setup)."
+        return False, "This needs agent-desktop. Send /setup agent-desktop and I'll install it."
     text = (text or "").strip()
     if not text:
         return False, "There's no message to send."

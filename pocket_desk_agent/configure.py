@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 from pocket_desk_agent.json_store import write_private_text
@@ -574,6 +575,73 @@ _KEPT_BY_FULL_WIZARD = {
 }
 
 
+def _ask_telegram(token: str, method: str, timeout: float = 15, **params) -> tuple[object, str]:
+    """(Telegram's answer, or None; "refused", "busy" or "offline" when there is none)."""
+    import requests
+
+    try:
+        answer = requests.get(f"https://api.telegram.org/bot{token}/{method}", params=params, timeout=(10, timeout))
+        data = answer.json()
+    except (requests.RequestException, ValueError):
+        # The error text holds the address, and with it the token: never show it.
+        return None, "offline"
+    if isinstance(data, dict) and data.get("ok"):
+        return data.get("result"), ""
+    return None, "refused" if answer.status_code in (401, 404) else "busy"
+
+
+def _ask_bot_token(label: str = "Telegram Bot Token") -> tuple[str, str]:
+    """(the bot's token, its username or ""), checked with Telegram while the user is still here."""
+    while True:
+        token = _prompt_required(label, secret=True)
+        found, problem = _ask_telegram(token, "getMe")
+        if isinstance(found, dict) and found.get("username"):
+            username = str(found["username"])
+            print(f"  That's your bot @{username}.")
+            return token, username
+        if problem == "refused":
+            print("  Telegram doesn't know this token. Copy the whole line from @BotFather, like 1234567890:AAF...")
+            print("  and paste it again.")
+            continue
+        print("  Telegram couldn't be reached to check the token, so I keep it as it is.")
+        return token, ""
+
+
+_FIND_ID_SECONDS = 90
+
+
+def _find_user_id(token: str, username: str) -> str:
+    """The user's Telegram ID, read from a message they send to their new bot; "" to type it instead."""
+    print(f"  Open https://t.me/{username} in Telegram and press Start (or send it any message).")
+    answer = input("  Press Enter once you've done that, or type your user ID here if you know it: ").strip()
+    if answer:
+        return answer
+    print("  Looking for your message...")
+    until = time.monotonic() + _FIND_ID_SECONDS
+    refused: set[int] = set()
+    # Nothing is marked as read, so the bot still answers these messages later.
+    while time.monotonic() < until:
+        updates, problem = _ask_telegram(token, "getUpdates")
+        if problem:
+            print("  Telegram didn't show me your message (another copy of the bot may be running).")
+            break
+        for update in reversed(updates if isinstance(updates, list) else []):
+            sender = ((update.get("message") or {}).get("from") or {}) if isinstance(update, dict) else {}
+            user_id = sender.get("id")
+            if not isinstance(user_id, int) or sender.get("is_bot") or user_id in refused:
+                continue
+            name = " ".join(str(sender.get(part) or "") for part in ("first_name", "last_name")).strip()
+            handle = f" (@{sender['username']})" if sender.get("username") else ""
+            # Anyone can write to a new bot, so the user confirms that it's them.
+            if input(f"  Is this you: {name}{handle}, ID {user_id}? [Y/n]: ").strip().lower() in ("", "y", "yes"):
+                return str(user_id)
+            refused.add(user_id)
+        time.sleep(2)
+    else:
+        print("  I didn't see a message.")
+    return ""
+
+
 def _run_full_wizard() -> None:
     """Run the complete three-section configuration wizard from scratch."""
     ensure_app_dir()
@@ -583,17 +651,20 @@ def _run_full_wizard() -> None:
     # ------------------------------------------------------------------
     print("\n[1/3] Telegram Settings")
     print("-" * 40)
-    token = _prompt_required(
-        "Telegram Bot Token",
-        hint="Get from @BotFather on Telegram",
-        secret=True,
-    )
+    print("  First make your own bot, in Telegram on your phone or PC:")
+    print("    1. Open @BotFather (https://t.me/BotFather) and send /newbot.")
+    print("    2. Give it a name, then a username that ends in \"bot\".")
+    print("    3. Copy the token it answers with, and paste it here (it stays hidden while you paste).")
+    token, bot_username = _ask_bot_token()
 
+    print("\n  Only the Telegram accounts you name here can use the bot.")
+    found_id = _find_user_id(token, bot_username) if bot_username else ""
     while True:
-        raw_ids = _prompt_required(
+        raw_ids = found_id or _prompt_required(
             "Authorized User IDs",
             hint="Your Telegram user ID(s), comma-separated. Find yours via @userinfobot",
         )
+        found_id = ""
         error = _validate_allowed_users(raw_ids)
         if error:
             print(f"  Error: {error}")
@@ -719,7 +790,7 @@ def _run_full_wizard() -> None:
     print("\n[3/3] Optional Settings")
     print("-" * 40)
 
-    telegram_bot_username = _prompt_optional(
+    telegram_bot_username = bot_username or _prompt_optional(
         "Telegram Bot Username",
         hint="Your bot's @username (without the @ symbol)",
     )
@@ -1166,12 +1237,11 @@ def _update_bot_token(
     """Prompt for and update the Telegram bot token."""
     current = cred_parser.get("default", "telegram_bot_token", fallback="")
     print(f"\n  Current value: {_mask(current) if current else '(not set)'}")
-    new_token = _prompt_required(
-        "New Telegram Bot Token",
-        hint="Get from @BotFather on Telegram",
-        secret=True,
-    )
+    print("  Copy the new token from @BotFather on Telegram.")
+    new_token, username = _ask_bot_token("New Telegram Bot Token")
     cred_parser["default"]["telegram_bot_token"] = new_token
+    if username:
+        cfg_parser["bot"]["telegram_bot_username"] = username
     _write_parsers(cred_parser, cfg_parser)
 
 

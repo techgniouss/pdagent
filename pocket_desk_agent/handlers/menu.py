@@ -157,6 +157,7 @@ AREAS: tuple[MenuArea, ...] = (
         MenuItem("🔋 Auto battery", "autobattery"),
         MenuItem("💤 Sleep", "sleep"),
         MenuItem("⏻ Shutdown", "shutdown"),
+        MenuItem("🔧 Finish setup", "setup"),
         MenuItem("⬆️ Update", "update"),
         MenuItem("♻️ Restart bot", "restart"),
         MenuItem("🧪 Self-test", "selftest"),

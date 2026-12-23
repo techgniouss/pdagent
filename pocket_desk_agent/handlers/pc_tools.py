@@ -570,7 +570,7 @@ async def handle_pc_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         report = await asyncio.to_thread(setup_check.check, VERSION)
         await query.message.reply_text(
             report.text() or "✅ I checked this PC's setup, and nothing is missing.",
-            reply_markup=setup_check.remote_markup() if "remote" in report.todo else None,
+            reply_markup=setup_check.markup({*report.todo, *report.offers}),
         )
     elif action == "health":
         text, busiest = await asyncio.to_thread(health_snapshot)

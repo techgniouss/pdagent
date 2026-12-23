@@ -1,7 +1,6 @@
 """Main bot entry point."""
 
 import logging
-import platform
 import sys
 import os
 import atexit
@@ -224,16 +223,6 @@ async def post_init(application: Application):
         startup_text += "\n\n" + format_update_result(update_result)
     if whats_new:
         startup_text += "\n\n" + whats_new
-    try:
-        from pocket_desk_agent import agent_desktop
-
-        if platform.system() == "Windows" and not agent_desktop.is_available():
-            startup_text += (
-                "\n\nTip: run `pdagent setup` on the PC to add agent-desktop, so the bot can "
-                "press app buttons (Claude, Antigravity) without taking over the screen."
-            )
-    except Exception as exc:
-        logger.debug("[post_init] agent-desktop check failed: %s", exc)
     for user_id in Config.AUTHORIZED_USER_IDS:
         try:
             await application.bot.send_message(chat_id=user_id, text=startup_text)

@@ -38,6 +38,7 @@ from telegram.error import BadRequest, NetworkError, RetryAfter
 from telegram.ext import ContextTypes
 
 from pocket_desk_agent.async_utils import reply_later, spawn_background_task, split_message
+from pocket_desk_agent.handlers.setup import agent_desktop_markup, offer_agent_desktop
 from pocket_desk_agent.integrations import approvals, tools
 from pocket_desk_agent.integrations.base import SessionInfo, TurnResult, short
 from pocket_desk_agent.integrations.rpc import RpcError
@@ -726,9 +727,7 @@ async def appsend_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await update.message.reply_text(APPSEND_USAGE)
         return
     if not await asyncio.to_thread(agent_desktop.is_available):
-        await update.message.reply_text(
-            "Talking to the desktop apps needs agent-desktop on the PC: npm install -g agent-desktop (or run: pdagent setup)."
-        )
+        await offer_agent_desktop(update.message)
         return
     if user_id in _app_runs:
         await update.message.reply_text("I'm still waiting for the last reply. Send /appsend stop to stop waiting.")
@@ -791,7 +790,10 @@ async def agents_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     infos = await asyncio.to_thread(tools.status)
     apps = await asyncio.to_thread(tools.desktop_apps)
     ad = next((i.found for i in infos if i.key == "agentdesktop"), False)
-    await update.message.reply_text(agents_report(apps, infos, ad))
+    await update.message.reply_text(
+        agents_report(apps, infos, ad),
+        reply_markup=await asyncio.to_thread(agent_desktop_markup),
+    )
 
 
 # ── Shutdown ───────────────────────────────────────────────────────────
