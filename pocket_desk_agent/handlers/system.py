@@ -19,6 +19,7 @@ from pocket_desk_agent.app_control import close_desktop_app, launch_desktop_app
 
 from pocket_desk_agent.handlers._shared import (
     get_media_group_file_ids,
+    raw_argument_text,
     record_action_if_active,
     window_lists,
     window_switch_options,
@@ -317,7 +318,8 @@ async def openapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     query = " ".join(context.args).strip()
-    result = resolve_app_query(query)
+    # Reading the Start Menu, starting and closing apps can take seconds.
+    result = await asyncio.to_thread(resolve_app_query, query)
     if not result.matches:
         await update.message.reply_text(
             f"No launchable desktop apps matched '{query}'."
@@ -325,7 +327,7 @@ async def openapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if result.selected:
-        success, message = launch_desktop_app(result.selected)
+        success, message = await asyncio.to_thread(launch_desktop_app, result.selected)
         await update.message.reply_text(message)
         if not success:
             logger.warning("openapp failed for %s: %s", result.selected.app_id, message)
@@ -375,7 +377,8 @@ async def closeapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     user_id = update.effective_user.id
     query = " ".join(context.args).strip()
-    result = resolve_app_query(query)
+    # Reading the Start Menu, starting and closing apps can take seconds.
+    result = await asyncio.to_thread(resolve_app_query, query)
     if not result.matches:
         await update.message.reply_text(
             f"No running or installed app matched '{query}'."
@@ -407,7 +410,7 @@ async def closeapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    close_result = close_desktop_app(result.selected, force=False)
+    close_result = await asyncio.to_thread(close_desktop_app, result.selected, force=False)
     if close_result.requires_force:
         await update.message.reply_text(
             f"{close_result.message}\n\n"
@@ -560,10 +563,9 @@ async def screenshot_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         def _capture_png() -> io.BytesIO:
             # Grab + PNG-encode take hundreds of ms; keep them off the event loop.
-            buffer = io.BytesIO()
-            pyautogui.screenshot().save(buffer, format='PNG')
-            buffer.seek(0)
-            return buffer
+            from pocket_desk_agent.automation_utils import photo_bytes
+
+            return photo_bytes(pyautogui.screenshot())
 
         screenshot = await asyncio.to_thread(_capture_png)
 
@@ -707,7 +709,10 @@ async def hotkey_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("❌ Please provide text to type.\nExample: /hotkey type Hello World")
             return
         
-        text_to_type = " ".join(context.args[1:])
+        text_to_type = raw_argument_text(update.message, context.args, skip=1)
+        if update.effective_user and record_action_if_active(update.effective_user.id, "typetext", [text_to_type]):
+            await update.message.reply_text("\U0001f4dd Recorded: /hotkey type (text saved for later)")
+            return
         await update.message.reply_text(f"⌨️ Typing: {text_to_type[:50]}{'...' if len(text_to_type) > 50 else ''}")
         
         try:
@@ -728,7 +733,7 @@ async def hotkey_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     # Check if there's text after the hotkey
     if len(context.args) > 1:
-        clipboard_text = " ".join(context.args[1:])
+        clipboard_text = raw_argument_text(update.message, context.args, skip=1)
     
     await update.message.reply_text(f"\u2328\ufe0f Executing hotkey: {hotkey_str}")
     
@@ -928,7 +933,7 @@ async def clipboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     
-    text = " ".join(context.args)
+    text = raw_argument_text(update.message, context.args)
     
     try:
         import pyperclip
@@ -943,13 +948,13 @@ async def clipboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await asyncio.sleep(0.2)
         
         # Verify it was copied
-        if pyperclip.paste() == text:
+        if pyperclip.paste().replace("\r\n", "\n") == text.replace("\r\n", "\n"):
             await update.message.reply_text(
                 f"\u2705 Copied to clipboard!\n\n"
                 f"Text: {text[:200]}{'...' if len(text) > 200 else ''}\n\n"
                 f"Use /hotkey ctrl+v to paste"
             )
-            logger.info(f"Copied to clipboard: {text[:50]}")
+            logger.info("Copied %d characters to the clipboard", len(text))
         else:
             await update.message.reply_text("\u26a0\ufe0f Text copied but verification failed")
         

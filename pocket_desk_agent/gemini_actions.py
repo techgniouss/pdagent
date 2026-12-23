@@ -1263,10 +1263,9 @@ async def _capture_screenshot(tool_runtime: dict[str, Any]) -> GeminiToolResult:
 
         image = pyautogui.screenshot()
         w, h = image.width, image.height
-        # PNG for Telegram (full quality, user sees crisp image)
-        png_buf = io.BytesIO()
-        image.save(png_buf, format="PNG")
-        png_buf.seek(0)
+        from pocket_desk_agent.automation_utils import photo_bytes
+
+        png_buf = photo_bytes(image)
         # JPEG for Gemini inline — full resolution, no downscaling so coordinates are 1:1
         jpeg_buf = io.BytesIO()
         image.convert("RGB").save(jpeg_buf, format="JPEG", quality=70)
@@ -1294,9 +1293,9 @@ async def _capture_labeled_screenshot(user_id: int, tool_runtime: dict[str, Any]
 
     def _build() -> tuple[io.BytesIO, bytes, str, int]:
         labeled, targets = screen_labels.capture(user_id)
-        png_buf = io.BytesIO()
-        labeled.save(png_buf, format="PNG")
-        png_buf.seek(0)
+        from pocket_desk_agent.automation_utils import photo_bytes
+
+        png_buf = photo_bytes(labeled)
         jpeg_buf = io.BytesIO()
         labeled.save(jpeg_buf, format="JPEG", quality=70)
         return png_buf, jpeg_buf.getvalue(), screen_labels.describe(targets), len(targets)
@@ -1326,12 +1325,27 @@ async def _direct_mouse_action(
     amount: int = 3,
 ) -> GeminiToolResult:
     """Execute a direct mouse action (left-click / double-click / right-click / scroll) without approval."""
+    def _scroll(position: dict[str, int]) -> None:
+        import pyautogui
+
+        from pocket_desk_agent.automation_utils import wheel_delta
+
+        steps = wheel_delta(max(1, abs(amount)))
+        if direction in ("left", "right"):
+            # Windows has no sideways wheel in pyautogui: Shift turns it.
+            steps = steps if direction == "left" else -steps
+            pyautogui.keyDown("shift")
+            try:
+                pyautogui.scroll(steps, **position)
+            finally:
+                pyautogui.keyUp("shift")
+        else:
+            pyautogui.scroll(steps if direction == "up" else -steps, **position)
+
     # Scroll with no target position scrolls at the current cursor location
     if action == "scroll" and not text and x is None and y is None:
         def _do_positional_scroll() -> str:
-            import pyautogui
-            clicks = amount if direction in ("up", "right") else -amount
-            pyautogui.scroll(clicks)
+            _scroll({})
             return f"Scrolled {direction} {amount} ticks at current cursor position."
         try:
             msg = await asyncio.to_thread(_do_positional_scroll)
@@ -1372,8 +1386,7 @@ async def _direct_mouse_action(
             pyautogui.rightClick(cx, cy)
             return f"Right-clicked '{label}'."
         if action == "scroll":
-            clicks = amount if direction in ("up", "right") else -amount
-            pyautogui.scroll(clicks, x=cx, y=cy)
+            _scroll({"x": cx, "y": cy})
             return f"Scrolled {direction} {amount} ticks at ({cx}, {cy})."
         return f"Unknown action: {action}"
 
@@ -1392,15 +1405,14 @@ async def _find_text_on_screen(tool_runtime: dict[str, Any], search_text: str) -
 
     def _scan() -> tuple[list[Any], io.BytesIO]:
         import pyautogui
-        from pocket_desk_agent.automation_utils import annotate_screenshot_with_markers, find_text_in_image
+        from pocket_desk_agent.automation_utils import annotate_screenshot_with_markers, find_text_in_image, photo_bytes
 
         screenshot = pyautogui.screenshot()
         matches = find_text_in_image(screenshot, search_text)
         annotated_bytes = io.BytesIO()
         if matches:
             annotated = annotate_screenshot_with_markers(screenshot, matches)
-            annotated.save(annotated_bytes, format="PNG")
-            annotated_bytes.seek(0)
+            annotated_bytes = photo_bytes(annotated)
         return matches, annotated_bytes
 
     matches, image_bytes = await asyncio.to_thread(_scan)
@@ -1454,7 +1466,7 @@ def _list_open_windows(user_id: int) -> str:
     from pocket_desk_agent.handlers._shared import window_switch_options
     from pocket_desk_agent.window_utils import format_window_inventory, list_open_windows
 
-    windows = list_open_windows()
+    windows = list_open_windows()[:40]
     if not windows:
         return "No open application windows were found."
 

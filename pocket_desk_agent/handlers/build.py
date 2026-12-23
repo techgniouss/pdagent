@@ -6,7 +6,6 @@ import platform
 import subprocess
 import asyncio
 import time
-import io
 import json
 import uuid
 import requests

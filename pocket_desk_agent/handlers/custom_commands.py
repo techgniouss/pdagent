@@ -370,6 +370,7 @@ async def execute_custom_command(update: Update, context: ContextTypes.DEFAULT_T
         map_keys_to_pyautogui,
         press_key,
         send_hotkey,
+        wheel_delta,
         write_text,
     )
     
@@ -410,6 +411,11 @@ async def execute_custom_command(update: Update, context: ContextTypes.DEFAULT_T
                             
                         await update.message.reply_text(f"✅ Step {idx}/{len(actions)}: hotkey {args[0]}")
                     
+            elif action_type == "typetext":
+                if args:
+                    await asyncio.to_thread(write_text, pyautogui, args[0], interval=0.02)
+                    await update.message.reply_text(f"✅ Step {idx}/{len(actions)}: typed the text")
+
             elif action_type == "clipboard":
                 if args:
                     pyperclip.copy(args[0])
@@ -490,7 +496,7 @@ async def execute_custom_command(update: Update, context: ContextTypes.DEFAULT_T
                 
                 pyautogui.moveTo(target_x, target_y, duration=0.1)
                 pyautogui.click()  # Ensure chat pane takes window scroll focus
-                pyautogui.scroll(amount)
+                pyautogui.scroll(wheel_delta(amount))
                 await update.message.reply_text(f"✅ Step {idx}/{len(actions)}: scrollup {amount}")
                 
             elif action_type == "scrolldown":
@@ -506,7 +512,7 @@ async def execute_custom_command(update: Update, context: ContextTypes.DEFAULT_T
                 
                 pyautogui.moveTo(target_x, target_y, duration=0.1)
                 pyautogui.click()  # Ensure chat pane takes window scroll focus
-                pyautogui.scroll(-amount)
+                pyautogui.scroll(wheel_delta(-amount))
                 await update.message.reply_text(f"✅ Step {idx}/{len(actions)}: scrolldown {amount}")
             
             # Small delay between actions

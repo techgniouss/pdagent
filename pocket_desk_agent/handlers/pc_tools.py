@@ -357,7 +357,8 @@ def rename_or_move(user_id: int, source: str, destination: str, move: bool) -> s
 
     if not file_manager._is_safe_path(dest):
         return "That's outside your approved folders."
-    if dest.exists():
+    # "Photo.JPG" to "photo.jpg" is the same file to Windows, so not in the way.
+    if dest.exists() and not (dest.name != src.name and os.path.samefile(src, dest)):
         return f"{dest.name} already exists there."
     shutil.move(str(src), str(dest))
     return f"✅ {'Moved' if move else 'Renamed'} to {dest}"
@@ -514,7 +515,9 @@ def media_markup() -> InlineKeyboardMarkup:
 def press_media(key: str) -> None:
     import pyautogui
 
-    pyautogui.press(MEDIA_KEYS[key][1])
+    from pocket_desk_agent.automation_utils import press_key
+
+    press_key(pyautogui, MEDIA_KEYS[key][1])
 
 
 def lock_pc() -> str:

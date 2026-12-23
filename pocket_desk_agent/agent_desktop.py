@@ -26,6 +26,7 @@ import platform
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -38,6 +39,8 @@ _CMD_SHIM_TARGET = re.compile(r'"%~dp0\\+([^"]+\.exe)"', re.IGNORECASE)
 
 _cached_exe: Optional[Path] = None
 _cache_checked = False
+_checked_at = 0.0
+_LOOK_AGAIN_SECS = 60
 
 
 @dataclass
@@ -70,10 +73,12 @@ def _exe_from_cmd_shim(shim: Path) -> Optional[Path]:
 
 def find_executable() -> Optional[Path]:
     """Locate the agent-desktop binary, or None when it isn't installed/enabled."""
-    global _cached_exe, _cache_checked
-    if _cache_checked:
+    global _cached_exe
+    # A found copy is remembered; a missing one is looked for again after a
+    # minute, so installing it needs no restart of the bot.
+    if _cache_checked and (_cached_exe is not None or time.monotonic() - _checked_at < _LOOK_AGAIN_SECS):
         return _cached_exe
-    _cache_checked = True
+    _remember_check()
     _cached_exe = None
 
     if _enabled_setting() in {"0", "false", "no", "off"}:
@@ -98,6 +103,12 @@ def find_executable() -> Optional[Path]:
             cmd = path.with_suffix(".cmd")
             _cached_exe = _exe_from_cmd_shim(cmd) if cmd.is_file() else None
     return _cached_exe
+
+
+def _remember_check() -> None:
+    global _cache_checked, _checked_at
+    _cache_checked = True
+    _checked_at = time.monotonic()
 
 
 def reset_cache() -> None:

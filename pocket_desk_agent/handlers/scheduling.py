@@ -1012,6 +1012,10 @@ async def run_custom_actions(actions: Iterable) -> None:
                     else:
                         send_hotkey(pyautogui, *keys)
 
+        elif action.type == "typetext":
+            if action.args:
+                await asyncio.to_thread(typewrite_text, pyautogui, action.args[0], interval=0.02)
+
         elif action.type == "clipboard":
             if action.args:
                 pyperclip.copy(action.args[0])
@@ -1181,6 +1185,7 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
         import pyautogui
         from pocket_desk_agent.automation_utils import (
             find_text_in_image,
+            grab_region,
             map_keys_to_pyautogui,
             press_key,
             send_hotkey,
@@ -1205,7 +1210,7 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
                 "Screen watcher skipped because %s window bounds were invalid", scope
             )
             return True, None
-        screenshot = await asyncio.to_thread(pyautogui.screenshot, region=region)
+        screenshot = await asyncio.to_thread(grab_region, region)
 
     try:
         matches = await asyncio.to_thread(find_text_in_image, screenshot, search_text)
@@ -1239,8 +1244,9 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
 
         # The text was found inside the app's window, so the key must go to
         # that window — not to whatever the user happens to be working in.
-        if window is not None:
-            await _activate_window(window)
+        if window is not None and not await _activate_window(window):
+            logger.warning("Screen watcher: %s couldn't be brought to the front, so no key was sent", scope)
+            return True, None
 
         if len(keys) == 1:
             await asyncio.to_thread(press_key, pyautogui, keys[0])
@@ -1536,7 +1542,7 @@ async def _execute_permission_watch(
 
     try:
         import pyautogui
-        from pocket_desk_agent.automation_utils import find_text_in_image
+        from pocket_desk_agent.automation_utils import find_text_in_image, grab_region
     except ImportError as exc:
         return False, f"Missing dependency: {exc}"
 
@@ -1564,7 +1570,10 @@ async def _execute_permission_watch(
         return True, None
 
     previous_foreground = _foreground_handle()
-    await _activate_window(window)
+    if not await _activate_window(window):
+        # Another window is on top: its text would be read and clicked instead.
+        logger.warning("Permission watcher: %s couldn't be brought to the front", target)
+        return True, None
 
     region = _window_region(window)
     if not region:
@@ -1573,7 +1582,7 @@ async def _execute_permission_watch(
         )
         return True, None
 
-    screenshot = await asyncio.to_thread(pyautogui.screenshot, region=region)
+    screenshot = await asyncio.to_thread(grab_region, region)
     # OCR scores single words, so "Allow" also lands on the "allow" inside
     # Claude's "Always allow" button. Find those buttons once and drop any
     # label hit that falls inside one.
@@ -1696,8 +1705,8 @@ def _find_permission_target_window(target: str):
     return find_adapter_window(target)
 
 
-async def _activate_window(window) -> None:
-    await activate_adapter_window(window)
+async def _activate_window(window) -> bool:
+    return await activate_adapter_window(window)
 
 
 def _window_region(window) -> Optional[tuple[int, int, int, int]]:
@@ -1705,6 +1714,8 @@ def _window_region(window) -> Optional[tuple[int, int, int, int]]:
 
 
 def _scroll_active_window(pyautogui, amount: int) -> None:
+    from pocket_desk_agent.automation_utils import wheel_delta
+
     try:
         import pygetwindow as gw
 
@@ -1722,4 +1733,4 @@ def _scroll_active_window(pyautogui, amount: int) -> None:
 
     pyautogui.moveTo(target_x, target_y, duration=0.1)
     pyautogui.click()
-    pyautogui.scroll(amount)
+    pyautogui.scroll(wheel_delta(amount))

@@ -15,7 +15,7 @@ def test_force_close_fails_when_no_matching_processes(monkeypatch) -> None:
 
     monkeypatch.setattr(app_control.platform, "system", lambda: "Windows")
     monkeypatch.setattr(app_control, "_find_matching_process_ids", lambda _: [])
-    monkeypatch.setattr(app_control, "_find_matching_window_handles", lambda _: [101])
+    monkeypatch.setattr(app_control, "_find_matching_window_handles", lambda *_: [101])
     monkeypatch.setattr(
         app_control,
         "_terminate_process_ids",
@@ -59,7 +59,7 @@ def test_generic_first_word_does_not_match_system_processes(monkeypatch) -> None
 def test_bot_process_and_ancestors_are_never_matched(monkeypatch) -> None:
     procs = [
         _FakeProc(200, "python.exe", r"C:\Python\python.exe"),
-        _FakeProc(201, "python.exe", r"C:\Python\python.exe"),
+        _FakeProc(201, "tool.exe", r"C:\Tools\tool.exe"),
     ]
     monkeypatch.setattr(app_control.psutil, "process_iter", lambda attrs: iter(procs))
     monkeypatch.setattr(app_control, "_protected_process_ids", lambda: {200})
@@ -68,5 +68,5 @@ def test_bot_process_and_ancestors_are_never_matched(monkeypatch) -> None:
     # "python" is generic -> dropped, so nothing matches at all.
     assert app_control._find_matching_process_ids(entry) == []
 
-    entry = _entry("Python Tool", ["python.exe"])
+    entry = _entry("Python Tool", ["tool.exe"])
     assert app_control._find_matching_process_ids(entry) == [201]

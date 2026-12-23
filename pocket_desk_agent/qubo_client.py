@@ -72,6 +72,21 @@ class DeviceInfo:
     handle_name: str
 
 
+async def _close_client(client: Any) -> None:
+    """Stop an MQTT client. It waits for its thread, so not on the bot's own loop."""
+    if client is None:
+        return
+
+    def close() -> None:
+        try:
+            client.disconnect()
+            client.loop_stop()
+        except Exception:
+            pass
+
+    await asyncio.to_thread(close)
+
+
 class QuboClient:
     """Async Qubo smart plug client.
 
@@ -480,12 +495,7 @@ class QuboClient:
             self._mqtt_ready.clear()
             self.available = False
 
-            if old:
-                try:
-                    old.loop_stop()
-                    old.disconnect()
-                except Exception:
-                    pass
+            await _close_client(old)
 
             client = mqtt.Client(
                 callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
@@ -508,11 +518,7 @@ class QuboClient:
             try:
                 await asyncio.wait_for(self._mqtt_ready.wait(), timeout=15)
             except asyncio.TimeoutError as exc:
-                try:
-                    client.loop_stop()
-                    client.disconnect()
-                except Exception:
-                    pass
+                await _close_client(client)
                 self._mqtt = None
                 raise RuntimeError(
                     "Timed out connecting to Qubo MQTT (TCP 8883)"
@@ -528,12 +534,7 @@ class QuboClient:
             if self._mqtt_ready:
                 self._mqtt_ready.clear()
             self.available = False
-            if old:
-                try:
-                    old.loop_stop()
-                    old.disconnect()
-                except Exception:
-                    pass
+            await _close_client(old)
 
     async def _maintenance_loop(self) -> None:
         """Background loop that keeps tokens fresh and MQTT connected."""

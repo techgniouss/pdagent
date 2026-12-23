@@ -313,14 +313,15 @@ def _discover_start_menu_entries() -> list[DesktopAppEntry]:
             )
             if not resolved_target or not is_safe_launch_target(resolved_target):
                 continue
-            normalized_target = resolved_target.lower()
-            if normalized_target in seen_targets:
-                continue
-            seen_targets.add(normalized_target)
-
             stem = candidate.stem.strip()
             if not stem:
                 continue
+            # One program can have several entries (the apps installed from
+            # Chrome all start chrome_proxy.exe), so the name counts too.
+            identity = f"{stem}|{resolved_target}".lower()
+            if identity in seen_targets:
+                continue
+            seen_targets.add(identity)
             aliases = [stem]
             entries.append(
                 DesktopAppEntry(
@@ -329,7 +330,7 @@ def _discover_start_menu_entries() -> list[DesktopAppEntry]:
                     aliases=aliases,
                     launch_target=target,
                     launch_type=candidate.suffix.lower().lstrip("."),
-                    process_hints=_derive_process_hints(stem),
+                    process_hints=_derive_process_hints(stem, resolved_target),
                     source="start_menu",
                 )
             )
@@ -337,16 +338,14 @@ def _discover_start_menu_entries() -> list[DesktopAppEntry]:
     return entries
 
 
-def _derive_process_hints(name: str) -> list[str]:
-    """Return a few simple process-name hints for close matching."""
-    normalized = normalize_app_name(name)
-    if not normalized:
-        return []
-    collapsed = normalized.replace(" ", "")
-    hints = [collapsed]
-    first_word = normalized.split(" ", 1)[0]
-    if first_word and first_word not in hints:
-        hints.append(first_word)
+def _derive_process_hints(name: str, target: str = "") -> list[str]:
+    """The program names an app may run as: its own exe (Word is WINWORD), and its name."""
+    hints = []
+    if target.lower().endswith(".exe"):
+        hints.append(target.replace("/", "\\").rsplit("\\", 1)[-1][:-4])
+    collapsed = normalize_app_name(name).replace(" ", "")
+    if collapsed:
+        hints.append(collapsed)
     return hints
 
 

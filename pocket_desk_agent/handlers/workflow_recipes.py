@@ -10,7 +10,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from pocket_desk_agent.async_utils import reply_long_text, spawn_background_task
-from pocket_desk_agent.automation_utils import find_text_in_image, validate_command_name
+from pocket_desk_agent.automation_utils import find_text_in_image, grab_region, validate_command_name
 from pocket_desk_agent.command_registry import get_registry
 from pocket_desk_agent.desktop_adapters import (
     activate_adapter_window,
@@ -459,7 +459,7 @@ async def _wait_for_text(
                 await activate_adapter_window(window)
                 region = window_region(window)
                 if region:
-                    image = await asyncio.to_thread(pyautogui.screenshot, region=region)
+                    image = await asyncio.to_thread(grab_region, region)
 
         if image is not None:
             matches = await asyncio.to_thread(find_text_in_image, image, search_text)

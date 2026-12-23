@@ -142,19 +142,19 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         from pocket_desk_agent.app_catalog import get_app_entry_by_id
         from pocket_desk_agent.app_control import close_desktop_app, launch_desktop_app
 
-        entry = get_app_entry_by_id(app_id)
+        entry = await asyncio.to_thread(get_app_entry_by_id, app_id)
         if not entry:
             await query.edit_message_text("That app could not be found anymore. Please search again.")
             return
 
         if action == "open":
-            success, message = launch_desktop_app(entry)
+            success, message = await asyncio.to_thread(launch_desktop_app, entry)
             await query.edit_message_text(message)
             if success:
                 app_selection_options.pop(user_id, None)
             return
 
-        close_result = close_desktop_app(entry, force=False)
+        close_result = await asyncio.to_thread(close_desktop_app, entry, force=False)
         if close_result.requires_force:
             app_selection_options.pop(user_id, None)
             from pocket_desk_agent.handlers.system import offer_force_close
@@ -182,12 +182,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         from pocket_desk_agent.app_catalog import get_app_entry_by_id
         from pocket_desk_agent.app_control import close_desktop_app
 
-        entry = get_app_entry_by_id(app_id)
+        entry = await asyncio.to_thread(get_app_entry_by_id, app_id)
         if not entry:
             await query.edit_message_text("That app could not be found anymore. Run /closeapp again.")
             return
 
-        result = close_desktop_app(entry, force=True)
+        result = await asyncio.to_thread(close_desktop_app, entry, force=True)
         app_forceclose_options.pop(user_id, None)
         await query.edit_message_text(result.message)
         return

@@ -3,7 +3,6 @@
 import logging
 import os
 import platform
-import io
 import asyncio
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
@@ -14,6 +13,7 @@ from pocket_desk_agent.handlers._shared import (
 
 logger = logging.getLogger(__name__)
 
+_CAPTION_LIST_CHARS = 700  # a caption takes 1024 characters
 _SMARTCLICK_MAX_CHOICES = 20
 
 async def clicktext_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -100,6 +100,7 @@ async def findtext_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         from pocket_desk_agent.automation_utils import (
             annotate_screenshot_with_markers,
             find_text_in_image,
+            photo_bytes,
         )
         
         # Check if pytesseract is available
@@ -159,9 +160,7 @@ async def findtext_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 annotate_screenshot_with_markers, screenshot, matches
             )
 
-            img_byte_arr = io.BytesIO()
-            annotated_screenshot.save(img_byte_arr, format='PNG')
-            img_byte_arr.seek(0)
+            img_byte_arr = photo_bytes(annotated_screenshot)
             
             match_list = "\n".join(
                 [
@@ -170,6 +169,8 @@ async def findtext_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ]
             )
             
+            if len(match_list) > _CAPTION_LIST_CHARS:
+                match_list = match_list[:_CAPTION_LIST_CHARS].rsplit("\n", 1)[0] + "\n…"
             await context.bot.send_photo(
                 chat_id=update.effective_chat.id,
                 photo=img_byte_arr,
@@ -215,12 +216,17 @@ async def smartclick_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     
     search_text = " ".join(context.args)
-    
+
+    # While recording nothing is clicked, and the text may not be there yet.
+    if record_action_if_active(user_id, "smartclick", [search_text]):
+        await update.message.reply_text(f"\U0001f4dd Recorded: /smartclick {search_text}")
+        return
+
     await update.message.reply_text(f"🔍 Searching for '{search_text}'...")
     
     try:
         import pyautogui
-        from pocket_desk_agent.automation_utils import find_text_in_image, annotate_screenshot_with_markers
+        from pocket_desk_agent.automation_utils import annotate_screenshot_with_markers, find_text_in_image, photo_bytes
         
         # Check if pytesseract is available
         try:
@@ -281,14 +287,8 @@ async def smartclick_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
             logger.info(f"No matches found for '{search_text}'")
             
         elif len(matches) == 1:
-            # Single match — recording check FIRST, then click
+            # Single match
             match = matches[0]
-
-            user_id = update.effective_user.id
-            if record_action_if_active(user_id, "smartclick", [search_text]):
-                await update.message.reply_text(f"\U0001f4dd Recorded: `/smartclick {search_text}`", parse_mode="Markdown")
-                return
-
             pyautogui.click(match.x, match.y)
             await update.message.reply_text(
                 f"\u2705 Clicked '{match.text}' at ({match.x}, {match.y})"
@@ -330,9 +330,7 @@ async def smartclick_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
             reply_markup = InlineKeyboardMarkup(keyboard)
             
             # Save screenshot to bytes
-            img_byte_arr = io.BytesIO()
-            annotated_screenshot.save(img_byte_arr, format='PNG')
-            img_byte_arr.seek(0)
+            img_byte_arr = photo_bytes(annotated_screenshot)
             
             # Build match list for caption
             match_list = "\n".join([
@@ -340,6 +338,8 @@ async def smartclick_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 for idx, m in enumerate(matches[:20], start=1)
             ])
             
+            if len(match_list) > _CAPTION_LIST_CHARS:
+                match_list = match_list[:_CAPTION_LIST_CHARS].rsplit("\n", 1)[0] + "\n…"
             caption = (
                 f"✅ Found {len(matches)} match(es) for '{search_text}':\n\n"
                 f"{match_list}\n\n"
@@ -520,6 +520,7 @@ async def scrollup_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         import pyautogui
         import pygetwindow as gw
+        from pocket_desk_agent.automation_utils import wheel_delta
         
         # Prefer the active window bounds (e.g. split screen)
         # We target the middle-right end (90% width, 50% height) to explicitly hit the Chat sidebar
@@ -535,7 +536,7 @@ async def scrollup_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pyautogui.click()  # Gain focus on the chat pane before scrolling
         
         # Positive value means scroll up
-        pyautogui.scroll(amount)
+        pyautogui.scroll(wheel_delta(amount))
         await update.message.reply_text(f"✅ Scrolled up by {amount} clicks")
         logger.info(f"User {user_id} scrolled up {amount}")
     except Exception as e:
@@ -564,6 +565,7 @@ async def scrolldown_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     try:
         import pyautogui
         import pygetwindow as gw
+        from pocket_desk_agent.automation_utils import wheel_delta
         
         # Prefer the active window bounds (e.g. split screen)
         # We target the middle-right end (90% width, 50% height) to explicitly hit the Chat sidebar
@@ -579,7 +581,7 @@ async def scrolldown_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         pyautogui.click()  # Gain focus on the chat pane before scrolling
         
         # Negative value means scroll down
-        pyautogui.scroll(-amount)
+        pyautogui.scroll(wheel_delta(-amount))
         await update.message.reply_text(f"✅ Scrolled down by {amount} clicks")
         logger.info(f"User {user_id} scrolled down {amount}")
     except Exception as e:

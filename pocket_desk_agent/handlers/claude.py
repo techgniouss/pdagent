@@ -3,10 +3,10 @@
 import logging
 import os
 import platform
+import re
 import subprocess
 import asyncio
 import time
-import io
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -35,7 +35,7 @@ def _load_win_deps():
     gw = _gw
     ImageGrab = _ig
 
-from pocket_desk_agent.window_utils import NON_APP_TITLE_MARKERS
+from pocket_desk_agent.window_utils import NON_APP_TITLE_MARKERS, bring_window_to_front, window_is_from
 
 logger = logging.getLogger(__name__)
 
@@ -180,7 +180,8 @@ def pick_claude_window_title(titles) -> str | None:
     """
     candidates = [
         title for title in titles
-        if title and title.strip().lower().startswith("claude")
+        # "Claude", "Claude (Beta)", "Claude - a chat", but not "CLAUDE.md - Notepad".
+        if title and re.match(r"claude(?![\w.])", title.strip(), re.IGNORECASE)
         and not any(marker in title.lower() for marker in _NON_CLAUDE_TITLE_MARKERS)
     ]
     for title in candidates:
@@ -200,23 +201,19 @@ def find_claude_window():
         chosen_title = pick_claude_window_title(gw.getAllTitles())
         if chosen_title is not None:
             # getWindowsWithTitle matches by substring, so re-check equality.
-            matching = [w for w in gw.getWindowsWithTitle(chosen_title) if w.title == chosen_title]
+            matching = [
+                w for w in gw.getWindowsWithTitle(chosen_title)
+                if w.title == chosen_title and window_is_from(w, "claude")
+            ]
             if matching:
                 window = matching[0]
                 logger.info(f"Found Claude window with title: {chosen_title}")
 
         if window:
-            # Check if window is minimized and restore it
-            if window.isMinimized:
-                logger.info("Claude window is minimized, restoring...")
-                window.restore()
-                time.sleep(0.5)  # Wait for window to restore
-            
-            # Make sure window is visible and active
-            if not window.isActive:
-                window.activate()
-                time.sleep(0.3)
-            
+            # The window is the answer even when Windows won't bring it forward;
+            # whoever types into it checks again that it's in front.
+            if window.isMinimized or not window.isActive:
+                bring_window_to_front(window)
             return window
         
         return None
@@ -227,16 +224,7 @@ def find_claude_window():
 
 def _bring_to_front(window) -> bool:
     """Restore a minimized Claude window and activate it. Returns success."""
-    try:
-        if window.isMinimized:
-            window.restore()
-            time.sleep(0.5)
-        window.activate()
-        time.sleep(0.3)
-        return True
-    except Exception as e:
-        logger.error(f"Error restoring/activating window: {e}")
-        return False
+    return bring_window_to_front(window)
 
 
 def open_claude_in_front():
@@ -265,23 +253,14 @@ def capture_claude_screenshot():
         if not window:
             return None
         
-        # Activate and bring to front
-        window.activate()
+        if not bring_window_to_front(window):
+            logger.warning("Claude couldn't be brought to the front for its screenshot")
+            return None
         time.sleep(0.5)
-        
-        # Get window position and size
-        left, top, width, height = window.left, window.top, window.width, window.height
-        
-        # Take screenshot using PIL
-        from PIL import ImageGrab
-        screenshot = ImageGrab.grab(bbox=(left, top, left + width, top + height))
-        
-        # Convert to bytes
-        img_byte_arr = io.BytesIO()
-        screenshot.save(img_byte_arr, format='PNG')
-        img_byte_arr.seek(0)
-        
-        return img_byte_arr
+
+        from pocket_desk_agent.automation_utils import grab_region, photo_bytes
+
+        return photo_bytes(grab_region((window.left, window.top, window.width, window.height)))
     except Exception as e:
         logger.error(f"Error capturing screenshot: {e}")
         return None
@@ -586,8 +565,10 @@ def send_prompt_to_claude(window, prompt: str, *, submit: bool = True) -> None:
     _require_foreground(window)
     pyperclip.copy(prompt)
     time.sleep(0.3)
-    pyautogui.hotkey("ctrl", "v")
+    from pocket_desk_agent.automation_utils import press_key, send_hotkey
+
+    send_hotkey(pyautogui, "ctrl", "v")
     time.sleep(0.6)
     if submit:
-        pyautogui.press("enter")
+        press_key(pyautogui, "enter")
         time.sleep(0.3)

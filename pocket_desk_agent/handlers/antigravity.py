@@ -16,7 +16,7 @@ from pocket_desk_agent.handlers._shared import (
     folder_lists,
 )
 from pocket_desk_agent.config import Config
-from pocket_desk_agent.window_utils import title_looks_like_browser_or_terminal
+from pocket_desk_agent.window_utils import title_looks_like_browser_or_terminal, window_is_from
 
 # Lazy-loaded on first call to _load_win_deps() to avoid ~15 MB at startup.
 Application = None
@@ -140,7 +140,11 @@ def _find_vscode_window():
 
         for window in _gw.getAllWindows():
             try:
-                if "visual studio code" in window.title.lower() and window.visible:
+                if (
+                    "visual studio code" in window.title.lower() and window.visible
+                    and not title_looks_like_browser_or_terminal(window.title)
+                    and window_is_from(window, "code", "vscodium")
+                ):
                     return window
             except Exception:
                 continue
@@ -172,17 +176,19 @@ def _run_vscode_palette_command(command_text: str) -> tuple[bool, str]:
     time.sleep(0.8)
     if not _window_is_foreground(vscode_window):
         return False, "Could not bring VS Code to the foreground; nothing was typed."
-    pyautogui.hotkey('ctrl', 'shift', 'p')
+    from pocket_desk_agent.automation_utils import press_key, send_hotkey, write_text
+
+    send_hotkey(pyautogui, "ctrl", "shift", "p")
     time.sleep(0.7)
-    pyautogui.hotkey('ctrl', 'a')
+    send_hotkey(pyautogui, "ctrl", "a")
     time.sleep(0.2)
     # Ctrl+A also selects the palette's ">" prefix, and typing over it turns
     # the palette into Quick Open (file search). Type the prefix back.
-    pyautogui.write(">" + command_text, interval=0.04)
+    write_text(pyautogui, ">" + command_text, interval=0.04)
     time.sleep(0.5)
     if not _window_is_foreground(vscode_window):
         return False, "VS Code lost focus before the command could run; press Esc in VS Code."
-    pyautogui.press('enter')
+    press_key(pyautogui, "enter")
     time.sleep(0.5)
 
     return True, ""
@@ -369,15 +375,17 @@ def _paste_into_focused_window(window, text: str) -> bool:
     import pyautogui
     import pyperclip
 
+    from pocket_desk_agent.automation_utils import press_key, send_hotkey
+
     if not _window_is_foreground(window):
         return False
     pyperclip.copy(text)
     time.sleep(0.2)
-    pyautogui.hotkey("ctrl", "v")
+    send_hotkey(pyautogui, "ctrl", "v")
     time.sleep(0.4)
     if not _window_is_foreground(window):
         return False
-    pyautogui.press("enter")
+    press_key(pyautogui, "enter")
     return True
 
 
@@ -477,7 +485,9 @@ def find_antigravity_window():
         # Prefer the exact "Antigravity" title, then the first remaining candidate.
         candidates.sort(key=lambda title: title.strip() != "Antigravity")
         for title in candidates:
-            matching = [w for w in gw.getWindowsWithTitle(title) if w.title == title]
+            matching = [
+                w for w in gw.getWindowsWithTitle(title) if w.title == title and window_is_from(w, "antigravity")
+            ]
             if matching:
                 return matching[0]
         return None

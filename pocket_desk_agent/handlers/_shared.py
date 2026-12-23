@@ -203,6 +203,20 @@ def get_media_group_file_ids(user_id: int, media_group_id: Optional[str]) -> lis
         return []
     return [str(item.get("file_id", "")).strip() for item in group.get("items", []) if item.get("file_id")]
 
+def raw_argument_text(message, args: list, skip: int = 0) -> str:
+    """The words after a command as they were typed, with their line breaks.
+
+    ``skip`` leaves out that many words at the start. Falls back to the
+    split words when the message isn't where ``args`` came from.
+    """
+    text = getattr(message, "text", None) or ""
+    for candidate in (text, (text.split(None, 1) + [""])[1] if text.split() else ""):
+        if candidate.split() == list(args):
+            parts = candidate.split(None, skip) if skip else [candidate.strip()]
+            return parts[-1] if len(parts) > skip else ""
+    return " ".join(args[skip:])
+
+
 async def report_error(update: Update, context: ContextTypes.DEFAULT_TYPE, label: str, exc: BaseException) -> None:
     """Tell the user that ``label`` failed. Never raises."""
     chat_id = None

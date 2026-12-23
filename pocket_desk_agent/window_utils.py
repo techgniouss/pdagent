@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import platform
+import time
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
@@ -152,6 +153,51 @@ def foreground_window_handle() -> Optional[int]:
     except Exception:
         return None
     return int(handle) if handle else None
+
+
+def window_process_name(handle: Optional[int]) -> str:
+    """The program a window belongs to ("claude", "code"), or "" when unknown."""
+    if platform.system() != "Windows" or not handle:
+        return ""
+    try:
+        import psutil
+        from ctypes import wintypes
+
+        pid = wintypes.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(pid))
+        return psutil.Process(pid.value).name().lower().removesuffix(".exe") if pid.value else ""
+    except Exception:
+        return ""
+
+
+def window_is_from(window: object, *programs: str) -> bool:
+    """False when the window is known to belong to a program other than ``programs``.
+
+    A title alone can mislead: "CLAUDE.md - Notepad" starts like Claude.
+    """
+    name = window_process_name(_window_handle(window))
+    return not name or any(name == program or name.startswith(program + " ") for program in programs)
+
+
+def bring_window_to_front(window: object) -> bool:
+    """Restore a window and give it the focus. True only when it really is in front."""
+    handle = _window_handle(window)
+    if handle is not None and platform.system() == "Windows":
+        try:
+            return activate_window(handle)
+        except Exception as exc:
+            logger.warning("Couldn't bring a window to the front: %s", exc)
+            return False
+    try:
+        if getattr(window, "isMinimized", False):
+            window.restore()
+            time.sleep(0.4)
+        window.activate()
+        time.sleep(0.3)
+        return True
+    except Exception as exc:
+        logger.warning("Couldn't bring a window to the front: %s", exc)
+        return False
 
 
 def _window_handle(window: object) -> Optional[int]:
