@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +33,10 @@ END_OF_LIFE = {"error": (
 @pytest.fixture
 def nvidia(bot, monkeypatch):  # noqa: F811
     monkeypatch.setattr(Config, "NVIDIA_API_KEY", "nvapi-test")
+    for name in ("NVIDIA_MODEL", "NVIDIA_VISION_MODEL"):  # another test may have left one
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+        monkeypatch.setattr(Config, name, model_state.DEFAULTS[name])
     bot.lists["nvidia"] = _names(*NVIDIA_LIST)
     bot.answers = {model_state.DEFAULTS["NVIDIA_MODEL"]: END_OF_LIFE}
     return bot
@@ -346,11 +351,11 @@ def late(monkeypatch):
 
 
 async def _until(condition) -> None:
-    for _ in range(500):
-        if condition():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("it never happened")
+    # By the clock: on Windows a very short sleep can end at once.
+    end = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < end, "it never happened"
+        await asyncio.sleep(0.02)
 
 
 def _callbacks(markup):
