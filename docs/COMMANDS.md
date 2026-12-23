@@ -57,7 +57,7 @@ You do not need a slash command to talk to the AI.
 
 - **Text**: Send any message directly to chat with Gemini.
 - **Vision**: Attach a photo or image document and ask a question — Gemini will analyze the image.
-- **Agentic Automation**: Gemini is equipped with tool-calling capabilities to actively browse files, capture screenshots, and automate UI tasks (clicking, typing, opening apps, scheduling actions) on your host PC via natural language. All destructive or system-altering actions require explicit human-in-the-loop approval via inline confirmation buttons.
+- **Agentic Automation**: Gemini is equipped with tool-calling capabilities to actively browse files, capture screenshots, and automate UI tasks (clicking, typing, opening apps, scheduling actions) on your host PC via natural language. Typing, opening or closing apps, changing files and system actions wait for your tap on a confirmation button; clicks and scrolling on the screen happen as you ask.
 
 ---
 

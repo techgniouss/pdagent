@@ -70,7 +70,7 @@ You start a coding agent on your PC, walk away, and it stops to ask "may I run t
 - **Build and fetch Android APKs** from React Native and Gradle projects.
 
 ### Optional extras
-- **AI chat and computer use:** chat, image analysis and natural-language PC control, with a confirmation button before anything changes. Use Gemini, NVIDIA, OpenAI, Claude, OpenRouter or your own model (Ollama, LM Studio and others), set up from Telegram with `/aimodel`, and pick the order they're tried in.
+- **AI chat and computer use:** chat, image analysis and natural-language PC control, with a confirmation button before it types, opens or closes apps, or changes files. Clicks and scrolling on the screen happen as you ask. Use Gemini, NVIDIA, OpenAI, Claude, OpenRouter or your own model (Ollama, LM Studio and others), set up from Telegram with `/aimodel`, and pick the order they're tried in.
 - **Battery care** with a Qubo smart plug, and **auto-update** with `/update`, which tells you what's new.
 
 ## Screenshots

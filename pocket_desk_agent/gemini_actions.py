@@ -953,11 +953,14 @@ async def dispatch_gemini_tool(
         )
 
     if func_name == "click_coordinates":
+        x, y = _opt_int(args.get("x")), _opt_int(args.get("y"))
+        if x is None or y is None:
+            return GeminiToolResult(False, "Both x and y are needed, as numbers.")
         return await _queue_confirmation(
             user_id=user_id,
             action_type=func_name,
-            args={"x": _opt_int(args.get("x")) or 0, "y": _opt_int(args.get("y")) or 0},
-            summary=f"click screen coordinates ({_opt_int(args.get('x')) or 0}, {_opt_int(args.get('y')) or 0})",
+            args={"x": x, "y": y},
+            summary=f"click screen coordinates ({x}, {y})",
             tool_runtime=tool_runtime,
         )
 
@@ -1113,11 +1116,14 @@ async def dispatch_gemini_tool(
         invalid_time = _check_schedule_time(execute_at)
         if invalid_time is not None:
             return invalid_time
+        steps, problem = _check_scheduled_actions(actions)
+        if problem:
+            return GeminiToolResult(False, problem)
         return await _queue_confirmation(
             user_id=user_id,
             action_type=func_name,
-            args={"execute_at": execute_at, "name": name, "actions": actions},
-            summary=_summarize_scheduled_sequence(execute_at, name, actions),
+            args={"execute_at": execute_at, "name": name, "actions": steps},
+            summary=_summarize_scheduled_sequence(execute_at, name, steps),
             tool_runtime=tool_runtime,
         )
 
@@ -1783,9 +1789,10 @@ async def _execute_confirmed_action(pending: PendingGeminiAction, bot: Any) -> G
         if not execute_at:
             return GeminiToolResult(False, "Invalid schedule time. Use HH:MM or YYYY-MM-DD HH:MM.")
 
-        actions = _coerce_scheduled_actions(args.get("actions", []))
-        if not actions:
-            return GeminiToolResult(False, "No valid schedulable actions were provided.")
+        steps, problem = _check_scheduled_actions(args.get("actions", []))
+        if problem:
+            return GeminiToolResult(False, problem)
+        actions = [CommandAction(type=step["type"], args=step["args"]) for step in steps]
 
         name = str(args.get("name", "")).strip() or f"gemini_schedule_{int(time.time())}"
         registry = get_registry()
@@ -1837,24 +1844,28 @@ def _check_schedule_time(time_str: str) -> Optional[GeminiToolResult]:
     return None
 
 
-def _coerce_scheduled_actions(raw_actions: Any) -> list[CommandAction]:
-    """Validate and normalize scheduled automation actions."""
-    if not isinstance(raw_actions, list):
-        return []
+def _check_scheduled_actions(raw_actions: Any) -> tuple[list[dict[str, Any]], str]:
+    """(the steps to schedule, what's wrong with them or "").
 
-    actions: list[CommandAction] = []
-    for raw_action in raw_actions:
-        if not isinstance(raw_action, dict):
-            continue
-        action_type = str(raw_action.get("type", "")).strip().lower()
-        if action_type not in _SCHEDULABLE_ACTIONS:
-            continue
-        raw_args = raw_action.get("args", [])
-        if not isinstance(raw_args, list):
-            continue
-        args = [str(item) for item in raw_args]
-        actions.append(CommandAction(type=action_type, args=args))
-    return actions
+    One bad step refuses the whole sequence: leaving it out would run something
+    else than what was asked, at a time nobody is watching.
+    """
+    if not isinstance(raw_actions, list) or not raw_actions:
+        return [], "Give at least one step to schedule."
+    steps: list[dict[str, Any]] = []
+    for number, raw in enumerate(raw_actions, start=1):
+        kind = str(raw.get("type", "")).strip().lower() if isinstance(raw, dict) else ""
+        if kind not in _SCHEDULABLE_ACTIONS:
+            return [], (
+                f"Step {number} ({kind or 'no type'}) can't be scheduled, so nothing was. "
+                f"Use only: {', '.join(sorted(_SCHEDULABLE_ACTIONS))}."
+            )
+        given = raw.get("args", [])
+        values = [str(item) for item in given] if isinstance(given, list) else [str(given)]
+        if kind != "pasteenter" and not any(value.strip() for value in values):
+            return [], f"Step {number} ({kind}) needs its text or keys in args, so nothing was scheduled."
+        steps.append({"type": kind, "args": values})
+    return steps, ""
 
 
 async def _run_handler_action(
@@ -1937,11 +1948,16 @@ def _summarize_file_action(func_name: str, args: dict[str, Any]) -> str:
     return f"create the directory '{path}'"
 
 
-def _summarize_scheduled_sequence(execute_at: str, name: str, actions: Any) -> str:
-    """Build a compact confirmation summary for a scheduled action list."""
-    count = len(actions) if isinstance(actions, list) else 0
+def _summarize_scheduled_sequence(execute_at: str, name: str, actions: list[dict[str, Any]]) -> str:
+    """Every step that will run: the user is approving what happens later, unattended."""
     label = name or "desktop sequence"
-    return f"schedule '{label}' for {execute_at} with {count} action(s)"
+    shown = [
+        f"{number}. {step['type']} {_shorten(' '.join(step['args']), 120) if step['args'] else ''}".rstrip()
+        for number, step in enumerate(actions[:20], start=1)
+    ]
+    if len(actions) > len(shown):
+        shown.append(f"…and {len(actions) - len(shown)} more")
+    return f"schedule '{label}' for {execute_at} with these steps:\n" + "\n".join(shown)
 
 
 def _shorten(text: str, limit: int = _MAX_TEXT_PREVIEW) -> str:

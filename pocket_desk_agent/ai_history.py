@@ -14,6 +14,42 @@ import json
 from typing import Any
 
 
+def image_mime(data: bytes) -> str:
+    """The picture's real type; Claude refuses one that is labelled wrong."""
+    if data.startswith(b"\x89PNG"):
+        return "image/png"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[4:12] in (b"ftypheic", b"ftypheix", b"ftypmif1"):
+        return "image/heic"
+    return "image/jpeg"
+
+
+def as_arguments(value: Any) -> dict[str, Any]:
+    """A tool call's arguments as an object, whatever the model sent.
+
+    Models now and then send a list, a word or broken JSON; every provider
+    refuses such a call when it comes back in the conversation.
+    """
+    if isinstance(value, str):
+        try:
+            value = json.loads(value or "{}")
+        except ValueError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def message_text(content: Any) -> str:
+    """An answer's text; some servers send it as a list of parts."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    return ""
+
+
 def gemini_tools_to_openai(function_declarations: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Wrap Gemini functionDeclarations as OpenAI-style `tools`."""
     return [
@@ -136,7 +172,7 @@ def gemini_history_to_openai(
                                 "type": "function",
                                 "function": {
                                     "name": fc.get("name", ""),
-                                    "arguments": json.dumps(fc.get("args") or {}),
+                                    "arguments": json.dumps(as_arguments(fc.get("args"))),
                                 },
                             }
                         )
@@ -159,16 +195,12 @@ def gemini_history_to_openai(
 def openai_message_to_gemini_parts(message: dict[str, Any]) -> list[dict[str, Any]]:
     """Convert one OpenAI assistant message (text and/or tool_calls) to Gemini parts."""
     parts: list[dict[str, Any]] = []
-    content = message.get("content")
-    if isinstance(content, str) and content:
+    content = message_text(message.get("content"))
+    if content.strip():  # Claude refuses a text that is only spaces
         parts.append({"text": content})
 
     for tool_call in message.get("tool_calls") or []:
         function = tool_call.get("function", {}) or {}
-        try:
-            args = json.loads(function.get("arguments") or "{}")
-        except (ValueError, TypeError):
-            args = {}
-        parts.append({"functionCall": {"name": function.get("name", ""), "args": args}})
+        parts.append({"functionCall": {"name": function.get("name", ""), "args": as_arguments(function.get("arguments"))}})
 
     return parts

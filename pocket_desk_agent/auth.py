@@ -78,6 +78,14 @@ class AntigravityAuth:
         self.user_oauth_instances[user_id] = instance
         return instance
 
+    def new_sign_in(self, user_id: int, auth_mode: str) -> OAuthInstance:
+        """An OAuth instance for one sign-in attempt; the current sign-in stays until it works."""
+        return self._build_oauth_instance(user_id, auth_mode)
+
+    def use_sign_in(self, user_id: int, oauth: OAuthInstance) -> None:
+        """Make a sign-in that just worked the user's own."""
+        self.user_oauth_instances[user_id] = oauth
+
     @staticmethod
     def _token_mtime(oauth: OAuthInstance) -> float:
         """Return the saved-token file mtime, or 0 when unavailable."""
@@ -115,6 +123,9 @@ class AntigravityAuth:
 
     def get_auth_mode(self, user_id: int, fallback: Optional[str] = None) -> str:
         """Return the active auth mode for a user."""
+        if Config.GEMINI_AUTH_MODE == AUTH_MODE_APIKEY:
+            # An old Google sign-in left on the PC must not take over from the key.
+            return AUTH_MODE_APIKEY
         existing = self.user_oauth_instances.get(user_id)
         if isinstance(existing, GeminiCLIOAuth):
             return AUTH_MODE_GEMINI_CLI
@@ -154,7 +165,10 @@ class AntigravityAuth:
             return True
 
         for mode in (AUTH_MODE_ANTIGRAVITY, AUTH_MODE_GEMINI_CLI):
-            tokens = self._build_oauth_instance(user_id, mode).storage.load_tokens()
+            instance = self._build_oauth_instance(user_id, mode)
+            if isinstance(instance, GeminiCLIOAuth) and instance._may_use_cli_login():
+                return True
+            tokens = instance.storage.load_tokens()
             if tokens and (tokens.get("refresh_token") or tokens.get("access_token")):
                 return True
         return False

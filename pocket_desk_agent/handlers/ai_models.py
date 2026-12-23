@@ -243,8 +243,10 @@ async def aimodel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         model = rest[1] if len(rest) > 1 else None
         key = rest[2] if len(rest) > 2 else None
+        if key is None and providers.normalize_base_url(address) != providers.settings("local")["base_url"].rstrip("/"):
+            key = ""  # the saved key belongs to the old server; never hand it to another one
         if model is None:
-            names, list_error = await asyncio.to_thread(providers.list_models, address, key or "")
+            names, list_error = await asyncio.to_thread(providers.list_models, address, providers.settings("local")["api_key"] if key is None else key)
             if list_error:
                 await update.message.reply_text(f"❌ {list_error}. Check that the server is running, then try again.")
                 return

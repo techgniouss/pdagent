@@ -15,6 +15,7 @@ from pocket_desk_agent.gemini_cli_auth import GeminiCLIOAuth
 from pocket_desk_agent.gemini_actions import get_gemini_action_tools
 from pocket_desk_agent.ai_tool_loop import ALLOWED_TOOLS as _ALLOWED_TOOLS
 from pocket_desk_agent.ai_errors import explain
+from pocket_desk_agent.ai_history import image_mime
 from pocket_desk_agent.ai_rate_limit import ProviderLimiter, retry_after_seconds, wait_text
 from pocket_desk_agent.ai_tool_loop import (
     READ_ONLY_TOOLS,
@@ -767,6 +768,31 @@ class GeminiClient:
                 exc,
             )
 
+    @staticmethod
+    def _refresh_after_refusal(oauth: Optional[OAuthProvider]) -> bool:
+        """After "sign-in expired" (401), get a new access token once.
+
+        Access tokens can end early while the sign-in itself is fine; logging
+        out would throw away a login that still works. False when no new token
+        came (a dead sign-in clears itself then).
+        """
+        if oauth is None or not getattr(oauth, "refresh_token", None):
+            return False
+        try:
+            return bool(oauth.refresh_access_token()) and bool(oauth.access_token)
+        except Exception as exc:
+            logger.warning("Could not refresh the Gemini sign-in after a 401: %s", exc)
+            return False
+
+    def _auth_refused(self, user_id: int, oauth: Optional[OAuthProvider], refreshed: bool, err: str) -> ProviderResult:
+        """The result when Gemini still refuses the sign-in."""
+        if not refreshed and oauth is not None and getattr(oauth, "refresh_token", None):
+            # The refresh didn't get through; the sign-in may be fine.
+            return self._no_token_result(user_id, oauth)
+        logger.warning("Gemini refused the sign-in of user %d; signing them out.", user_id)
+        self._auto_logout_oauth(user_id, oauth, reason=f"API error: {err[:80]}")
+        return ProviderResult(text=_SESSION_EXPIRED_MESSAGE, is_retryable_error=True)
+
     def _no_token_result(
         self, user_id: int, resolved_oauth: Optional[OAuthProvider]
     ) -> ProviderResult:
@@ -887,6 +913,7 @@ class GeminiClient:
             history.append({"role": "user", "parts": [{"text": full_message}]})
 
             max_turns = 10
+            refreshed = False
             for turn in range(max_turns):
                 response_data = await self._request_with_model_fallbacks(
                     loop,
@@ -902,6 +929,11 @@ class GeminiClient:
 
                 if isinstance(response_data, dict) and response_data.get('error'):
                     err = response_data['error']
+                    if not refreshed and _is_auth_error(err, resolved_auth_mode):
+                        if await loop.run_in_executor(None, self._refresh_after_refusal, resolved_oauth):
+                            refreshed = True
+                            token = resolved_oauth.access_token or ""
+                            continue
                     logger.error(f"Gemini API error on turn {turn}: {err}")
                     problem = err if response_data.get("rate_limited") else _gemini_problem(str(err))
                     if acted:
@@ -914,15 +946,7 @@ class GeminiClient:
                     # If the API returned an auth error (401/403/revoked),
                     # auto-logout so stale tokens are cleared immediately.
                     if _is_auth_error(err, resolved_auth_mode):
-                        logger.warning(
-                            "send_message: auth error detected for user %d — "
-                            "auto-logging out.",
-                            user_id,
-                        )
-                        self._auto_logout_oauth(
-                            user_id, resolved_oauth, reason=f"API error: {err[:80]}"
-                        )
-                        return ProviderResult(text=_SESSION_EXPIRED_MESSAGE, is_retryable_error=True)
+                        return self._auth_refused(user_id, resolved_oauth, refreshed, err)
                     return ProviderResult(text=f"⚠️ {problem}", is_retryable_error=True)
 
                 candidates = response_data.get('candidates', [])
@@ -1180,7 +1204,7 @@ class GeminiClient:
                 "role": "user",
                 "parts": [
                     {"text": message},
-                    {"inlineData": {"mimeType": "image/jpeg", "data": image_b64}},
+                    {"inlineData": {"mimeType": image_mime(image_bytes), "data": image_b64}},
                 ],
             }
 
@@ -1219,27 +1243,22 @@ class GeminiClient:
                     wrapped["project"] = project
                 return wrapped, resolved
 
+            refreshed = False
             response_data = await self._request_with_model_fallbacks(
-                loop,
-                resolved_auth_mode,
-                token,
-                project,
-                _build_vision_request,
+                loop, resolved_auth_mode, token, project, _build_vision_request,
             )
+            if _is_auth_error(response_data.get("error"), resolved_auth_mode):
+                refreshed = await loop.run_in_executor(None, self._refresh_after_refusal, resolved_oauth)
+                if refreshed:
+                    response_data = await self._request_with_model_fallbacks(
+                        loop, resolved_auth_mode, resolved_oauth.access_token or "", project, _build_vision_request,
+                    )
             if isinstance(response_data, dict) and response_data.get("error"):
                 err = response_data["error"]
                 # If the API returned an auth error (401/403/revoked),
                 # auto-logout so stale tokens are cleared immediately.
                 if _is_auth_error(err, resolved_auth_mode):
-                    logger.warning(
-                        "send_message_with_image: auth error detected for user %d — "
-                        "auto-logging out.",
-                        user_id,
-                    )
-                    self._auto_logout_oauth(
-                        user_id, resolved_oauth, reason=f"API error: {err[:80]}"
-                    )
-                    return ProviderResult(text=_SESSION_EXPIRED_MESSAGE, is_retryable_error=True)
+                    return self._auth_refused(user_id, resolved_oauth, refreshed, err)
                 problem = err if response_data.get("rate_limited") else _gemini_problem(str(err))
                 return ProviderResult(text=f"⚠️ {problem}", is_retryable_error=True)
 

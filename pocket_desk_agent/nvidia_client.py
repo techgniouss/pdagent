@@ -22,8 +22,11 @@ import requests
 
 from pocket_desk_agent.ai_errors import explain
 from pocket_desk_agent.ai_history import (
+    as_arguments,
     gemini_history_to_openai,
     gemini_tools_to_openai,
+    image_mime,
+    message_text,
     openai_message_to_gemini_parts,
 )
 from pocket_desk_agent.ai_providers import adapt_after_refusal, chat_params
@@ -57,6 +60,21 @@ def _retry_wait(resp: requests.Response, attempt: int) -> float:
     """Seconds to wait before retrying a 429 response. Respects Retry-After."""
     retry_after = retry_after_seconds(resp.headers)
     return min(5 * (2 ** attempt), 60) if retry_after is None else max(1.0, retry_after)
+
+
+def _may_refuse_pictures(error: str) -> bool:
+    """Whether a refused request is worth sending again without its picture."""
+    if error.startswith(("HTTP 400", "HTTP 413", "HTTP 415", "HTTP 422")):
+        return True
+    # OpenRouter: "No endpoints found that support image input".
+    return error.startswith("HTTP 404") and "image" in error.lower()
+
+
+def _picture_too_big(error: str) -> bool:
+    lowered = error.lower()
+    return error.startswith("HTTP 413") or any(
+        word in lowered for word in ("too large", "too big", "too long", "exceed", "maximum", "context length")
+    )
 
 
 class NvidiaClient:
@@ -249,10 +267,14 @@ class NvidiaClient:
                 with_images = self._model() not in self._text_only_models
                 payload = build(with_images)
                 data = await loop.run_in_executor(None, self._call_raw, payload)
-                if with_images and str(data.get("error", "")).startswith(("HTTP 400", "HTTP 415", "HTTP 422")) and payload != build(False):
-                    logger.info("%s refused pictures in the conversation; sending without them", self.label)
-                    self._text_only_models = self._text_only_models | {self._model()}
-                    data = await loop.run_in_executor(None, self._call_raw, build(False))
+                refusal = str(data.get("error", ""))
+                if with_images and _may_refuse_pictures(refusal) and payload != build(False):
+                    logger.info("%s may have refused a picture in the conversation; sending without it", self.label)
+                    again = await loop.run_in_executor(None, self._call_raw, build(False))
+                    if not again.get("error"):
+                        data = again
+                        if not _picture_too_big(refusal):
+                            self._text_only_models = self._text_only_models | {self._model()}
 
                 if data.get("error"):
                     logger.error("%s API error on turn %d: %s", self.label, turn, data["error"])
@@ -298,10 +320,7 @@ class NvidiaClient:
                 response_parts: list[dict] = []
                 for tool_call in tool_calls:
                     function = tool_call.get("function", {}) or {}
-                    try:
-                        call_args = json.loads(function.get("arguments") or "{}")
-                    except (ValueError, TypeError):
-                        call_args = {}
+                    call_args = as_arguments(function.get("arguments"))
 
                     turn_result = await run_tool_turn(
                         user_id=user_id,
@@ -373,7 +392,7 @@ class NvidiaClient:
                 "role": "user",
                 "content": [
                     {"type": "text", "text": message},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
+                    {"type": "image_url", "image_url": {"url": f"data:{image_mime(image_bytes)};base64,{image_b64}"}},
                 ],
             })
             payload = {
@@ -393,8 +412,8 @@ class NvidiaClient:
             if not choices:
                 return ProviderResult(text=f"{self.label} returned an empty response.", is_retryable_error=True)
 
-            response_text = (choices[0].get("message", {}) or {}).get("content") or ""
-            if response_text:
+            response_text = message_text((choices[0].get("message", {}) or {}).get("content"))
+            if response_text.strip():
                 history.append({"role": "user", "parts": [{"text": message}]})
                 history.append({"role": "model", "parts": [{"text": response_text}]})
                 return ProviderResult(text=response_text)
@@ -491,11 +510,11 @@ def openai_to_anthropic(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         blocks: list[dict[str, Any]] = []
         if isinstance(content, str):
-            if content:
+            if content.strip():
                 blocks.append({"type": "text", "text": content})
         elif isinstance(content, list):
             for part in content:
-                if part.get("type") == "text" and part.get("text"):
+                if part.get("type") == "text" and str(part.get("text") or "").strip():
                     blocks.append({"type": "text", "text": part["text"]})
                 elif part.get("type") == "image_url":
                     url = str((part.get("image_url") or {}).get("url") or "")
@@ -516,13 +535,9 @@ def openai_to_anthropic(payload: dict[str, Any]) -> dict[str, Any]:
         if role == "assistant":
             for call in message.get("tool_calls") or []:
                 function = call.get("function") or {}
-                try:
-                    arguments = json.loads(function.get("arguments") or "{}")
-                except (ValueError, TypeError):
-                    arguments = {}
                 blocks.append({
                     "type": "tool_use", "id": str(call.get("id") or ""),
-                    "name": str(function.get("name") or ""), "input": arguments,
+                    "name": str(function.get("name") or ""), "input": as_arguments(function.get("arguments")),
                 })
             add("assistant", blocks)
         else:
@@ -551,6 +566,16 @@ def openai_to_anthropic(payload: dict[str, Any]) -> dict[str, Any]:
     if tools:
         body["tools"] = tools
         body["tool_choice"] = {"type": "auto"}
+    else:
+        # A conversation with earlier tool calls is refused without its tools,
+        # also when this request (a photo) isn't meant to use any.
+        used = {b["name"] for m in messages for b in m["content"] if b["type"] == "tool_use"}
+        if used:
+            body["tools"] = [
+                {"name": name, "description": "", "input_schema": {"type": "object", "properties": {}}}
+                for name in sorted(used)
+            ]
+            body["tool_choice"] = {"type": "none"}
     # Temperature and top_p are left to the model's defaults: newer Claude
     # models refuse some combinations of them.
     return body

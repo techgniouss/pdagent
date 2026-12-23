@@ -72,6 +72,8 @@ class GeminiCLIOAuth:
         self.project_id: Optional[str] = None
         self.expires_at: float = 0
         self._code_assist_ready = False
+        # Why the last sign-in failed, in words for the user; "" when it isn't known.
+        self.last_error = ""
 
     def _update_status(self, message: str) -> None:
         self.on_status_update(message)
@@ -360,6 +362,10 @@ class GeminiCLIOAuth:
             self._save_tokens()
 
             if not code_assist_ok:
+                self.last_error = (
+                    "Google signed you in, but this account needs a Google Cloud project for the Gemini CLI way. "
+                    "Set GOOGLE_CLOUD_PROJECT on the PC and restart the bot, or use Antigravity in /login instead."
+                )
                 self._update_status(
                     "OAuth login succeeded but Code Assist setup failed. "
                     "If a Google Cloud project is required, set the "
@@ -406,7 +412,7 @@ class GeminiCLIOAuth:
         if tokens:
             return self._apply_tokens(tokens)
 
-        if _GEMINI_CLI_CREDS_PATH.exists():
+        if self._may_use_cli_login():
             try:
                 with open(_GEMINI_CLI_CREDS_PATH, "r", encoding="utf-8") as handle:
                     cli_tokens = json.load(handle)
@@ -426,6 +432,27 @@ class GeminiCLIOAuth:
                 logger.debug(f"Failed to load Gemini CLI creds: {exc}")
 
         return False
+
+    @property
+    def _signed_out_marker(self) -> Path:
+        return self.storage.config_dir / "signed_out"
+
+    def _may_use_cli_login(self) -> bool:
+        """Whether the PC's own Gemini CLI login may be used here.
+
+        It belongs to the PC's owner, so another allowed Telegram user doesn't
+        get it. After /logout only a newer Gemini CLI login counts.
+        """
+        if self.storage.user_id is not None and not self.storage._is_owner():
+            return False
+        try:
+            made = _GEMINI_CLI_CREDS_PATH.stat().st_mtime
+        except OSError:
+            return False
+        try:
+            return made > self._signed_out_marker.stat().st_mtime
+        except OSError:
+            return True
 
     def _apply_tokens(self, tokens: dict) -> bool:
         self.access_token = tokens.get("access_token")
@@ -494,6 +521,10 @@ class GeminiCLIOAuth:
 
     def logout(self) -> None:
         self.storage.clear_tokens()
+        try:
+            self._signed_out_marker.touch()
+        except OSError as exc:
+            logger.warning("Could not remember the Gemini CLI sign-out: %s", exc)
         self.access_token = None
         self.refresh_token = None
         self.email = None
@@ -509,6 +540,7 @@ class GeminiCLIOAuth:
 
             auth_url, verifier = self.build_authorization_url()
             self.start_callback_server()
+            OAuthCallbackHandler.expected_verifier = verifier
 
             self._update_status("Opening browser for authentication...")
             webbrowser.open(auth_url)
@@ -518,7 +550,10 @@ class GeminiCLIOAuth:
             if OAuthCallbackHandler.auth_code:
                 return self.exchange_code(OAuthCallbackHandler.auth_code, verifier)
 
-            self._update_status("Authentication timed out or was cancelled")
+            if OAuthCallbackHandler.auth_error:
+                self._update_status(f"Google didn't finish the sign-in: {OAuthCallbackHandler.auth_error}")
+            else:
+                self._update_status("Authentication timed out or was cancelled")
             return False
         finally:
             self.stop_callback_server()

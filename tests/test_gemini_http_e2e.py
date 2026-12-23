@@ -32,7 +32,7 @@ class _FakeGemini(BaseHTTPRequestHandler):
                 self._reply(200, {"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": []}}]})
             else:
                 self._reply(200, {"candidates": [{"content": {"role": "model", "parts": [
-                    {"functionCall": {"name": "get_current_directory", "args": {}}}]}}]})
+                    {"functionCall": {"name": "stop_screen_watch", "args": {}}}]}}]})
             return
         if model == "gemini-2.0-flash":
             self._reply(404, {"error": {"code": 404, "message": f"models/{model} is no longer available"}})
