@@ -19,7 +19,7 @@ from pocket_desk_agent.handlers.antigravity import (
 from pocket_desk_agent.handlers.system import perform_system_shutdown, perform_system_sleep
 from pocket_desk_agent.confirmations import is_confirm_callback, parse_confirm_callback
 from pocket_desk_agent.scheduler_registry import ScheduledTask, get_scheduler_registry
-from pocket_desk_agent.scheduling_utils import parse_iso_datetime
+from pocket_desk_agent.scheduling_utils import local_now, parse_iso_datetime
 from pocket_desk_agent.handlers._shared import (
     recording_sessions,
     folder_lists,
@@ -285,6 +285,20 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Could not parse the scheduled time. Please run /scheduleshutdown again."
             )
             return
+
+        if execute_at <= local_now():
+            await query.edit_message_text(
+                f"That time has passed ({execute_at.strftime('%Y-%m-%d %H:%M')}), so nothing was scheduled. "
+                "Run /scheduleshutdown again."
+            )
+            return
+        if any(
+            pending.get("task_type") == "system_shutdown"
+            and pending.get("user_id") == requester_id
+            and parse_iso_datetime(pending.get("execute_at")) == execute_at
+            for pending in get_scheduler_registry().get_all_pending()
+        ):
+            return  # tapped twice
 
         task = ScheduledTask(
             id=f"shutdown_{int(time.time() * 1000)}",

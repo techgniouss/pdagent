@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 from pocket_desk_agent.app_paths import app_path, existing_app_path
-from pocket_desk_agent.json_store import atomic_write_json, quarantine_corrupt_file
+from pocket_desk_agent.json_store import atomic_write_json, quarantine_corrupt_file, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -99,9 +98,7 @@ class RecipeRegistry:
             if not load_path.exists():
                 self.recipes = {}
                 return True
-            with open(load_path, "r", encoding="utf-8") as handle:
-                raw = json.load(handle)
-            self.recipes = dict(raw) if isinstance(raw, dict) else {}
+            self.recipes = read_json(load_path, dict)
             logger.info("Loaded %s workflow recipes", len(self.recipes))
             return True
         except Exception as exc:

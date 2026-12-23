@@ -146,6 +146,32 @@ async def done_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(action_summary) > 3000:
         action_summary = action_summary[:3000].rsplit("\n", 1)[0] + "\n…"
     
+    if scheduled_at and interval_seconds and repeat_until:
+        # "every 1m for 15m" starts now, not when the recording began.
+        from pocket_desk_agent.scheduling_utils import local_now, parse_iso_datetime
+
+        start = local_now()
+        window = parse_iso_datetime(repeat_until) - parse_iso_datetime(scheduled_at)
+        scheduled_at, repeat_until = start.isoformat(), (start + window).isoformat()
+    elif scheduled_at:
+        from pocket_desk_agent.scheduling_utils import local_now, parse_iso_datetime, parse_schedule_time
+
+        wanted = " ".join(context.args or []).strip().lower()
+        if wanted == "now":
+            scheduled_at = local_now().isoformat()
+        elif wanted:
+            new_time = parse_schedule_time(wanted)
+            if new_time is None or new_time <= local_now():
+                await update.message.reply_text("Send /done with a time that is still to come, like /done 21:30.")
+                return
+            scheduled_at = new_time.isoformat()
+        elif parse_iso_datetime(scheduled_at) <= local_now():
+            await update.message.reply_text(
+                "The time you picked has passed while you were recording. Your steps are still here: "
+                "send /done now to run them right away, or /done with a new time, like /done 21:30."
+            )
+            return
+
     if scheduled_at:
         # ── SCHEDULED SESSION: save to scheduler registry ──
         from pocket_desk_agent.scheduler_registry import get_scheduler_registry, ScheduledTask
@@ -165,7 +191,9 @@ async def done_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         # Also persist the actions under the temp command name so scheduler can run them
         from pocket_desk_agent.command_registry import get_registry as get_cmd_registry
-        get_cmd_registry().add_command(command_name, actions)
+        if not get_cmd_registry().add_command(command_name, actions):
+            await update.message.reply_text("❌ Your steps couldn't be saved on the PC. Send /done to try again.")
+            return
         
         sched_registry.add_task(task)
         del recording_sessions[user_id]

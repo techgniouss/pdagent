@@ -163,7 +163,7 @@ def test_delete_from_the_list_asks_only_once(monkeypatch) -> None:
         ran.append((command, args))
 
     monkeypatch.setattr(menu, "_run_command", fake_run)
-    monkeypatch.setattr(list_buttons, "_item", lambda user_id, kind, raw: "quick_reply")
+    monkeypatch.setattr(list_buttons._lists, "item", lambda user_id, list_id, raw: "quick_reply")
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=4),
         callback_query=SimpleNamespace(data=f"{list_buttons.LIST_PREFIX}:cd:0", message=_Msg()),

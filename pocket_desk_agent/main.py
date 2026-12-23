@@ -35,7 +35,8 @@ from pocket_desk_agent.handlers import (
     resume_if_enabled,
 )
 from pocket_desk_agent.scheduler_registry import get_scheduler_registry
-from pocket_desk_agent.scheduling_utils import format_duration, get_task_due_at, local_now
+from pocket_desk_agent.handlers._shared import end_expired_recordings
+from pocket_desk_agent.scheduling_utils import format_duration, get_task_due_at, local_now, parse_iso_datetime
 from pocket_desk_agent.updater import (
     get_version_string,
     startup_update_check,
@@ -412,10 +413,30 @@ async def _skip_missed_task(application: Application, registry, task, lateness: 
         pass
 
 
+async def _tell(application: Application, user_id: int, text: str) -> None:
+    if user_id not in Config.AUTHORIZED_USER_IDS:
+        return
+    try:
+        await application.bot.send_message(chat_id=user_id, text=text)
+    except Exception as exc:
+        logger.info("Couldn't send a scheduler message: %s", exc)
+
+
+def _window_is_over(task) -> bool:
+    """A repeating task whose "for 15 minutes" ended while the bot was off."""
+    until = parse_iso_datetime(task.repeat_until) if task.interval_seconds else None
+    return until is not None and until < local_now()
+
+
 async def scheduler_loop(application: Application):
     """Background task to check and execute scheduled tasks."""
     logger.info("🕒 Scheduler loop started.")
     _cleanup_counter = 0
+    for task in get_scheduler_registry().interrupted:
+        await _tell(
+            application, task.user_id,
+            f"⚠️ The bot stopped in the middle of a scheduled task, so it may be half done: {describe_task(task)}",
+        )
     while True:
         try:
             registry = get_scheduler_registry()
@@ -429,14 +450,15 @@ async def scheduler_loop(application: Application):
                 from pocket_desk_agent.gemini_actions import _purge_expired_pending_actions
                 _purge_expired_pending_actions()
 
+            for user_id, name in end_expired_recordings():
+                await _tell(
+                    application, user_id,
+                    f"⏹ I stopped recording '{name}' after 10 minutes without a new step. Nothing was saved.",
+                )
+
             due_tasks = registry.get_pending_tasks()
             
             for task in due_tasks:
-                lateness = missed_task_lateness(task)
-                if lateness is not None:
-                    await _skip_missed_task(application, registry, task, lateness)
-                    continue
-
                 if task.user_id not in Config.AUTHORIZED_USER_IDS:
                     # Its owner was removed from AUTHORIZED_USER_IDS: stop the
                     # task for good and send that user nothing.
@@ -447,6 +469,22 @@ async def scheduler_loop(application: Application):
                     )
                     registry.update_task_status(task.id, "failed", "owner no longer authorized")
                     cleanup_scheduled_task_artifacts(task)
+                    continue
+
+                lateness = missed_task_lateness(task)
+                if lateness is not None:
+                    await _skip_missed_task(application, registry, task, lateness)
+                    continue
+
+                if _window_is_over(task):
+                    registry.update_task_status(task.id, "completed")
+                    cleanup_scheduled_task_artifacts(task)
+                    await _tell(application, task.user_id, f"Repeating task finished: {describe_task(task)}")
+                    continue
+
+                # The list was read before the task ahead of this one ran, and
+                # this one may have been cancelled since.
+                if not registry.begin_run(task.id):
                     continue
 
                 logger.info(f"🚀 Executing scheduled task {task.id}: {task.command}")

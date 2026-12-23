@@ -25,6 +25,7 @@ from pocket_desk_agent.desktop_adapters import (
 )
 from pocket_desk_agent.scheduler_registry import ScheduledTask, get_scheduler_registry
 from pocket_desk_agent.scheduling_utils import (
+    DURATION_PATTERN,
     format_duration,
     format_eta,
     get_task_due_at,
@@ -145,7 +146,7 @@ def parse_screen_watch_request(
     """Parse ``<text> every <interval> press <hotkey>`` with optional scope/cooldown."""
     normalized = " ".join(raw_text.strip().split())
     match = re.fullmatch(
-        r"(.+?)\s+every\s+([^\s]+)\s+(?:(?:press|send|hit)\s+)?(.+)",
+        rf"(.+?)\s+every\s+({DURATION_PATTERN})\s+(?:(?:press|send|hit)\s+)?(.+)",
         normalized,
         flags=re.IGNORECASE,
     )
@@ -160,7 +161,7 @@ def parse_screen_watch_request(
 
     while hotkey:
         cooldown_match = re.search(
-            r"\s+cooldown\s+([^\s]+)\s*$", hotkey, flags=re.IGNORECASE
+            rf"\s+cooldown\s+({DURATION_PATTERN})\s*$", hotkey, flags=re.IGNORECASE
         )
         if cooldown_match:
             cooldown_delta = parse_duration_spec(cooldown_match.group(1).strip())
@@ -179,6 +180,8 @@ def parse_screen_watch_request(
             scope = scope_match.group(1).strip().lower()
             hotkey = hotkey[: scope_match.start()].strip()
             continue
+        if re.search(r"\scooldown\s", hotkey, flags=re.IGNORECASE):
+            return None  # "cooldown soon"
 
         break
 
@@ -206,7 +209,7 @@ def parse_screen_notify_request(
     """Parse ``<text> every <interval>`` with optional scope/cooldown."""
     normalized = " ".join(raw_text.strip().split())
     match = re.fullmatch(
-        r"(.+?)\s+every\s+([^\s]+)(.*)",
+        rf"(.+?)\s+every\s+({DURATION_PATTERN})(.*)",
         normalized,
         flags=re.IGNORECASE,
     )
@@ -221,7 +224,7 @@ def parse_screen_notify_request(
 
     while suffix:
         cooldown_match = re.search(
-            r"(?:^|\s)cooldown\s+([^\s]+)\s*$", suffix, flags=re.IGNORECASE
+            rf"(?:^|\s)cooldown\s+({DURATION_PATTERN})\s*$", suffix, flags=re.IGNORECASE
         )
         if cooldown_match:
             cooldown_delta = parse_duration_spec(cooldown_match.group(1).strip())
@@ -240,7 +243,7 @@ def parse_screen_notify_request(
             scope = scope_match.group(1).strip().lower()
             suffix = suffix[: scope_match.start()].strip()
             continue
-        break
+        return None  # something that isn't understood, e.g. an unknown app
 
     interval_delta = parse_duration_spec(interval_spec)
     if (
@@ -965,6 +968,16 @@ async def execute_scheduled_task(
         return False, str(exc)
 
 
+async def _notify(bot, task: ScheduledTask, text: str) -> bool:
+    """Tell the task's owner. A message that can't be sent never stops the task."""
+    try:
+        await bot.send_message(chat_id=task.user_id, text=text)
+        return True
+    except Exception as exc:
+        logger.warning("Couldn't send a message about task %s: %s", task.id, exc)
+        return False
+
+
 async def run_custom_actions(actions: Iterable) -> None:
     """Run a sequence of saved custom actions without a Telegram update object."""
     import pyautogui
@@ -1020,25 +1033,13 @@ async def run_custom_actions(actions: Iterable) -> None:
 
         elif action.type == "smartclick":
             if action.args:
-                try:
-                    screenshot = await asyncio.to_thread(pyautogui.screenshot)
-                    matches = await asyncio.to_thread(
-                        find_text_in_image, screenshot, action.args[0]
-                    )
-                    if matches:
-                        pyautogui.click(matches[0].x, matches[0].y)
-                        logger.info(
-                            "[scheduler] smartclick '%s' at (%s, %s)",
-                            action.args[0],
-                            matches[0].x,
-                            matches[0].y,
-                        )
-                    else:
-                        logger.info(
-                            "[scheduler] smartclick '%s': not found", action.args[0]
-                        )
-                except Exception as exc:
-                    logger.warning("[scheduler] smartclick failed: %s", exc)
+                screenshot = await asyncio.to_thread(pyautogui.screenshot)
+                matches = await asyncio.to_thread(find_text_in_image, screenshot, action.args[0])
+                if not matches:
+                    # The steps after it would type into whatever is there instead.
+                    raise RuntimeError(f"'{action.args[0]}' isn't on the screen, so I stopped before the next step.")
+                pyautogui.click(matches[0].x, matches[0].y)
+                logger.info("[scheduler] smartclick '%s' at (%s, %s)", action.args[0], matches[0].x, matches[0].y)
 
         elif action.type == "clicktext":
             if len(action.args) >= 2:
@@ -1075,9 +1076,9 @@ async def _execute_scheduled_claude_prompt(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
     prompt = task.command.replace("claude_msg:", "", 1)
-    await bot.send_message(
-        chat_id=task.user_id,
-        text=f"Executing scheduled Claude prompt:\n{prompt}",
+    await _notify(
+        bot, task,
+        f"Executing scheduled Claude prompt:\n{prompt}",
     )
 
     from pocket_desk_agent.handlers.claude import (
@@ -1102,9 +1103,9 @@ async def _execute_scheduled_claude_prompt(
 
     await asyncio.to_thread(send_prompt_to_claude, window, prompt)
 
-    await bot.send_message(
-        chat_id=task.user_id,
-        text="Scheduled Claude prompt sent successfully.",
+    await _notify(
+        bot, task,
+        "Scheduled Claude prompt sent successfully.",
     )
     return True, None
 
@@ -1113,9 +1114,9 @@ async def _execute_scheduled_custom_command(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
     command_name = task.command.replace("custom_cmd:", "", 1)
-    await bot.send_message(
-        chat_id=task.user_id,
-        text=f"Executing scheduled automation: {command_name}",
+    await _notify(
+        bot, task,
+        f"Executing scheduled automation: {command_name}",
     )
 
     from pocket_desk_agent.command_registry import get_registry
@@ -1127,9 +1128,9 @@ async def _execute_scheduled_custom_command(
     await run_custom_actions(actions)
 
     if not task.interval_seconds:
-        await bot.send_message(
-            chat_id=task.user_id,
-            text=f"Scheduled automation '{command_name}' completed.",
+        await _notify(
+            bot, task,
+            f"Scheduled automation '{command_name}' completed.",
         )
     return True, None
 
@@ -1138,9 +1139,9 @@ async def _execute_scheduled_shutdown(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
     try:
-        await bot.send_message(
-            chat_id=task.user_id,
-            text="Scheduled shutdown is triggering now.",
+        await _notify(
+            bot, task,
+            "Scheduled shutdown is triggering now.",
         )
     except Exception as exc:
         logger.warning(
@@ -1259,13 +1260,13 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
             f"Screen watcher detected '{search_text}' in {scope} and sent '{hotkey}'."
         )
 
-    await bot.send_message(
-        chat_id=task.user_id,
-        text=(
+    told = await _notify(
+        bot, task,
+        (
             f"{detail_text}\nMatches found: {len(matches)}"
         ),
     )
-    if cooldown_seconds > 0 and action_mode == "notify":
+    if cooldown_seconds > 0 and action_mode == "notify" and told:
         metadata["last_triggered_at"] = local_now().isoformat()
         get_scheduler_registry().update_task_metadata(task.id, metadata)
     logger.info(
@@ -1451,9 +1452,9 @@ async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, la
     if not await asyncio.to_thread(agent_desktop.is_available):
         if task.id not in _ask_mode_warned:
             _ask_mode_warned.add(task.id)
-            await bot.send_message(
-                chat_id=task.user_id,
-                text=(
+            await _notify(
+                bot, task,
+                (
                     f"The {target.title()} approval watcher needs agent-desktop to send prompts here as buttons. "
                     "Install it (pdagent setup), or start the watcher with mode=auto. Nothing will be clicked."
                 ),
@@ -1556,9 +1557,9 @@ async def _execute_permission_watch(
     if handled is not None:
         clicked_label = handled
         if clicked_label:
-            await bot.send_message(
-                chat_id=task.user_id,
-                text=f"{target.title()} permission watcher clicked '{clicked_label}'.",
+            await _notify(
+                bot, task,
+                f"{target.title()} permission watcher clicked '{clicked_label}'.",
             )
         return True, None
 
@@ -1632,9 +1633,9 @@ async def _execute_permission_watch(
 
     candidate = candidates[0]
     await asyncio.to_thread(pyautogui.click, candidate["x"], candidate["y"])
-    await bot.send_message(
-        chat_id=task.user_id,
-        text=(
+    await _notify(
+        bot, task,
+        (
             f"{target.title()} permission watcher clicked '{candidate['label']}' "
             f"at ({candidate['x']}, {candidate['y']})."
         ),
@@ -1664,9 +1665,8 @@ def _recording_prompt(*, heading: str, timing: str) -> str:
         "- /clicktext <x> <y>\n"
         "- /pasteenter\n"
         "- /typeenter <text>\n"
-        "- /scrollup [amount]\n"
-        "- /scrolldown [amount]\n\n"
-        f"Use /done to save or /cancelrecord to abort. Auto-cancels after {timeout_minutes} minutes."
+        "- /scroll up|down [amount]\n\n"
+        f"Use /done to save or /cancelrecord to abort. Stops by itself after {timeout_minutes} minutes without a new step."
     )
 
 

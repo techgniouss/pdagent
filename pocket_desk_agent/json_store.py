@@ -5,10 +5,30 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def read_json(path: Path, kind: type) -> Any:
+    """Read a data file that must hold a ``kind`` (list or dict).
+
+    A backup program or virus scanner can hold the file for a moment, so a
+    failed read is tried again before the file is given up on.
+    """
+    for attempt in range(6):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            break
+        except OSError:
+            if attempt == 5:
+                raise
+            time.sleep(0.2)
+    if not isinstance(data, kind):
+        raise ValueError(f"{path.name} doesn't hold a {kind.__name__}")
+    return data
 
 
 def atomic_write_json(path: Path, data: Any) -> None:

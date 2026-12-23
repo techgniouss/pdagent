@@ -69,6 +69,10 @@ _DURATION_UNITS = {
 }
 
 
+# "30s", "2 min", "15 minutes": one duration inside a longer sentence.
+DURATION_PATTERN = r"\d+\s*(?:" + "|".join(sorted(_DURATION_UNITS, key=len, reverse=True)) + r")\b"
+
+
 def parse_duration_spec(spec: str) -> Optional[dt.timedelta]:
     """Parse durations like 90s, 2 min, 15 minutes, or 1h."""
     normalized = " ".join(spec.strip().lower().split())
