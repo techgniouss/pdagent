@@ -5,7 +5,7 @@ name: Unlock helper
 
 on:
   pull_request:
-    paths: ["helper/**", ".github/workflows/helper.yml", "pocket_desk_agent/remote/unlock.py"]
+    paths: ["helper/**", ".github/workflows/helper.yml", "pocket_desk_agent/remote/unlock*.py"]
   workflow_dispatch:
 
 permissions:
@@ -34,7 +34,6 @@ jobs:
         # Windows Server wants Ctrl+Alt+Delete first; Windows 11 doesn't.
         run: Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System DisableCAD 1 -Type DWord
       - name: Try the lock screen test
-        continue-on-error: true
         run: |
           query session
           mkdir try
@@ -43,14 +42,23 @@ jobs:
           "Exit code $($test.ExitCode)"
           Get-Content try/lock-test-result-*/report.txt
           if (Get-Service PocketDeskLockTest -ErrorAction SilentlyContinue) { throw "the test left its service behind" }
-          # TEMPORARY: small copies of the pictures in the log.
-          Add-Type -AssemblyName System.Drawing
-          foreach ($file in Get-ChildItem try/lock-test-result-*/*.bmp) {
-            $big = [System.Drawing.Image]::FromFile($file.FullName)
-            $small = New-Object System.Drawing.Bitmap $big, 512, 384
-            $memory = New-Object System.IO.MemoryStream
-            $small.Save($memory, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-            "PICTURE $($file.Name) $([Convert]::ToBase64String($memory.ToArray()))"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Try the helper with the bot's own code
+        run: |
+          python -m pip install --quiet pillow python-dotenv requests
+          # The account gets a password of digits, in place of a PIN.
+          secedit /export /cfg policy.inf /quiet
+          (Get-Content policy.inf) -replace 'PasswordComplexity = 1','PasswordComplexity = 0' | Set-Content policy.inf
+          secedit /configure /db policy.sdb /cfg policy.inf /areas SECURITYPOLICY /quiet
+          python tests_on_windows/try_helper.py target/release/pdagent-unlock.exe try/pictures
+      # TEMPORARY: small copies of the pictures in the log.
+      - name: Pictures
+        if: always()
+        run: |
+          foreach ($file in Get-ChildItem try/pictures/*.jpg) {
+            "PICTURE $($file.Name) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($file.FullName)))"
           }
       - uses: actions/upload-artifact@v4
         if: always()
@@ -60,3 +68,4 @@ jobs:
             helper/target/release/pdagent-unlock.exe
             helper/target/release/pdagent-lock-test.exe
             helper/try/lock-test-result-*
+            helper/try/pictures

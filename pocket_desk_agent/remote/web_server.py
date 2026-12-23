@@ -18,6 +18,9 @@ sets it):
   button needs no code in its address.
 * ``GET /state``            — for the viewer: is it signed in, and why is
   there no picture.
+* ``/unlock...``            — the lock screen and the box for the PIN, only
+  over the private Tailscale link and with the unlock helper installed
+  (see unlock_web.py).
 * ``GET /healthz``          — liveness probe (no auth); its header says which
   session answers, so the bot can check that a link reaches it.
 
@@ -591,6 +594,12 @@ def build_app(session: RemoteSession):
     app.router.add_post("/upload", _files.handle_upload)
     app.router.add_post("/sendfile", _files.handle_send_to_chat)
     app.router.add_post("/dlkey", _files.handle_download_key)
+    from pocket_desk_agent.remote import unlock_web as _unlock_web
+
+    app.router.add_get("/unlock", _unlock_web.handle_state)
+    app.router.add_get("/unlock/picture", _unlock_web.handle_picture)
+    app.router.add_post("/unlock/wake", _unlock_web.handle_wake)
+    app.router.add_post("/unlock/pin", _unlock_web.handle_pin)
     return app
 
 
@@ -721,6 +730,9 @@ _VIEWER_HTML = r"""<!doctype html>
   .panel li.note { color:var(--muted); font-size:13px; padding:6px 2px; }
   #blocked { position:fixed; left:10px; right:10px; bottom:calc(env(safe-area-inset-bottom,0) + 72px); z-index:11; display:none; background:#7f1d1d; color:#fee2e2; border:1px solid #b91c1c; border-radius:12px; padding:10px 12px; font-size:14px; pointer-events:none; }
   #blocked.show { display:block; }
+  #unlockPanel img { display:block; width:100%; border-radius:10px; background:#000; margin-bottom:8px; }
+  #unlockPin { flex:1 1 120px; min-height:44px; box-sizing:border-box; background:#0a0a0a; color:var(--text); border:1px solid #404040; border-radius:10px; font:20px system-ui; letter-spacing:4px; padding:0 10px; -webkit-text-security:disc; }
+  #unlockNote { margin:0; color:var(--muted); font-size:14px; }
   #problem { position:fixed; left:16px; right:16px; top:50%; transform:translateY(-50%); z-index:7; display:none; max-width:520px; margin:0 auto; background:#171717; color:var(--text); border:1px solid #525252; border-radius:14px; padding:16px; font-size:16px; line-height:1.45; white-space:pre-line; overflow-wrap:anywhere; pointer-events:none; }
   #problem.show { display:block; }
   #viewTitle { max-width:40vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -781,6 +793,17 @@ _VIEWER_HTML = r"""<!doctype html>
       <button id="fileChatBtn" type="button">Send to my chat</button>
       <button id="fileCancelBtn" type="button">Cancel</button>
     </div>
+  </div>
+  <div id="unlockPanel" class="panel" role="dialog" aria-label="Unlock the PC">
+    <h2>Your PC is locked</h2>
+    <img id="unlockPic" alt="The lock screen of your PC" />
+    <form id="unlockForm" class="row" autocomplete="off">
+      <label for="unlockPin" class="sr">Windows PIN</label>
+      <input id="unlockPin" type="text" inputmode="numeric" maxlength="64" placeholder="PIN" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+      <button id="unlockBtn" type="submit">Unlock</button>
+      <button id="unlockWakeBtn" type="button">Wake the screen</button>
+    </form>
+    <p id="unlockNote" role="status"></p>
   </div>
   <div id="blocked" role="alert"></div>
   <div id="problem" role="alert"></div>
@@ -1170,13 +1193,101 @@ _VIEWER_HTML = r"""<!doctype html>
   // A black page with no words is the worst answer, so either the PC says
   // what's wrong (pcProblem) or this page works it out (localProblem).
   var problemEl = $('problem'), pcProblem = '', localProblem = '';
+  var unlockOpen = false, unlockHint = '';
   function renderProblem() {
-    var text = pcProblem || localProblem;
+    var text = unlockOpen ? '' : (pcProblem && unlockHint) || pcProblem || localProblem;
     if (problemEl.textContent !== text) problemEl.textContent = text;
     problemEl.className = text ? 'show' : '';
   }
   function setLocalProblem(text) { localProblem = text; renderProblem(); }
-  function setPcProblem(text) { pcProblem = text; renderProblem(); }
+  function setPcProblem(text) {
+    pcProblem = text;
+    if (!text) closeUnlock('');
+    renderProblem();
+    askUnlock();
+  }
+
+  // ── The locked PC ─────────────────────────────────────────────────
+  // With the unlock helper on the PC and over the private Tailscale link, the
+  // PC says that the PIN can be entered here. It decides that, not this page.
+  var unlockPanel = $('unlockPanel'), unlockPic = $('unlockPic'), unlockPin = $('unlockPin');
+  var unlockBtn = $('unlockBtn'), unlockWakeBtn = $('unlockWakeBtn'), unlockNote = $('unlockNote');
+  var unlockBusy = false, unlockAsking = false, unlockPicUrl = '';
+  function closeUnlock(hint) {
+    unlockHint = hint;
+    if (unlockOpen) {
+      unlockOpen = false;
+      unlockPin.value = '';
+      unlockPanel.classList.remove('show');
+      if (unlockPicUrl) { URL.revokeObjectURL(unlockPicUrl); unlockPicUrl = ''; unlockPic.removeAttribute('src'); }
+    }
+    renderProblem();
+  }
+  function askUnlock() {
+    if (!pcProblem || stopped || document.hidden || unlockAsking || unlockBusy) return;
+    unlockAsking = true;
+    fetch('/unlock', {credentials:'same-origin', cache:'no-store'}).then(function(r){ return r.json(); }).then(function(data){
+      unlockAsking = false;
+      if (!pcProblem || stopped) return;
+      if (!data.show) { closeUnlock(data.message || ''); return; }
+      if (unlockOpen) return;
+      unlockOpen = true;
+      unlockNote.textContent = data.left === 1 ? 'You have one more try.' : 'Enter the PIN you use on this PC.';
+      unlockPanel.classList.add('show');
+      renderProblem();
+      unlockWake();
+      unlockPicture();
+    }, function(){ unlockAsking = false; });
+  }
+  setInterval(askUnlock, 5000);
+  function unlockPicture() {
+    if (!unlockOpen || stopped) return;
+    if (document.hidden) { setTimeout(unlockPicture, 1000); return; }
+    fetch('/unlock/picture', {credentials:'same-origin', cache:'no-store'}).then(function(r){
+      if ((r.headers.get('Content-Type') || '').indexOf('image/') !== 0) return null;
+      return r.blob();
+    }).then(function(blob){
+      if (blob && unlockOpen) {
+        var old = unlockPicUrl;
+        unlockPicUrl = URL.createObjectURL(blob);
+        unlockPic.src = unlockPicUrl;
+        if (old) URL.revokeObjectURL(old);
+      }
+      setTimeout(unlockPicture, 1000);
+    }, function(){ setTimeout(unlockPicture, 3000); });
+  }
+  function unlockPost(path, body, done) {
+    if (unlockBusy) return;
+    unlockBusy = true;
+    unlockBtn.disabled = unlockWakeBtn.disabled = true;
+    function finish(data) {
+      unlockBusy = false;
+      unlockBtn.disabled = unlockWakeBtn.disabled = false;
+      done(data);
+    }
+    fetch(path, {method:'POST', credentials:'same-origin', cache:'no-store', headers:{'Content-Type':'text/plain'}, body:body})
+      .then(function(r){ return r.json(); }).then(finish, function(){
+        finish({ok:false, message:'The PC didn\'t answer. Look at the picture before you try again.'});
+      });
+  }
+  function unlockWake() {
+    unlockPost('/unlock/wake', '', function(data){ if (!data.ok && data.message) unlockNote.textContent = data.message; });
+  }
+  unlockWakeBtn.addEventListener('click', unlockWake);
+  $('unlockForm').addEventListener('submit', function(e){
+    e.preventDefault();
+    var pin = unlockPin.value.trim();
+    if (!/^[0-9]{4,64}$/.test(pin)) { unlockNote.textContent = 'Enter the PIN\'s digits, at least 4.'; return; }
+    if (unlockBusy) { unlockNote.textContent = 'One moment, then tap Unlock again.'; return; }
+    unlockPin.value = '';
+    unlockNote.textContent = 'Entering the PIN on the PC...';
+    unlockPost('/unlock/pin', pin, function(data){
+      unlockNote.textContent = data.message || '';
+      haptic(data.ok ? 'light' : 'heavy');
+      if (data.ok) { closeUnlock(''); showStatus('Unlocked'); requestKeyframe(); }
+      else askUnlock();
+    });
+  });
   var videoDownSince = 0;  // when the picture's connection broke, 0 while it's up
   function pictureStuck() { return !haveFrame || (videoDownSince > 0 && Date.now() - videoDownSince > 8000); }
   function diagnose() {
@@ -2019,6 +2130,7 @@ _VIEWER_HTML = r"""<!doctype html>
     } else if (block && block.reason === 'locked') {
       text = 'The PC is locked or showing a Windows security prompt. Windows does not allow remote control there; finish it at the PC.';
     }
+    if (unlockOpen) text = '';  // the box for the PIN says it all
     blockedEl.textContent = text;
     blockedEl.classList.toggle('show', !!text);
   }
