@@ -4,11 +4,13 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 
 ## [Unreleased]
 
-## [3.11.0] - 2026-12-23
-
 ### Added
 - `/remote` has a second way in. When Cloudflare's link is late or fails, you get a private Tailscale link by itself, if Tailscale is set up on the PC. The link you open first stays and the other one closes.
 - Set up Tailscale from Telegram, step by step, with the Set up Tailscale button in `/remote setup`. Only the install needs someone at the PC to press Yes.
+
+## [3.11.0] - 2026-12-23
+
+### Added
 - The bot keeps each AI provider on its newest suitable model by itself. Once a day it looks for a newer version of the kind of model you use, tests it, and moves to it only when it works. If anything goes wrong it stays on, or goes back to, the model you had. A model you picked yourself is kept; if its provider turns it off, the bot moves to a current one and tells you. Turn this off, look now or pick a model in `/aimodel`. A newer version can cost more on a paid plan.
 - Install agent-desktop from Telegram with one tap. It lets the bot press buttons, read and type in your apps without taking over the screen. It no longer needs Node.js or anything at the PC, and the bot offers it once to everyone who doesn't have it.
 - `/setup` in Telegram shows what is ready on this PC and what is left, explains the next step, and has a button for it.

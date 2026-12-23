@@ -125,13 +125,17 @@ def test_the_sign_in_page_never_reaches_the_log() -> None:
 
 
 # ── The address ─────────────────────────────────────────────────────────
-def test_an_address_in_use_moves_the_viewer_next_to_it(monkeypatch) -> None:
+@pytest.mark.parametrize("answer", [
+    "error: listener already exists for port 443", "error: foreground already exists under this port",
+    "background configuration already exists, use `tailscale serve --https=443 off` to remove it",
+])
+def test_an_address_in_use_moves_the_viewer_next_to_it(monkeypatch, answer) -> None:
     calls = []
 
     async def spawn(*argv, **kwargs):
         calls.append(argv)
         if len(calls) == 1:
-            return _Proc(["error: listener already exists for port 443"], stays_open=False)
+            return _Proc([answer], stays_open=False)
         return _Proc(["Available within your tailnet:", "", f"{TS}:8443/", "|-- proxy http://127.0.0.1:9000"])
 
     async def go():
@@ -156,7 +160,12 @@ def both(late, monkeypatch):  # noqa: F811
         late.ts.append(_Proc([]))
         return late.ts[-1], TS
 
-    monkeypatch.setattr(tailscale, "look", lambda: late.state)
+    def look(start=True):
+        late.started_app = late.started_app or start
+        return late.state
+
+    late.started_app = False
+    monkeypatch.setattr(tailscale, "look", look)
     monkeypatch.setattr(tunnel, "start_tailscale", start_tailscale)
     monkeypatch.setattr(health, "probe", lambda url, probe_id: OPEN)
     monkeypatch.setattr(Config, "REMOTE_TAILSCALE_BACKUP", True)
@@ -213,6 +222,38 @@ def test_a_link_that_never_comes_leaves_the_tailscale_one_alone(both, monkeypatc
         session = remote.get_for_user(7)
         await _until(lambda: world.procs[0].returncode is not None)
         assert not session.torn_down and session.base_url == TS and world.bot.sent == []
+        assert not world.started_app  # nothing on the PC is started without a tap
+
+    both.run(scenario)
+
+
+def test_no_time_limit_ends_the_wait_for_cloudflare(both, monkeypatch) -> None:
+    """The Tailscale link is out, but the phone may not have Tailscale on: Cloudflare's link must still come."""
+    monkeypatch.setattr(Config, "REMOTE_IDLE_TIMEOUT_SECS", 0.1)
+    monkeypatch.setattr(Config, "REMOTE_MAX_SESSION_SECS", 0.1)
+
+    async def scenario(world):
+        await remote.start_remote_session(7, 7, world.bot)
+        session = remote.get_for_user(7)
+        await asyncio.sleep(0.3)
+        assert not session.torn_down
+        world.look = OPEN
+        await _until(lambda: world.bot.sent)
+        assert "Cloudflare's link is online too" in world.bot.sent[0][0] and session.idle_seconds() < 0.1
+        await _until(lambda: session.torn_down)  # now somebody can open it, so the limits run
+
+    both.run(scenario)
+
+
+def test_the_limits_start_when_the_wait_for_cloudflare_ends(both, monkeypatch) -> None:
+    monkeypatch.setattr(remote, "_LINK_WAIT_SECS", 0.1)
+    monkeypatch.setattr(Config, "REMOTE_IDLE_TIMEOUT_SECS", 0.1)
+
+    async def scenario(world):
+        await remote.start_remote_session(7, 7, world.bot)
+        session = remote.get_for_user(7)
+        await _until(lambda: world.procs[0].returncode is not None)
+        assert not session.torn_down and session.idle_seconds() < 0.1
 
     both.run(scenario)
 
@@ -253,7 +294,8 @@ def test_a_link_that_fails_goes_through_tailscale(both, monkeypatch) -> None:
     async def scenario(world):
         world.state = tailscale.State(tailscale.READY, address="pc.words.ts.net", has_phone=True, days_left=1)
         ok, text = await remote.start_remote_session(7, 7, world.bot)
-        assert ok and "goes through Tailscale" in text and "looks off on your phone" in text and "ends tomorrow" in text
+        assert ok and "another quick link right now" in text and "tap Stop and send /remote" in text
+        assert "goes through Tailscale" in text and "looks off on your phone" in text and "ends tomorrow" in text
         assert remote.get_for_user(7).link_mode == "tailscale-private"
         await remote.stop_remote_session(7)
         # Not set up: the reason as before, with the button.
@@ -294,6 +336,108 @@ def test_no_backup_where_it_is_not_wanted_or_does_not_work(both, monkeypatch, wh
             assert not ok and "localhost" in text and remote.failure_markup(text) is None
         else:
             assert ok and "isn't online yet" in text and remote.get_for_user(7).waiting
+            # Where Tailscale is set up, "set it up" would be the wrong advice.
+            assert ("Restart Tailscale" if why == "serve fails" else "tap Set up Tailscale") in text
+            assert ("tap Set up Tailscale" if why == "serve fails" else "Restart Tailscale") not in text
+
+    both.run(scenario)
+
+
+def test_a_failed_start_says_that_tailscale_failed_too(both, monkeypatch) -> None:
+    async def broken(port, public=False):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(tunnel, "start_tunnel", broken)
+    monkeypatch.setattr(tunnel, "start_tailscale", broken)
+    ok, text = both.run(lambda world: remote.start_remote_session(7, 7, world.bot))
+    assert not ok and "Step that failed: opening the link" in text and "Restart Tailscale" in text
+
+
+def _without_cloudflared(monkeypatch, how) -> None:
+    def missing():
+        raise tunnel.CloudflaredMissingError("cloudflared not found")
+
+    if how == "missing":
+        monkeypatch.setattr(tunnel, "resolve_binary", missing)
+        monkeypatch.setattr(remote, "_hydrate_cloudflared_path_from_installs", lambda: False)
+    else:
+        monkeypatch.setattr("pocket_desk_agent.remote.install.pick_working_binary", lambda path: (None, "it was blocked"))
+
+
+class _Progress:
+    def __init__(self, bot):
+        self.bot = bot
+
+    async def reply_text(self, text, reply_markup=None, **kwargs):
+        self.bot.sent.append((text, reply_markup))
+        return self
+
+    async def edit_text(self, text, reply_markup=None, **kwargs):
+        self.bot.sent.append((text, reply_markup))
+
+    async def delete(self):
+        pass
+
+
+def _send_remote(bot):
+    update = SimpleNamespace(
+        message=_Progress(bot), effective_user=SimpleNamespace(id=7), effective_chat=SimpleNamespace(id=7, type="private"))
+    return remote.remote_command(update, SimpleNamespace(args=[], bot=bot))
+
+
+@pytest.mark.parametrize("how, says", [("missing", "isn't on this PC"), ("broken", "doesn't start on this PC")])
+def test_without_cloudflared_tailscale_is_used_and_the_install_still_offered(both, monkeypatch, how, says) -> None:
+    _without_cloudflared(monkeypatch, how)
+
+    async def scenario(world):
+        await _send_remote(world.bot)
+        text, markup = world.bot.sent[-1]
+        assert says in text and f"Open: {TS}?t=" in text and "rmt:stop" in _callbacks(markup)
+        assert any("install_cf_yes" in _callbacks(m) for _, m in world.bot.sent if m) and world.procs == []
+        await remote.stop_remote_session(7)
+        # Without Tailscale it's the install alone, as always.
+        world.bot.sent.clear()
+        world.state = tailscale.State(tailscale.SIGNED_OUT)
+        await _send_remote(world.bot)
+        assert "install_cf_yes" in _callbacks(world.bot.sent[-1][1]) and len(world.ts) == 1
+        assert remote.get_for_user(7) is None
+
+    both.run(scenario)
+
+
+def test_an_ai_that_starts_remote_sends_the_buttons_too(both, monkeypatch) -> None:
+    async def scenario(world):
+        await remote.send_start_result(world.bot, 7, 7, *await remote.start_remote_session(7, 7, world.bot))
+        assert "rmt:stop" in _callbacks(world.bot.sent[-1][1])
+        await remote.stop_remote_session(7)
+        await remote.send_start_result(world.bot, 7, 7, False, remote._failed("opening the link", "no"))
+        assert _callbacks(world.bot.sent[-1][1]) == ["rmt:ts"]
+        await remote.send_start_result(world.bot, 7, 7, False, remote._CLOUDFLARED_INSTALL_HINT)
+        assert "install_cf_yes" in _callbacks(world.bot.sent[-1][1])
+
+    both.run(scenario)
+
+
+@pytest.mark.parametrize("ended", ["while looking", "while starting"])
+def test_a_session_stopped_meanwhile_gets_no_link(both, monkeypatch, ended) -> None:
+    async def slow(port, public):
+        await remote.stop_remote_session(7)
+        both.ts.append(_Proc([]))
+        return both.ts[-1], TS
+
+    async def scenario(world):
+        if ended == "while starting":
+            monkeypatch.setattr(tunnel, "start_tailscale", slow)
+        else:
+            def look(start=True):
+                asyncio.run_coroutine_threadsafe(remote.stop_remote_session(7), loop).result(5)
+                return READY
+
+            loop = asyncio.get_running_loop()
+            monkeypatch.setattr(tailscale, "look", look)
+        _ok, text = await remote.start_remote_session(7, 7, world.bot)
+        assert "ended meanwhile" in text and all(proc.returncode is not None for proc in world.ts + world.procs)
+        assert len(world.ts) == (1 if ended == "while starting" else 0) and remote.get_for_user(7) is None
 
     both.run(scenario)
 
@@ -305,9 +449,13 @@ def test_a_session_that_waits_gets_its_link_when_setup_ends(both) -> None:
         assert remote.get_for_user(7).waiting and world.ts == []
         world.state = READY
         await tailscale_setup.handle("show", user_id=7, chat_id=7, private=True, bot=world.bot)
-        assert len(world.ts) == 1 and any(f"Open: {TS}?t=" in text for text, _ in world.bot.sent)
+        await _until(lambda: any(f"Open: {TS}?t=" in text for text, _ in world.bot.sent))
+        assert len(world.ts) == 1
         # Asked again, nothing more is opened.
+        sent = len(world.bot.sent)
         await tailscale_setup.handle("show", user_id=7, chat_id=7, private=True, bot=world.bot)
+        await _until(lambda: len(world.bot.sent) > sent)
+        await asyncio.sleep(0.05)
         assert len(world.ts) == 1
 
     both.run(scenario)
@@ -332,7 +480,7 @@ def test_a_link_that_comes_online_meanwhile_wins(both, monkeypatch) -> None:
     both.run(scenario)
 
 
-def test_opening_the_viewer_reports_the_address_it_was_opened_at() -> None:
+def test_opening_the_viewer_reports_the_address_it_was_opened_at(monkeypatch) -> None:
     from aiohttp.test_utils import TestClient, TestServer
 
     from pocket_desk_agent.remote import web_server
@@ -346,10 +494,16 @@ def test_opening_the_viewer_reports_the_address_it_was_opened_at() -> None:
             await client.get("/healthz", headers={"Host": "pc.words.ts.net"})
             assert opened == []
             await client.get(f"/?t={session.link_token}", headers={"Host": "PC.words.ts.net:8443"})
+            # Tailscale and Cloudflare name the address the phone used in a header of their own.
+            await client.get(f"/?t={session.new_link_token()}", headers={
+                "Host": "127.0.0.1:9000", "X-Forwarded-Host": "pc.words.ts.net"})
+            monkeypatch.setattr(web_server, "check_telegram_init_data", lambda *args, **kwargs: True)
+            answer = await client.post("/tgauth", data="x", headers={"Host": "pc.words.ts.net"})
+            assert answer.status < 400
         session.torn_down = True
         return opened
 
-    assert asyncio.run(go()) == ["pc.words.ts.net:8443"]
+    assert asyncio.run(go()) == ["pc.words.ts.net:8443", "pc.words.ts.net", "pc.words.ts.net"]
 
 
 # ── The setup pages ─────────────────────────────────────────────────────
@@ -386,14 +540,15 @@ def _setup(monkeypatch, scenario) -> list:
         task = tailscale_setup._running
         if task is not None:
             await task
+        await tailscale_setup.shutdown()
 
     asyncio.run(go())
-    assert tailscale_setup._running is None
+    assert tailscale_setup._running is None and tailscale_setup._late_watch is None
     return bot.sent
 
 
-async def _tap(bot, action, private=True):
-    await tailscale_setup.handle(action, user_id=7, chat_id=7, private=private, bot=bot)
+async def _tap(bot, action, private=True, user=7):
+    await tailscale_setup.handle(action, user_id=user, chat_id=user, private=private, bot=bot)
 
 
 def test_signing_in_from_the_phone(monkeypatch) -> None:
@@ -419,13 +574,100 @@ def test_a_sign_in_page_that_ran_out(monkeypatch) -> None:
     assert "isn't signed in yet" in sent[-1][0] and "rmt:ts:signin" in _callbacks(sent[-1][1])
 
 
-def test_the_steps_stay_out_of_groups(monkeypatch) -> None:
-    async def never(on_link):
+@pytest.mark.parametrize("action", ["show", "signin", "signout", "backup:off"])
+def test_the_pages_stay_out_of_groups(monkeypatch, action) -> None:
+    def never(*args, **kwargs):
         raise AssertionError
 
-    monkeypatch.setattr(tailscale, "sign_in", never)
-    sent = _setup(monkeypatch, lambda bot: _tap(bot, "signin", private=False))
+    for name in ("look", "sign_in", "sign_out"):
+        monkeypatch.setattr(tailscale, name, never)
+    sent = _setup(monkeypatch, lambda bot: _tap(bot, action, private=False))
     assert len(sent) == 1 and "private chat" in sent[0][0]
+
+
+def test_a_late_sign_in_is_told_and_can_be_undone(monkeypatch) -> None:
+    """Tailscale's page outlives the step, so whoever has it can still take the PC into their account."""
+    state = tailscale.State(tailscale.SIGNED_OUT)
+
+    async def sign_in(on_link):
+        await on_link("https://login.tailscale.com/a/secret")
+        return state
+
+    looked = []
+
+    def look(start=True):
+        looked.append(start)
+        return state if len(looked) < 3 else tailscale.State(tailscale.NO_HTTPS, address="pc.w.ts.net", account="who@example.com")
+
+    monkeypatch.setattr(tailscale, "sign_in", sign_in)
+    monkeypatch.setattr(tailscale, "look", look)
+    monkeypatch.setattr(tailscale_setup, "_LATE_LOOK_SECS", 0.01)
+
+    async def scenario(bot):
+        await _tap(bot, "signin")
+        await _until(lambda: any("who@example.com" in text for text, _ in bot.sent))
+        await asyncio.sleep(0.05)
+
+    sent = _setup(monkeypatch, scenario)
+    told = [markup for text, markup in sent if "is now in the Tailscale account who@example.com" in text]
+    assert len(told) == 1 and "rmt:ts:signout" in _callbacks(told[0]) and not any(looked)
+
+
+@pytest.mark.parametrize("step", [tailscale.NO_HTTPS, tailscale.NO_DEVICE, tailscale.READY])
+def test_a_signed_in_pc_shows_its_account_and_the_way_out(monkeypatch, step) -> None:
+    text, markup = tailscale_setup.page(tailscale.State(step, address="pc.w.ts.net", account="me@example.com"))
+    assert "me@example.com" in text and "rmt:ts:askout" in _callbacks(markup)
+    monkeypatch.setattr(tailscale, "sign_out", lambda: pytest.fail("not without a second tap"))
+
+    async def ask(bot):
+        await _tap(bot, "askout")
+        await _until(lambda: bot.sent)
+
+    assert "rmt:ts:signout" in _callbacks(_setup(monkeypatch, ask)[0][1])
+
+
+def test_no_tick_where_tailscale_is_not_on(monkeypatch) -> None:
+    for step in (tailscale.OTHER_USER, tailscale.MISSING, tailscale.CONNECTING):
+        async def sign_in(on_link, step=step):
+            return tailscale.State(step)
+
+        monkeypatch.setattr(tailscale, "sign_in", sign_in)
+        assert "✅" not in str([text for text, _ in _setup(monkeypatch, lambda bot: _tap(bot, "signin"))])
+
+
+def test_nobody_else_can_cut_a_step_short(monkeypatch) -> None:
+    async def sign_in(on_link):
+        await asyncio.sleep(0.05)
+        return tailscale.State(tailscale.NO_HTTPS, address="pc.w.ts.net")
+
+    monkeypatch.setattr(tailscale, "sign_in", sign_in)
+
+    async def two(bot):
+        await _tap(bot, "signin")
+        await _tap(bot, "signin", user=8)
+        assert "Someone else" in bot.sent[-1][0]
+
+    assert "rmt:ts:https" in _callbacks(_setup(monkeypatch, two)[-1][1])
+
+
+def test_looking_does_not_hold_up_the_bot(monkeypatch) -> None:
+    import threading
+
+    gate = threading.Event()
+
+    def look(start=True):
+        gate.wait(5)
+        return READY
+
+    monkeypatch.setattr(tailscale, "look", look)
+
+    async def scenario(bot):
+        await _tap(bot, "show")
+        assert bot.sent == []
+        gate.set()
+        await _until(lambda: bot.sent)
+
+    assert "is ready" in _setup(monkeypatch, scenario)[0][0]
 
 
 def test_an_error_never_repeats_the_sign_in_page(monkeypatch, caplog) -> None:
@@ -476,8 +718,13 @@ def test_a_new_tap_starts_the_step_over_but_not_an_install(monkeypatch) -> None:
 def test_the_backup_setting_is_saved(monkeypatch) -> None:
     saved = []
     monkeypatch.setattr(remote, "_save_remote_setting", lambda *args: saved.append(args))
-    monkeypatch.setattr(tailscale, "look", lambda: READY)
-    _setup(monkeypatch, lambda bot: _tap(bot, "backup:off"))
+    monkeypatch.setattr(tailscale, "look", lambda start=True: READY)
+
+    async def scenario(bot):
+        await _tap(bot, "backup:off")
+        await _until(lambda: bot.sent)
+
+    _setup(monkeypatch, scenario)
     assert saved == [("tailscale_backup", "REMOTE_TAILSCALE_BACKUP", "false")]
 
 
@@ -494,6 +741,8 @@ def write(**changes):
     os.replace(box + ".new", box)
 args = sys.argv[1:]
 write(calls=read()["calls"] + [args])
+if args == ["up"]:
+    write(pid=os.getpid())
 if args == ["status", "--json"]:
     now = read()
     print(json.dumps({{
@@ -540,7 +789,16 @@ def stand_in(tmp_path, monkeypatch):
         (tmp_path / "test.new").write_text(json.dumps(data))
         os.replace(tmp_path / "test.new", box)
 
-    return SimpleNamespace(change=change, calls=lambda: json.loads(box.read_text())["calls"])
+    def running() -> bool:
+        pid = json.loads(box.read_text()).get("pid")
+        assert pid, "it never started"
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    return SimpleNamespace(change=change, running=running, calls=lambda: json.loads(box.read_text())["calls"])
 
 
 def test_the_whole_setup_against_a_stand_in(stand_in, caplog) -> None:
@@ -581,3 +839,17 @@ def test_a_page_nobody_opens_ends_the_step_and_its_program(stand_in, monkeypatch
         pass
 
     assert asyncio.run(tailscale.sign_in(ignored)).step == tailscale.SIGNED_OUT
+    assert not stand_in.running()
+
+
+def test_a_restart_ends_the_step_and_its_program(stand_in) -> None:
+    bot = _Bot()
+
+    async def go():
+        await _tap(bot, "signin")
+        await _until(lambda: any(markup and _urls(markup) for _, markup in bot.sent))
+        assert stand_in.running()
+        await remote.teardown_all_sessions(bot)
+        assert not stand_in.running() and tailscale_setup._running is None and tailscale_setup._late_watch is None
+
+    asyncio.run(go())

@@ -5,14 +5,16 @@ or fails, the bot gives a private Tailscale link as well. One page shows the
 one step that is missing with a button for it, and goes on to the next by
 itself. Only the install needs somebody at the PC.
 
-Nothing is installed, signed in or turned on without a tap. The sign-in page
-goes to the person who tapped, in the private chat only.
+Nothing is installed, signed in or turned on without a tap. The pages show the
+account and the sign-in page, so all of it stays in the private chat with the
+person who tapped.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any, Awaitable, Callable, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -30,9 +32,16 @@ _PHONE_APPS = "https://tailscale.com/download"
 # A sign-in this close to its end is worth a word.
 _WARN_DAYS = 14
 
-# The one step under way. There is one Tailscale on the PC, whoever asks.
+# The one step under way and who started it. There is one Tailscale on the PC, whoever asks.
 _running: Optional[asyncio.Task] = None
 _running_step = ""
+_running_user = 0
+# A sign-in page goes on working after the step stopped waiting for it, so the
+# bot looks for a while longer whether somebody signed the PC in after all.
+_late_watch: Optional[asyncio.Task] = None
+_LATE_WATCH_SECS = 60 * 60
+_LATE_LOOK_SECS = 30
+_STOP_SECS = 3
 
 Send = Callable[..., Awaitable[None]]
 
@@ -61,6 +70,9 @@ def page(state: State) -> tuple[str, InlineKeyboardMarkup]:
     rows: list[list[InlineKeyboardButton]] = []
     again = _button("🔄 Check again", "show")
     step = state.step
+    signed_in_as = ""
+    if state.signed_in and state.account:
+        signed_in_as = f"The PC is signed in to Tailscale as {state.account}."
     if step == tailscale.READY:
         lines = ["✅ Tailscale is ready."]
         if Config.REMOTE_TAILSCALE_BACKUP:
@@ -68,6 +80,8 @@ def page(state: State) -> tuple[str, InlineKeyboardMarkup]:
         else:
             lines.append("It isn't used as a backup right now, because you turned that off.")
         lines.append(f"The PC's address there: {state.address}")
+        if signed_in_as:
+            lines.append(signed_in_as)
         if not state.has_phone:
             lines.append("I don't see a phone in your Tailscale account yet. Get the app on it and use the same account.")
             rows.append([InlineKeyboardButton("📱 Get the phone app", url=_PHONE_APPS)])
@@ -83,7 +97,7 @@ def page(state: State) -> tuple[str, InlineKeyboardMarkup]:
         else:
             rows.append([_button("▶️ Use it as a backup", "backup:on")])
         rows.append([InlineKeyboardButton("🔒 Always use Tailscale", callback_data="rmt:mode:tailscale-private")])
-        rows.append([again])
+        rows.append([again, _button("🚪 Sign it out", "askout")])
         return "\n\n".join(lines), InlineKeyboardMarkup(rows)
 
     intro = (
@@ -123,7 +137,7 @@ def page(state: State) -> tuple[str, InlineKeyboardMarkup]:
     elif step == tailscale.NO_DEVICE:
         text = (
             "Step 4 of 4: get the Tailscale app on your phone, sign in to the same account"
-            + (f" ({state.account})" if state.account else "") + ", and turn it on. Then tap Check again.\n\n"
+            ", and turn it on. Then tap Check again.\n\n"
             "A phone runs one VPN at a time, so another VPN goes off while Tailscale is on."
         )
         rows.append([InlineKeyboardButton("📱 Get the phone app", url=_PHONE_APPS)])
@@ -137,6 +151,9 @@ def page(state: State) -> tuple[str, InlineKeyboardMarkup]:
             "then tap Check again."
         )
     rows.append([again])
+    if signed_in_as:
+        text += f"\n\n{signed_in_as}"
+        rows[-1].append(_button("🚪 Sign it out", "askout"))
     return text, InlineKeyboardMarkup(rows)
 
 
@@ -177,23 +194,67 @@ async def _sign_in(send: Send, user_id: int, bot: Any) -> None:
             return
         asked = True
         await send(
-            "🔑 Open this page and sign in. It works for a few minutes.\n\n"
-            "Open it only yourself and don't pass it on: whoever signs in there gets this PC in their account.",
+            "🔑 Open this page and sign in. I wait 10 minutes for it.\n\n"
+            "Open it only yourself and never pass it on: whoever signs in there gets this PC in their account. "
+            "The page can go on working for days.",
             InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Sign the PC in", url=link)]]),
         )
+        _watch_late_sign_in(send)
 
     await send("One moment, asking Tailscale…")
     state = await tailscale.sign_in(on_link)
-    if state.step in (tailscale.SIGNED_OUT, tailscale.TURNED_OFF, tailscale.CONNECTING, tailscale.NOT_RUNNING):
-        await _show(send, state, "The PC isn't signed in yet. If the page ran out, start this step again." if asked else "")
+    if not state.signed_in:
+        await _show(send, state, "The PC isn't signed in yet. If you still want to, start this step again." if asked else "")
         return
     if asked:
-        await send(
-            f"✅ This PC is now in the Tailscale account {state.account or '(no name shown)'}.\n\n"
-            "If that isn't your account, sign it out right away.",
-            InlineKeyboardMarkup([[_button("Not mine, sign it out", "signout")]]),
-        )
+        _stop_late_watch()
+        await _say_account(send, state)
     await _next(send, state, user_id, bot, "" if asked else "✅ Tailscale is on.")
+
+
+async def _say_account(send: Send, state: State) -> None:
+    """After a sign-in: whose account the PC is in now, and the way out."""
+    await send(
+        f"✅ This PC is now in the Tailscale account {state.account or '(no name shown)'}.\n\n"
+        "If that isn't your account, sign it out right away.",
+        InlineKeyboardMarkup([[_button("Not mine, sign it out", "signout")]]),
+    )
+
+
+def _watch_late_sign_in(send: Send) -> None:
+    global _late_watch
+    _stop_late_watch()
+    _late_watch = spawn_background_task(_look_for_late_sign_in(send))
+
+
+def _stop_late_watch() -> None:
+    global _late_watch
+    if _late_watch is not None:
+        _late_watch.cancel()
+    _late_watch = None
+
+
+async def _look_for_late_sign_in(send: Send) -> None:
+    """Somebody used the sign-in page after its step ended: say in whose account the PC is now."""
+    end = time.monotonic() + _LATE_WATCH_SECS
+    while time.monotonic() < end:
+        await asyncio.sleep(_LATE_LOOK_SECS)
+        if _running_step == "signin":
+            continue  # that step tells it itself
+        state = await asyncio.to_thread(tailscale.look, False)
+        if state.signed_in and _running_step != "signin":
+            await _say_account(send, state)
+            await _show(send, state)
+            return
+
+
+async def shutdown() -> None:
+    """The bot stops: end the step under way, so its Tailscale program doesn't stay behind."""
+    _stop_late_watch()
+    step = _running
+    if step is not None and not step.done():
+        step.cancel()
+        await asyncio.wait([step], timeout=_STOP_SECS)
 
 
 async def _https(send: Send, user_id: int, bot: Any) -> None:
@@ -218,6 +279,13 @@ async def _rename(send: Send) -> None:
                 "Tailscale didn't change the name. You can change it on Tailscale's site under Machines.")
 
 
+async def _ask_sign_out(send: Send) -> None:
+    await send(
+        "Sign this PC out of Tailscale? Its Tailscale links stop working, until you sign it in again from here.",
+        InlineKeyboardMarkup([[_button("Yes, sign it out", "signout"), _button("Keep it", "show")]]),
+    )
+
+
 async def _sign_out(send: Send) -> None:
     ok = await asyncio.to_thread(tailscale.sign_out)
     if ok:
@@ -227,7 +295,7 @@ async def _sign_out(send: Send) -> None:
 
 
 async def _guard(step: str, work: Awaitable[None], send: Send) -> None:
-    global _running, _running_step
+    global _running, _running_step, _running_user
     try:
         await work
     except asyncio.CancelledError:
@@ -239,25 +307,38 @@ async def _guard(step: str, work: Awaitable[None], send: Send) -> None:
                    InlineKeyboardMarkup([[_button("🔄 Check again", "show")]]))
     finally:
         if _running is asyncio.current_task():
-            _running, _running_step = None, ""
+            _running, _running_step, _running_user = None, "", 0
+
+
+async def _set_backup(send: Send, on: bool) -> None:
+    from pocket_desk_agent.handlers import remote
+
+    await asyncio.to_thread(remote._save_remote_setting, "tailscale_backup", "REMOTE_TAILSCALE_BACKUP",
+                            "true" if on else "false")
+    await _show(send, await asyncio.to_thread(tailscale.look))
+
+
+async def _look_again(send: Send, user_id: int, bot: Any) -> None:
+    await _next(send, await asyncio.to_thread(tailscale.look), user_id, bot)
 
 
 async def handle(action: str, *, user_id: int, chat_id: int, private: bool, bot: Any) -> None:
     """One tap on a ``rmt:ts`` button."""
-    global _running, _running_step
+    global _running, _running_step, _running_user
 
     async def send(text: str, markup: Optional[InlineKeyboardMarkup] = None) -> None:
         await bot.send_message(chat_id=chat_id, text=text, reply_markup=markup, disable_web_page_preview=True)
 
-    if action in ("backup:on", "backup:off"):
-        from pocket_desk_agent.handlers import remote
-
-        on = action.endswith(":on")
-        await asyncio.to_thread(remote._save_remote_setting, "tailscale_backup", "REMOTE_TAILSCALE_BACKUP",
-                                "true" if on else "false")
-        await _show(send, await asyncio.to_thread(tailscale.look))
+    if not private:
+        await send("Tailscale's pages show your account, so open them in our private chat: /remote setup there.")
         return
 
+    # These wait for Tailscale only, and don't touch a step under way.
+    looks: dict[str, Callable[[], Awaitable[None]]] = {
+        "backup:on": lambda: _set_backup(send, True),
+        "backup:off": lambda: _set_backup(send, False),
+        "askout": lambda: _ask_sign_out(send),
+    }
     steps: dict[str, Callable[[], Awaitable[None]]] = {
         "install": lambda: _install(send, user_id, bot),
         "signin": lambda: _sign_in(send, user_id, bot),
@@ -266,18 +347,19 @@ async def handle(action: str, *, user_id: int, chat_id: int, private: bool, bot:
         "signout": lambda: _sign_out(send),
     }
     if action not in steps:
-        await _next(send, await asyncio.to_thread(tailscale.look), user_id, bot)
-        return
-    if not private:
-        await send("Set Tailscale up in our private chat, so its sign-in page reaches only you.")
+        work = looks.get(action, lambda: _look_again(send, user_id, bot))
+        spawn_background_task(_guard(action, work(), send))
         return
     if _running is not None and not _running.done():
         if _running_step == "install":
             await send("I'm still installing Tailscale. Look at the PC's screen: Windows waits for a Yes there.")
             return
+        if _running_user != user_id:
+            await send("Someone else is setting up Tailscale on this PC right now. Try again in a few minutes.")
+            return
         # A page that wasn't opened in time, or another step now: start over.
         _running.cancel()
         await asyncio.gather(_running, return_exceptions=True)
-    _running_step = action
+    _running_step, _running_user = action, user_id
     # The step waits for the user, and the bot must go on answering meanwhile.
     _running = spawn_background_task(_guard(action, steps[action](), send))

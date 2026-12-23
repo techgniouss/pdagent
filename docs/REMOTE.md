@@ -110,11 +110,14 @@ link isn't online after about half a minute, or can't be made, the bot gives
 you a private Tailscale link by itself and says why.
 
 - It only happens when Tailscale is already set up on the PC. The bot never
-  installs it, signs in or turns anything on without your tap.
+  installs it, starts it, signs in or turns anything on without your tap.
 - The link is private (`tailscale serve`, never Funnel): it opens only on
   devices in your own Tailscale network with the Tailscale app on.
 - If Cloudflare's link comes online before you open the Tailscale one, you get
-  that too. The first one you open stays; the other is closed at once.
+  that too. The first one you open stays; the other is closed at once. The
+  idle limit starts when the bot stops waiting for Cloudflare's link.
+- It also steps in when cloudflared is missing or doesn't start on the PC. The
+  bot still offers to install cloudflared.
 - `/remote status` shows which links are open. Stop closes all of them.
 - Someone who chose another link in `/remote setup` keeps it; the backup
   belongs to the quick link only.
@@ -125,12 +128,16 @@ shows the one step that is missing:
 1. **Install** on the PC (winget). Windows asks for permission on the PC's
    screen, so someone has to press Yes there.
 2. **Sign in:** the bot sends you Tailscale's sign-in page. Open it only
-   yourself: whoever signs in there gets the PC in their account. The bot then
-   names the account, with a button to sign the PC out again.
+   yourself: whoever signs in there gets the PC in their account, and the page
+   can go on working for days. The bot names the account as soon as somebody
+   signed in, also up to an hour after it stopped waiting, with a button to sign
+   the PC out again. The pages for the next steps show the account too.
 3. **Secure links:** approve one page of Tailscale's. The PC's name then goes
    into the public list of web certificates; the bot offers a plain name first.
 4. **Your phone:** the Tailscale app, signed in to the same account and on.
    A phone runs one VPN at a time.
+
+All of this works in your private chat with the bot only, one person at a time.
 
 Turn the backup off on the last page, or with `[remote] tailscale_backup = false`.
 

@@ -94,7 +94,9 @@ def _waiting_text(session: RemoteSession) -> str:
     )
     if waited >= 60:
         text += f" Waiting for {_wait_words(waited)} so far."
-    return text + "\n\nIf you need it sooner, Tailscale doesn't use these links: tap Set up Tailscale."
+    return f"{text}\n\n" + (
+        session.backup_note or "If you need it sooner, Tailscale doesn't use these links: tap Set up Tailscale."
+    )
 
 
 def _gave_up_text() -> str:
@@ -103,6 +105,9 @@ def _gave_up_text() -> str:
         f"{_LINK_WAIT_SECS // 60} minutes, so I closed it.\n\n"
         "Send /remote to try with a new link, or use Tailscale, which doesn't depend on these links: tap Set up Tailscale."
     )
+
+
+_OTHER_WAY = "Tailscale in /remote setup is the other way in."
 
 
 def _link_problem(status: str, mode: str, port: int, confirmed: bool) -> tuple[bool, str]:
@@ -139,7 +144,7 @@ def _link_problem(status: str, mode: str, port: int, confirmed: bool) -> tuple[b
         return True, (
             "Cloudflare made the link, but this PC never connected to it. The PC's network, firewall or VPN is "
             "probably blocking it (it uses port 7844). Allow cloudflared in the firewall or security program, turn "
-            "off the VPN, or try another network. Tailscale in /remote setup is the other way in."
+            f"off the VPN, or try another network. {_OTHER_WAY}"
         )
     if status == health.SIGN_IN and own:
         return False, "A sign-in page is in front of your address, so the phone will ask you to sign in first."
@@ -185,6 +190,27 @@ def _hydrate_cloudflared_path_from_installs() -> bool:
         return True
     except Exception:
         return False
+
+
+def _needs_cloudflared_install() -> bool:
+    """True when the chosen link needs cloudflared and this PC doesn't have it."""
+    from pocket_desk_agent.remote import tunnel
+
+    if tunnel.tunnel_mode() not in ("quick", "cloudflare"):
+        return False
+    for look_for_it in (True, False):
+        try:
+            tunnel.resolve_binary()
+            return False
+        except Exception as exc:
+            if not isinstance(exc, tunnel.CloudflaredMissingError) and not _is_missing_cloudflared_message(str(exc)):
+                # start_remote_session says what is wrong.
+                logger.debug("[remote] looking for cloudflared failed: %s", exc)
+                return False
+        if not look_for_it or not _hydrate_cloudflared_path_from_installs():
+            return True
+        logger.info("[remote] recovered cloudflared path from local install")
+    return True
 
 
 def _build_viewer_url(tunnel_url: str, token: str) -> str:
@@ -367,7 +393,7 @@ def sanitized_status(user_id: int) -> dict:
     return {
         "active": True,
         "link_online": not session.waiting,
-        "url": redact_viewer_url(session.tunnel_url),
+        "url": session.base_url or redact_viewer_url(session.tunnel_url),
         "idle_seconds": int(session.idle_seconds()),
         "fps": session.fps,
         "quality": session.quality,
@@ -458,23 +484,28 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
         return False, _failed("loading the viewer", _missing_package_text(exc))
 
     mode = _tunnel_mod.tunnel_mode()
+    # What is wrong with cloudflared itself, when it can't make a link at all.
+    no_cloudflared = ""
     try:
         if mode in ("quick", "cloudflare"):
             from pocket_desk_agent.remote.install import pick_working_binary
 
             working, problem = await asyncio.to_thread(pick_working_binary, _tunnel_mod.resolve_binary())
             if working is None:
-                return False, f"{_CLOUDFLARED_BROKEN_PREFIX}{problem}."
-            Config.CLOUDFLARED_PATH = working
+                no_cloudflared = f"{_CLOUDFLARED_BROKEN_PREFIX}{problem}."
+            else:
+                Config.CLOUDFLARED_PATH = working
         else:
             _tunnel_mod.resolve_tailscale()
     except _tunnel_mod.CloudflaredMissingError:
-        return False, _CLOUDFLARED_INSTALL_HINT
+        no_cloudflared = _CLOUDFLARED_INSTALL_HINT
     except _tunnel_mod.TunnelSetupError as exc:
         return False, str(exc)
     except Exception as exc:
         logger.exception("[remote] tunnel preflight failed")
         return False, _failed("finding cloudflared", str(exc))
+    if no_cloudflared and not await _backup_ready():
+        return False, no_cloudflared
 
     fixed_port = _tunnel_mod.local_port_for_mode()
     try:
@@ -536,11 +567,12 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
         session.server_site = site
         session.bot = bot
 
+        if no_cloudflared:
+            return await _backup_without_cloudflared(session, bot, no_cloudflared)
         try:
             proc, url = await _tunnel_mod.start_tunnel(port)
         except _tunnel_mod.CloudflaredMissingError:
-            await _rollback_partial_start(session)
-            return False, _CLOUDFLARED_INSTALL_HINT
+            return await _backup_without_cloudflared(session, bot, _CLOUDFLARED_INSTALL_HINT)
         except _tunnel_mod.TunnelSetupError as exc:
             await _rollback_partial_start(session)
             return False, str(exc)
@@ -587,7 +619,28 @@ _LATE_TEXT = (
     "⏳ Cloudflare's link isn't online yet, so here is your Tailscale link. I'll send you Cloudflare's too if it "
     "comes online before you open this one. The link you open first stays, and the other one is closed."
 )
-_FAILED_TEXT = "Cloudflare's link didn't work this time, so this one goes through Tailscale."
+_FAILED_TEXT = (
+    "Cloudflare's link didn't work this time, so this one goes through Tailscale. To try Cloudflare again, tap Stop "
+    "and send /remote."
+)
+_NO_CLOUDFLARED_TEXT = "This link goes through Tailscale, because cloudflared, which makes the usual one, "
+_BACKUP_FAILED_TEXT = (
+    "Tailscale is set up on this PC, but it couldn't open a link just now. Restart Tailscale on the PC, then send "
+    "/remote again."
+)
+
+
+async def _backup_ready() -> bool:
+    """A Tailscale link would work here right now, and the user wants it as the backup."""
+    if not Config.REMOTE_TAILSCALE_BACKUP or _tunnel_mode() != "quick":
+        return False
+    from pocket_desk_agent.remote import tailscale
+
+    try:
+        return (await asyncio.to_thread(tailscale.look, False)).usable
+    except Exception as exc:
+        logger.warning("[remote] could not look at Tailscale: %s", type(exc).__name__)
+        return False
 
 
 async def _open_backup(session: RemoteSession, bot, why: str) -> Optional[str]:
@@ -601,14 +654,17 @@ async def _open_backup(session: RemoteSession, bot, why: str) -> Optional[str]:
     from pocket_desk_agent.handlers import tailscale_setup
     from pocket_desk_agent.remote import tailscale, tunnel
 
+    session.backup_note = ""
     try:
-        state = await asyncio.to_thread(tailscale.look)
+        # Only looks: starting or changing something on the PC takes a tap in the setup.
+        state = await asyncio.to_thread(tailscale.look, False)
         if not state.usable or session.torn_down:
             return None
         waited_for = session.waiting_url
         proc, url = await tunnel.start_tailscale(session.port, public=False)
     except Exception as exc:
         logger.warning("[remote] no Tailscale link as a backup: %s", type(exc).__name__)
+        session.backup_note = _BACKUP_FAILED_TEXT
         return None
     if session.torn_down or session.waiting_url != waited_for or session.link_mode == "tailscale-private":
         # Meanwhile the session ended, or its own link came online.
@@ -625,6 +681,8 @@ async def _open_backup(session: RemoteSession, bot, why: str) -> Optional[str]:
         notes.append("⚠️ Tailscale looks off on your phone right now. Turn it on there first.")
     else:
         notes.append("It opens only on your own devices, with Tailscale on.")
+    if state.account and session.chat_id == session.user_id:
+        notes.append(f"The PC's Tailscale account: {state.account}")
     expiry = tailscale_setup.expiry_note(state)
     if expiry:
         notes.append(f"⚠️ {expiry}")
@@ -644,6 +702,8 @@ def _fetch_certificate(session: RemoteSession, url: str) -> None:
 async def _backup_or_wait(session: RemoteSession, bot) -> str:
     """Cloudflare's link is late: the Tailscale link when it's ready here, else how the wait stands."""
     text = await _open_backup(session, bot, _LATE_TEXT)
+    if session.torn_down:
+        return "The session ended meanwhile. Send /remote to start again."
     if text or session.waiting:
         return text or _waiting_text(session)
     return "Your link just came online. It's in my other message here."
@@ -657,12 +717,31 @@ async def _backup_or_fail(session: RemoteSession, bot, mode: str, step: str, wha
             from pocket_desk_agent.remote.tunnel import stop_tunnel
 
             await stop_tunnel(failed)
-        text = await _open_backup(session, bot, _FAILED_TEXT)
+        reason = what.replace(_OTHER_WAY, "").strip()
+        text = await _open_backup(session, bot, f"{_FAILED_TEXT}\n\nWhat went wrong: {reason}")
         if text:
             session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
             return True, text
     await _rollback_partial_start(session)
-    return False, _failed(step, what)
+    return False, _failed(step, f"{what}\n\n{session.backup_note}" if session.backup_note else what)
+
+
+async def _backup_without_cloudflared(session: RemoteSession, bot, problem: str) -> tuple[bool, str]:
+    """cloudflared is missing or doesn't start: go on with Tailscale and offer the install beside it."""
+    broken = _is_broken_cloudflared_message(problem)
+    text = None
+    if _tunnel_mode() == "quick":
+        text = await _open_backup(
+            session, bot, _NO_CLOUDFLARED_TEXT + ("doesn't start on this PC." if broken else "isn't on this PC."))
+    if not text:
+        await _rollback_partial_start(session)
+        return False, problem
+    session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
+    try:
+        await _offer_install_if_needed(bot, session.user_id, session.chat_id, problem)
+    except Exception as exc:
+        logger.info("[remote] could not offer the cloudflared install: %s", type(exc).__name__)
+    return True, text
 
 
 async def use_backup_now(user_id: int, bot) -> None:
@@ -774,6 +853,7 @@ async def _wait_for_link(session: RemoteSession, bot) -> None:
             # Tailscale may be off on the phone: the buttons give this one now.
             session.spare_url = url
             session.swap_ways_in()
+            session.restart_limits()
             await _show_menu_button(session, bot)
             link = _build_viewer_url(url, session.new_link_token())
             lines = [f"✅ Cloudflare's link is online too, after {waited}.", f"Open: {link}"]
@@ -871,8 +951,8 @@ async def _idle_watchdog(session: RemoteSession, bot) -> None:
                     session.user_id, bot=bot, reason="the link's program stopped on the PC; send /remote for a new link"
                 )
                 return
-            if session.waiting:
-                continue  # nobody can open it yet, so no limit runs (_wait_for_link has its own)
+            if session.waiting or session.waits_for_spare:
+                continue  # nobody may be able to open it yet, so no limit runs (_wait_for_link has its own)
             if session.idle_seconds() > Config.REMOTE_IDLE_TIMEOUT_SECS:
                 logger.info("[remote] idle watchdog tearing down session for user %s", session.user_id)
                 await stop_remote_session(session.user_id, bot=bot, reason="idle")
@@ -912,7 +992,10 @@ async def _fall_back_to_spare(session: RemoteSession, bot) -> None:
 
 
 async def teardown_all_sessions(bot=None) -> None:
-    """Called from ``main.py`` on shutdown. Tears down every active session."""
+    """Called from ``main.py`` on shutdown. Tears down every active session, and a Tailscale setup under way."""
+    from pocket_desk_agent.handlers import tailscale_setup
+
+    await tailscale_setup.shutdown()
     sessions = list(ACTIVE_SESSIONS.values())
     for session in sessions:
         try:
@@ -971,6 +1054,15 @@ async def _offer_install_if_needed(bot, user_id: int, chat_id: int, message: str
         await _prompt_cloudflared_install(bot, user_id, chat_id)
         return True
     return False
+
+
+async def send_start_result(bot, user_id: int, chat_id: int, success: bool, message: str) -> None:
+    """Send how a start went, with the buttons that go with it."""
+    if not success and await _offer_install_if_needed(bot, user_id, chat_id, message):
+        return
+    # Telegram accepts Web App buttons in private chats only.
+    markup = session_markup(user_id, private=chat_id == user_id) if success else failure_markup(message)
+    await bot.send_message(chat_id=chat_id, text=message, reply_markup=markup)
 
 
 async def handle_install_cloudflared_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1052,38 +1144,11 @@ async def remote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     user_id = update.effective_user.id
     chat_id = update.effective_chat.id
 
-    from pocket_desk_agent.remote import tunnel as _tunnel_mod
-
-    try:
-        if _tunnel_mod.tunnel_mode() in ("quick", "cloudflare"):
-            _tunnel_mod.resolve_binary()
-    except _tunnel_mod.CloudflaredMissingError:
-        if _hydrate_cloudflared_path_from_installs():
-            logger.info("[remote] recovered cloudflared path from local install")
-        else:
-            await _prompt_cloudflared_install(context.bot, user_id, chat_id)
-            return
-    except Exception as exc:
-        # Older environments may not raise CloudflaredMissingError consistently.
-        if _is_missing_cloudflared_message(str(exc)) and _hydrate_cloudflared_path_from_installs():
-            logger.info("[remote] recovered cloudflared path after preflight error")
-        elif _is_missing_cloudflared_message(str(exc)):
-            await _prompt_cloudflared_install(context.bot, user_id, chat_id)
-            return
-        else:
-            # Non-missing errors fall through to start_remote_session's own handling.
-            logger.debug("[remote] preflight resolve_binary raised non-missing error: %s", exc)
-    # Re-validate if we populated Config.CLOUDFLARED_PATH from local install.
-    try:
-        if _tunnel_mod.tunnel_mode() in ("quick", "cloudflare"):
-            _tunnel_mod.resolve_binary()
-    except _tunnel_mod.CloudflaredMissingError:
+    if _needs_cloudflared_install() and not await _backup_ready():
         await _prompt_cloudflared_install(context.bot, user_id, chat_id)
         return
-    except Exception as exc:
-        logger.debug("[remote] preflight re-validation raised: %s", exc)
 
-    wait_hint = "this usually takes 10-30 seconds" if _tunnel_mod.tunnel_mode() == "quick" else "a few seconds"
+    wait_hint = "this usually takes 10-30 seconds" if _tunnel_mode() == "quick" else "a few seconds"
     progress = await update.message.reply_text(f"Opening remote tunnel... {wait_hint}.")
 
     success, message = await start_remote_session(user_id, chat_id, context.bot)

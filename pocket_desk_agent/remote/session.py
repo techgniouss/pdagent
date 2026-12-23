@@ -111,6 +111,8 @@ class RemoteSession:
     spare_url: str = ""
     spare_mode: str = ""
     spare_ready: bool = False
+    # Why the second way in didn't work, for the messages about the link.
+    backup_note: str = ""
     menu_button_shown: bool = False
     # Called with the host name of the address when the viewer is opened.
     on_entry: Optional[Callable[[str], None]] = None
@@ -183,7 +185,16 @@ class RemoteSession:
         """The link works: its time limits count from now, not from the wait."""
         self.waiting_url = ""
         self.base_url = base_url
+        self.restart_limits()
+
+    def restart_limits(self) -> None:
+        """The idle and total time limits count from now."""
         self.started_at = self.last_input_at = time.time()
+
+    @property
+    def waits_for_spare(self) -> bool:
+        """One link was handed out, but Cloudflare's may still follow, so it's too early to give up on the user."""
+        return self.spare_proc is not None and not self.spare_ready
 
     def set_spare(self, proc: Any, url: str, mode: str, ready: bool) -> None:
         self.spare_proc, self.spare_url, self.spare_mode, self.spare_ready = proc, url, mode, ready
@@ -197,6 +208,8 @@ class RemoteSession:
     def take_spare(self) -> Any:
         """Forget the second way in and return its program, for the caller to stop."""
         proc = self.spare_proc
+        if self.waits_for_spare:
+            self.restart_limits()  # none ran while it was awaited
         self.set_spare(None, "", "", False)
         return proc
 

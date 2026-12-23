@@ -342,7 +342,8 @@ async def _start_tailscale(
             f"turn it on, then send /remote again:\n{found['admin']}"
         )
     if "url" not in found or proc.returncode is not None:
-        taken = any("listener already exists" in line or "is already serving" in line for line in output_tail(proc))
+        # Older versions say "foreground already exists under this port", newer ones "listener already exists".
+        taken = any("already exists" in line or "already serving" in line for line in output_tail(proc))
         await stop_tunnel(proc)
         if taken and at is None:
             raise _TailscalePortTaken()

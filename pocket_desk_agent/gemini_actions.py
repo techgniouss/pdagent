@@ -707,6 +707,11 @@ async def handle_gemini_confirmation_callback(update, context) -> bool:
         )
         return True
 
+    if pending.action_type == "start_remote_session_ai":
+        from pocket_desk_agent.handlers.remote import send_start_result
+
+        await send_start_result(context.bot, pending.user_id, pending.chat_id, result.success, result.result)
+        return True
     await context.bot.send_message(chat_id=pending.chat_id, text=result.result)
     return True
 

@@ -76,6 +76,11 @@ class State:
     detail: str = ""
 
     @property
+    def signed_in(self) -> bool:
+        """The PC is in an account now, whatever else is missing."""
+        return self.step in (NOT_APPROVED, NO_HTTPS, NO_DEVICE, READY)
+
+    @property
     def usable(self) -> bool:
         """A private link would work, on a device that is in the account."""
         return self.step == READY
@@ -155,9 +160,13 @@ def _ask(binary: str) -> State:
     return State(NOT_RUNNING)
 
 
-def look() -> State:
-    """What is missing on this PC for a private Tailscale link. Blocking, changes nothing
-    except that it starts Tailscale's own app when that is needed and not running."""
+def look(start: bool = True) -> State:
+    """What is missing on this PC for a private Tailscale link. Blocking.
+
+    With ``start`` it also starts Tailscale's own app when that isn't running,
+    and waits a moment for it. Only a tap in the setup asks for that; without
+    it nothing on the PC changes.
+    """
     from pocket_desk_agent.remote.tunnel import TailscaleMissingError, resolve_tailscale
 
     try:
@@ -165,7 +174,7 @@ def look() -> State:
     except TailscaleMissingError:
         return State(MISSING)
     state = _ask(binary)
-    if state.step in (NOT_RUNNING, CONNECTING):
+    if start and state.step in (NOT_RUNNING, CONNECTING):
         start_app(binary)
         end = time.monotonic() + _CONNECT_WAIT_SECS
         while state.step in (NOT_RUNNING, CONNECTING) and time.monotonic() < end:
