@@ -101,6 +101,16 @@ def _env_int(name: str, default: int, minimum: int | None = None) -> int:
     return value
 
 
+def _env_bool(name: str, default: bool, legacy: str = "") -> bool:
+    """Read an on/off setting; anything that isn't a clear answer keeps the default."""
+    value = (os.getenv(name) or (os.getenv(legacy) if legacy else "") or "").strip().lower()
+    if value in ("true", "1", "yes", "y", "on"):
+        return True
+    if value in ("false", "0", "no", "n", "off"):
+        return False
+    return default
+
+
 def _parse_user_ids(raw_value: str) -> list[int]:
     """Parse comma-separated Telegram user IDs, skipping malformed entries."""
     user_ids: list[int] = []
@@ -244,9 +254,7 @@ class Config:
 
         # Screenshots, clipboard text and remote-viewer links are sent to the
         # chat the command came from, so by default only private chats are served.
-        cls.ALLOW_GROUP_CHATS = (
-            os.getenv("ALLOW_GROUP_CHATS", "false").strip().lower() == "true"
-        )
+        cls.ALLOW_GROUP_CHATS = _env_bool("ALLOW_GROUP_CHATS", False)
 
         cls.GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
 
@@ -295,12 +303,7 @@ class Config:
             os.getenv("AI_PROVIDER_ORDER", ",".join(_DEFAULT_AI_PROVIDER_ORDER))
         )
 
-        cls.GOOGLE_OAUTH_ENABLED = (
-            os.getenv(
-                "GOOGLE_OAUTH_ENABLED",
-                os.getenv("ANTIGRAVITY_ENABLED", "true"),
-            )
-        ).lower() == "true"
+        cls.GOOGLE_OAUTH_ENABLED = _env_bool("GOOGLE_OAUTH_ENABLED", True, "ANTIGRAVITY_ENABLED")
 
         # Resolve auth mode: explicit GEMINI_AUTH_MODE takes priority,
         # otherwise derive from legacy GOOGLE_OAUTH_ENABLED / GOOGLE_API_KEY.
@@ -348,12 +351,7 @@ class Config:
 
         cls.UPLOAD_EXPIRY_TIME = os.getenv("UPLOAD_EXPIRY_TIME", "1h")
 
-        cls.AUTO_UPDATE_ENABLED = (
-            os.getenv(
-                "AUTO_UPDATE_ENABLED",
-                os.getenv("AUTO_UPDATE_CHECK", "true"),
-            )
-        ).lower() == "true"
+        cls.AUTO_UPDATE_ENABLED = _env_bool("AUTO_UPDATE_ENABLED", True, "AUTO_UPDATE_CHECK")
 
         cls.AUTO_UPDATE_INTERVAL_MINUTES = _env_int(
             "AUTO_UPDATE_INTERVAL_MINUTES",
@@ -364,12 +362,8 @@ class Config:
         cls.LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 
         # ── Remote desktop ──────────────────────────────────────────
-        cls.REMOTE_ENABLED = (
-            os.getenv("REMOTE_ENABLED", "true").strip().lower() == "true"
-        )
-        cls.REMOTE_AI_TOOLS_ENABLED = (
-            os.getenv("REMOTE_AI_TOOLS_ENABLED", "true").strip().lower() == "true"
-        )
+        cls.REMOTE_ENABLED = _env_bool("REMOTE_ENABLED", True)
+        cls.REMOTE_AI_TOOLS_ENABLED = _env_bool("REMOTE_AI_TOOLS_ENABLED", True)
         cls.REMOTE_BIND_HOST = os.getenv("REMOTE_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
         try:
             cls.REMOTE_IDLE_TIMEOUT_SECS = max(
@@ -412,9 +406,7 @@ class Config:
             cls.REMOTE_PORT = port if 1024 <= port <= 65535 else 0
         except ValueError:
             cls.REMOTE_PORT = 0
-        cls.REMOTE_MENU_BUTTON = (
-            os.getenv("REMOTE_MENU_BUTTON", "true").strip().lower() != "false"
-        )
+        cls.REMOTE_MENU_BUTTON = _env_bool("REMOTE_MENU_BUTTON", True)
         capture_mode = os.getenv("REMOTE_CAPTURE", "mss").strip().lower()
         cls.REMOTE_CAPTURE = capture_mode if capture_mode in ("mss", "dxcam") else "mss"
         try:

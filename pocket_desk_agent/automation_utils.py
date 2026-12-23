@@ -1,5 +1,6 @@
 """Utility functions for Windows automation commands."""
 
+import io
 import os
 import platform
 import re
@@ -104,6 +105,23 @@ def find_text_in_image(image: Image.Image, search_text: str) -> List[OCRMatch]:
     except Exception as e:
         logger.error(f"OCR failed: {e}", exc_info=True)
         raise
+
+
+_PHOTO_MAX_BYTES = 9_500_000  # Telegram takes photos up to 10 MB
+
+
+def photo_bytes(image: Image.Image) -> io.BytesIO:
+    """A picture as Telegram accepts it: PNG, or JPEG where the PNG is too big.
+
+    A busy 4K screen or several monitors easily pass 10 MB as PNG.
+    """
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    if buffer.tell() > _PHOTO_MAX_BYTES:
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="JPEG", quality=85)
+    buffer.seek(0)
+    return buffer
 
 
 def _configure_tesseract(pytesseract: Any) -> None:

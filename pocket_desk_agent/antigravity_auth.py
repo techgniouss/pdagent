@@ -464,7 +464,7 @@ class AntigravityOAuth:
         if load_data is None:
             self._update_status(
                 "Could not determine Google Cloud project ID. "
-                "Set GOOGLE_PROJECT_ID in your config or .env file."
+                "Set GOOGLE_PROJECT_ID with 'pdagent configure' or in ~/.pdagent/.env."
             )
             return
 
@@ -475,7 +475,7 @@ class AntigravityOAuth:
         else:
             self._update_status(
                 err or "Could not determine Google Cloud project ID. "
-                "Set GOOGLE_PROJECT_ID in your config or .env file."
+                "Set GOOGLE_PROJECT_ID with 'pdagent configure' or in ~/.pdagent/.env."
             )
     
     def _save_tokens(self) -> None:

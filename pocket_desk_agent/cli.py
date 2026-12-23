@@ -44,9 +44,25 @@ def _tesseract_available() -> bool:
     """Return True if the Tesseract binary is installed and reachable."""
     try:
         import pytesseract
+        from pocket_desk_agent.automation_utils import _configure_tesseract
+
+        # Its Windows installer doesn't put it on PATH; look where it goes.
+        _configure_tesseract(pytesseract)
         pytesseract.get_tesseract_version()
         return True
     except Exception:
+        return False
+
+
+def _winget_install(package: str) -> bool:
+    """Install one package with winget. False when it failed or winget is missing."""
+    try:
+        return subprocess.run(
+            ["winget", "install", package, "--silent", "--accept-package-agreements", "--accept-source-agreements"],
+            check=False,
+        ).returncode == 0
+    except OSError:
+        print("winget isn't on this PC (it comes with \"App Installer\" from the Microsoft Store).")
         return False
 
 
@@ -62,16 +78,7 @@ def _ensure_tesseract() -> None:
         answer = input("Install via winget now? [Y/n]: ").strip().lower()
         if answer in ("", "y", "yes"):
             print("Installing Tesseract OCR via winget...")
-            result = subprocess.run(
-                [
-                    "winget", "install", "UB-Mannheim.TesseractOCR",
-                    "--silent",
-                    "--accept-package-agreements",
-                    "--accept-source-agreements",
-                ],
-                check=False,
-            )
-            if result.returncode == 0:
+            if _winget_install("UB-Mannheim.TesseractOCR"):
                 print("Tesseract OCR installed successfully.")
                 print("You may need to restart your terminal for PATH changes to take effect.")
             else:
@@ -120,12 +127,7 @@ def _ensure_agent_desktop(interactive: bool = True) -> None:
         if answer not in ("y", "yes"):
             print("Skipping. Install Node.js from https://nodejs.org, then run: pdagent setup")
             return
-        result = subprocess.run(
-            ["winget", "install", "OpenJS.NodeJS.LTS", "--silent",
-             "--accept-package-agreements", "--accept-source-agreements"],
-            check=False,
-        )
-        if result.returncode != 0:
+        if not _winget_install("OpenJS.NodeJS.LTS"):
             print("winget could not install Node.js. Install it from https://nodejs.org, then run: pdagent setup")
             return
         print("Node.js installed. Open a new terminal (so npm is on PATH) and run: pdagent setup")
@@ -203,7 +205,10 @@ def _auto_configure() -> None:
     """Auto-trigger the setup wizard and system dependency check on first run."""
     from pocket_desk_agent.configure import has_config, run_configure_wizard
 
-    if not has_config() and not existing_app_path(".env").exists():
+    from pocket_desk_agent.config import Config
+
+    # Settings given as environment variables are a complete setup too.
+    if not has_config() and not existing_app_path(".env").exists() and Config.validate():
         run_configure_wizard(reconfigure=False)
         _ensure_tesseract()
         _ensure_agent_desktop()
@@ -537,7 +542,14 @@ def main(argv: list[str] | None = None) -> int:
         "version": _version,
     }
 
-    return dispatch[args.command]()
+    try:
+        return dispatch[args.command]()
+    except EOFError:
+        _safe_print("This asks questions, so it needs a terminal window you can type in.")
+        return 1
+    except KeyboardInterrupt:
+        print()
+        return 130
 
 
 if __name__ == "__main__":

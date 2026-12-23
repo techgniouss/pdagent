@@ -83,7 +83,7 @@ Nothing else leaves the machine.
 | :--- | :--- | :--- |
 | Bot config (`TELEGRAM_BOT_TOKEN`, etc.) | `~/.pdagent/config` | User-readable only |
 | OAuth tokens (Antigravity / Gemini CLI) | `~/.config/antigravity-chatbot/tokens.json` or `~/.config/pdagent-gemini/tokens.json` | `chmod 600` (Unix) / `icacls` restricted (Windows) |
-| Dropbox access token | `~/.pdagent/config` or `.env` | User-readable only |
+| Dropbox access token | `~/.pdagent/credentials` or `~/.pdagent/.env` | User-readable only |
 
 **Never commit** `.env` files, `~/.pdagent/config`, or any OAuth token file to version control.
 

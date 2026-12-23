@@ -13,8 +13,6 @@ and Anthropic's own tools.
 
 from __future__ import annotations
 
-import configparser
-import io
 import os
 import re
 from dataclasses import dataclass
@@ -214,23 +212,6 @@ def test_chat(base_url: str, model: str, api_key: str = "", timeout: float = 120
     return True, text.strip()[:200] or "(empty reply)"
 
 
-def _read(path) -> configparser.ConfigParser:
-    parser = configparser.ConfigParser(interpolation=None)
-    if path.exists():
-        parser.read(path, encoding="utf-8-sig")
-    return parser
-
-
-def _write_credentials(path, parser: configparser.ConfigParser) -> None:
-    from pocket_desk_agent.json_store import write_private_text
-
-    buffer = io.StringIO()
-    buffer.write("# Pocket Desk Agent — credentials\n")
-    buffer.write("# Keep this file private. Do not share or commit it.\n\n")
-    parser.write(buffer)
-    write_private_text(path, buffer.getvalue())
-
-
 def save_provider(
     provider: str,
     *,
@@ -251,7 +232,7 @@ def save_provider(
     spec = PROVIDERS[provider]
     configure_module.ensure_app_dir()
     cfg_path = configure_module.config_path()
-    cfg = _read(cfg_path)
+    cfg = configure_module.read_ini(cfg_path)
     if not cfg.has_section("bot"):
         cfg["bot"] = {}
     env: dict[str, str] = {}
@@ -263,11 +244,11 @@ def save_provider(
         env[f"{spec.env}_BASE_URL"] = normalize_base_url(base_url)
     if api_key is not None:
         cred_path = configure_module.credentials_path()
-        cred = _read(cred_path)
+        cred = configure_module.read_ini(cred_path)
         if not cred.has_section("default"):
             cred["default"] = {}
         cred["default"][f"{spec.ini_prefix}_api_key"] = api_key.strip()
-        _write_credentials(cred_path, cred)
+        configure_module.write_credentials(cred_path, cred)
         env[f"{spec.env}_API_KEY"] = api_key.strip()
     os.environ.update(env)
     Config.load()
@@ -374,7 +355,7 @@ def set_order(order: list[str]) -> list[str]:
 
     configure_module.ensure_app_dir()
     cfg_path = configure_module.config_path()
-    cfg = _read(cfg_path)
+    cfg = configure_module.read_ini(cfg_path)
     if not cfg.has_section("bot"):
         cfg["bot"] = {}
     cfg["bot"]["ai_provider_order"] = ",".join(order)

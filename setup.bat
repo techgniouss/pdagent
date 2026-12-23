@@ -26,22 +26,6 @@ if errorlevel 1 (
 echo OK Package installed (pdagent CLI available)
 echo.
 
-REM Setup .env
-if not exist .env (
-    echo Creating .env file...
-    copy .env.example .env
-    echo √ .env created
-    echo.
-    echo ! Please edit .env with your credentials:
-    echo    - TELEGRAM_BOT_TOKEN
-    echo    - TELEGRAM_BOT_USERNAME
-    echo    - AUTHORIZED_USER_IDS
-    echo.
-) else (
-    echo √ .env already exists
-    echo.
-)
-
 REM Check / install Tesseract OCR
 echo Checking Tesseract OCR...
 tesseract --version >nul 2>&1
@@ -104,7 +88,7 @@ echo Setup Complete!
 echo ==================================
 echo.
 echo Next steps:
-echo 1. Edit .env with your credentials
+echo 1. Run: pdagent configure (bot token, your Telegram ID, AI sign-in^)
 echo 2. Run: pdagent auth (if not authenticated^)
 echo 3. Run: pdagent
 echo.

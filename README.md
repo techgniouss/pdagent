@@ -267,15 +267,17 @@ The Gemini authentication step offers four choices:
 
 > **Token refresh:** OAuth tokens (options 1 and 2) are stored locally under `~/.pdagent/auth/` and refresh automatically in the background. You will only need to re-authenticate if you explicitly log out or if the refresh token expires (typically after 7 days of inactivity).
 
-> **Switching providers:** You can switch between auth modes at any time. Run `pdagent auth` and choose "Switch Provider", or use `/logout` then `/login` in Telegram to start a fresh auth flow.
+> **Switching providers:** You can switch between auth modes at any time. Send `/login` in Telegram and pick the other sign-in, or run `pdagent configure` on the PC and choose "Gemini Auth Mode".
 
 ### Manual Configuration
 
-Copy the template and edit it:
+The wizard (`pdagent configure`) writes these for you. To set them by hand instead, copy the template to the bot's own folder and edit it there (a `.env` in the project folder isn't read):
 
 ```bash
-cp .env.example .env
+mkdir -p ~/.pdagent && cp .env.example ~/.pdagent/.env
 ```
+
+Put Windows paths in single quotes, because `\n` or `\t` inside double quotes becomes a line break or a tab.
 
 **Required variables:**
 
@@ -283,7 +285,7 @@ cp .env.example .env
 TELEGRAM_BOT_TOKEN="your_telegram_bot_token"
 TELEGRAM_BOT_USERNAME="your_bot_username"
 AUTHORIZED_USER_IDS="123456789"
-APPROVED_DIRECTORIES="C:\Users\YourName\Documents"
+APPROVED_DIRECTORIES='C:\Users\YourName\Documents'
 ```
 
 **Google/Gemini authentication — optional, required only for AI chat and `/enhance`:**

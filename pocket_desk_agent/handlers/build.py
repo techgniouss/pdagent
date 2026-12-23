@@ -511,7 +511,7 @@ def upload_to_tempfile(file_path: str) -> dict:
 
 def upload_to_dropbox(file_path: str) -> dict:
     """
-    Upload file to Dropbox (requires DROPBOX_ACCESS_TOKEN in .env).
+    Upload file to Dropbox (requires DROPBOX_ACCESS_TOKEN).
 
     Returns:
         dict with 'success', 'link', 'error' keys
@@ -534,7 +534,7 @@ def upload_to_dropbox(file_path: str) -> dict:
         if not access_token or access_token == 'your_dropbox_access_token_here':
             return {
                 'success': False,
-                'error': 'Dropbox not configured. Add DROPBOX_ACCESS_TOKEN to .env file.'
+                'error': 'Dropbox isn\'t set up. Run "pdagent configure" on the PC and choose Dropbox Access Token.'
             }
 
         # Initialize Dropbox client with timeout
@@ -635,7 +635,7 @@ def upload_to_dropbox(file_path: str) -> dict:
                 f'Make sure you:\n'
                 f'1. Set permissions in Dropbox App Console\n'
                 f'2. Generated NEW token after setting permissions\n'
-                f'3. Updated .env with the new token'
+                f'3. Saved the new token with "pdagent configure" and restarted the bot'
             )
         }
     except Exception as e:
@@ -941,16 +941,20 @@ async def monitor_build_window(bot, chat_id: int, user_id: int, window_title: st
         logger.info("Starting build screenshot monitoring for window: %s", window_title)
 
         for i in range(max_screenshots):
-            screenshot = await asyncio.to_thread(capture_full_screen)
-            if screenshot:
-                await bot.send_photo(
-                    chat_id=chat_id,
-                    photo=screenshot,
-                    caption=f"📸 Build Progress (Update #{i + 1} of {max_screenshots})",
-                )
-                logger.info("Sent build screenshot #%d", i + 1)
-            else:
-                logger.warning("Failed to capture build screenshot #%d", i + 1)
+            try:
+                screenshot = await asyncio.to_thread(capture_full_screen)
+                if screenshot:
+                    await bot.send_photo(
+                        chat_id=chat_id,
+                        photo=screenshot,
+                        caption=f"📸 Build Progress (Update #{i + 1} of {max_screenshots})",
+                    )
+                    logger.info("Sent build screenshot #%d", i + 1)
+                else:
+                    logger.warning("Failed to capture build screenshot #%d", i + 1)
+            except Exception as exc:
+                # A short network problem must not end the other updates.
+                logger.warning("Build screenshot #%d not sent: %s", i + 1, exc)
 
             await asyncio.sleep(60)
 
@@ -998,43 +1002,13 @@ def capture_full_screen():
     try:
         import pyautogui
         
-        # Take screenshot
-        screenshot = pyautogui.screenshot()
-        
-        # Convert to bytes
-        img_byte_arr = io.BytesIO()
-        screenshot.save(img_byte_arr, format='PNG')
-        img_byte_arr.seek(0)
-        
-        return img_byte_arr
+        from pocket_desk_agent.automation_utils import photo_bytes
+
+        return photo_bytes(pyautogui.screenshot())
         
     except Exception as e:
         logger.error(f"Error capturing full screen screenshot: {e}")
         return None
-
-
-def capture_window_screenshot(window):
-    """Capture screenshot of a specific window."""
-    try:
-        # Get window position and size
-        left, top, width, height = window.left, window.top, window.width, window.height
-        
-        # Use PIL to capture screenshot
-        from PIL import ImageGrab
-        screenshot = ImageGrab.grab(bbox=(left, top, left + width, top + height))
-        
-        # Convert to bytes
-        img_byte_arr = io.BytesIO()
-        screenshot.save(img_byte_arr, format='PNG')
-        img_byte_arr.seek(0)
-        
-        return img_byte_arr
-        
-    except Exception as e:
-        logger.error(f"Error capturing window screenshot: {e}")
-        return None
-
-
 
 
 # APK Retrieval Commands
@@ -1050,7 +1024,7 @@ async def getapk_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     current_dir = str(file_manager.get_current_dir(user_id))
     success, message = prepare_apk_retrieval_workflow(user_id, current_dir)
-    await update.message.reply_text(message)
+    await reply_long_text(update.message, message)
     if success:
         logger.info("Prepared APK retrieval workflow for user %s in %s", user_id, current_dir)
     else:
@@ -1087,16 +1061,13 @@ async def check_apk_retrieval_selection(update: Update, context: ContextTypes.DE
             if 1 <= position <= len(repos):
                 selected_repo = repos[position - 1]
         else:
-            # Try to match by name
-            for repo_path in repos:
-                repo_name = os.path.basename(repo_path)
-                if selection.lower() in repo_name.lower():
-                    selected_repo = repo_path
-                    break
+            position = _match_name(selection, [os.path.basename(path) for path in repos])
+            if position is not None:
+                selected_repo = repos[position]
         
         if not selected_repo:
             await update.message.reply_text(
-                f"❌ Invalid selection. Please reply with a number (1-{len(repos)}) or repository name."
+                f"❌ Invalid selection. Please reply with a number (1-{len(repos)}) or the full repository name."
             )
             return True
         
@@ -1312,7 +1283,7 @@ async def send_document_with_upload_fallback(
             f"☁️ Dropbox\n"
             f"  • Unlimited file size\n"
             f"  • Permanent storage\n"
-            f"  • Requires DROPBOX_ACCESS_TOKEN in .env\n\n"
+            f"  • Needs a Dropbox token (pdagent configure)\n\n"
             f"Select an option below:",
             reply_markup=_build_large_file_upload_markup(offer_id),
         )

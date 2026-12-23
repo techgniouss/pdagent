@@ -117,7 +117,7 @@ Config precedence (highest to lowest):
 1. Shell environment variables
 2. `~/.pdagent/config`
 3. `~/.pdagent/.env`
-4. `.env` in cwd
+4. `~/.pd-agent/config` and `~/.pd-agent/.env` (older folder)
 
 ### 4. `file_manager.py`
 Secure file system abstraction. All paths are validated against `APPROVED_DIRECTORIES` using `Path.relative_to()` (not string prefix matching). Always route new file operations through `FileManager._is_safe_path()`.

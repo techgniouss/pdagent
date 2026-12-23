@@ -60,7 +60,7 @@ After selecting the scopes, click **Submit**.
 
 ## 4. Add the Token to Pocket Desk Agent
 
-Add the token to `.env` or `~/.pdagent/config`:
+Run `pdagent configure` on the PC and choose "Dropbox Access Token", or add the token to `~/.pdagent/.env`:
 
 ```ini
 DROPBOX_ACCESS_TOKEN=sl.your_access_token_here

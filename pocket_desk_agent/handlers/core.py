@@ -329,16 +329,11 @@ async def aiprovider_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     new_order = list(dict.fromkeys(raw_tokens))  # de-dupe, keep order
 
-    import configparser
     from pocket_desk_agent import configure as configure_module
 
     configure_module.ensure_app_dir()
-    cfg_parser = configparser.ConfigParser(interpolation=None)
     cfg_path = configure_module.config_path()
-    if cfg_path.exists():
-        cfg_parser.read(cfg_path, encoding="utf-8-sig")
-    if not cfg_parser.has_section("bot"):
-        cfg_parser["bot"] = {}
+    cfg_parser = configure_module.read_config(cfg_path)
     cfg_parser["bot"]["ai_provider_order"] = ",".join(new_order)
 
     configure_module.write_config_file(cfg_path, cfg_parser)

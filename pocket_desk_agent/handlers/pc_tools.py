@@ -119,11 +119,7 @@ def _save_feature(key: str, env_name: str, value: str) -> None:
 
     configure.ensure_app_dir()
     path = configure.config_path()
-    import configparser
-
-    parser = configparser.ConfigParser(interpolation=None)
-    if path.exists():
-        parser.read(path, encoding="utf-8-sig")
+    parser = configure.read_ini(path)
     if not parser.has_section("features"):
         parser["features"] = {}
     parser["features"][key] = value

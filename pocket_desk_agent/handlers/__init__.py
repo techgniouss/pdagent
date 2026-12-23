@@ -129,7 +129,6 @@ from pocket_desk_agent.handlers.build import (  # noqa: F401
     monitor_build_window,
     stopbuildscreenshot_command,
     capture_full_screen,
-    capture_window_screenshot,
     getapk_command,
     check_apk_retrieval_selection,
     show_folder_contents,

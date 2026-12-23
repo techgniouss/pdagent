@@ -136,9 +136,8 @@ pocket-desk-agent/
 git clone https://github.com/techgniouss/pocket-desk-agent.git
 cd pocket-desk-agent
 pip install -e ".[dev]"
-cp .env.example .env          # then fill in credentials
-# OR use interactive wizard:
-pdagent configure
+pdagent configure             # interactive wizard (writes ~/.pdagent/config and credentials)
+# OR by hand: copy .env.example to ~/.pdagent/.env (a .env in the project folder isn't read)
 ```
 
 The `[2/3] Gemini AI Authentication` step in the wizard offers four options:

@@ -435,28 +435,18 @@ async def setnvidiakey_command(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         return
 
-    import configparser
-    import io
     import os
 
     from pocket_desk_agent import configure as configure_module
     from pocket_desk_agent.config import Config
-    from pocket_desk_agent.json_store import write_private_text
 
     configure_module.ensure_app_dir()
-    cred_parser = configparser.ConfigParser(interpolation=None)
     cred_path = configure_module.credentials_path()
-    if cred_path.exists():
-        cred_parser.read(cred_path, encoding="utf-8-sig")
+    cred_parser = configure_module.read_ini(cred_path)
     if not cred_parser.has_section("default"):
         cred_parser["default"] = {}
     cred_parser["default"]["nvidia_api_key"] = key
-
-    buffer = io.StringIO()
-    buffer.write("# Pocket Desk Agent — credentials\n")
-    buffer.write("# Keep this file private. Do not share or commit it.\n\n")
-    cred_parser.write(buffer)
-    write_private_text(cred_path, buffer.getvalue())
+    configure_module.write_credentials(cred_path, cred_parser)
 
     os.environ["NVIDIA_API_KEY"] = key
     Config.load()

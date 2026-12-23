@@ -30,7 +30,7 @@ Typical flow:
 
 ## Configuration
 
-Set your repository root in `.env` or `~/.pdagent/config`:
+Run `pdagent configure` on the PC and choose "Default Projects Directory", or set it in `~/.pdagent/.env`:
 
 ```ini
 CLAUDE_DEFAULT_REPO_PATH=C:\Users\YourName\Projects

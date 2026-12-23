@@ -894,16 +894,13 @@ def _setup_markup():
 
 
 def _save_remote_setting(key: str, env_name: str, value: str) -> None:
-    import configparser
     import os
 
     from pocket_desk_agent import configure
 
     configure.ensure_app_dir()
     path = configure.config_path()
-    parser = configparser.ConfigParser(interpolation=None)
-    if path.exists():
-        parser.read(path, encoding="utf-8-sig")
+    parser = configure.read_ini(path)
     if not parser.has_section("remote"):
         parser["remote"] = {}
     parser["remote"][key] = value
@@ -916,15 +913,14 @@ def _save_tunnel_token(token: str) -> None:
     import os
 
     from pocket_desk_agent import configure
-    from pocket_desk_agent.ai_providers import _read, _write_credentials
 
     configure.ensure_app_dir()
     path = configure.credentials_path()
-    parser = _read(path)
+    parser = configure.read_ini(path)
     if not parser.has_section("default"):
         parser["default"] = {}
     parser["default"]["cloudflare_tunnel_token"] = token
-    _write_credentials(path, parser)
+    configure.write_credentials(path, parser)
     os.environ["PDAGENT_CLOUDFLARE_TUNNEL_TOKEN"] = token
     Config.load()
 

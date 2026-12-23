@@ -53,7 +53,7 @@ Write-Host "==================================" -ForegroundColor Cyan
 Write-Host ""
 Write-Host "Next Steps:" -ForegroundColor White
 Write-Host "  1. Activate the venv:   .\.venv\Scripts\Activate.ps1" -ForegroundColor White
-Write-Host "  2. Create a .env file (copying .env.example) and add your tokens" -ForegroundColor White
+Write-Host "  2. Run 'pdagent configure' to add your bot token and Telegram ID" -ForegroundColor White
 Write-Host "  3. Run 'python scripts\manage_auth.py' to link your Google account" -ForegroundColor White
 Write-Host "  4. Run 'pdagent' to start the bot" -ForegroundColor Green
 Write-Host ""
