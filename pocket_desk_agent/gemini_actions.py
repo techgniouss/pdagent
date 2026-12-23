@@ -1139,6 +1139,12 @@ async def dispatch_gemini_tool(
                 "AI-initiated remote-desktop requests are disabled. The user can run /remote manually.",
             )
         existing = _get_for_user(user_id)
+        if existing and existing.waiting:
+            return GeminiToolResult(
+                True,
+                "A remote session is already starting. Its link isn't online yet; the bot messages the user as "
+                "soon as it opens. Don't start another one.",
+            )
         if existing:
             return GeminiToolResult(
                 True,
@@ -1182,6 +1188,12 @@ async def dispatch_gemini_tool(
         status = sanitized_status(user_id)
         if not status.get("active"):
             return GeminiToolResult(True, "Remote desktop session: inactive.")
+        if not status.get("link_online"):
+            return GeminiToolResult(
+                True,
+                "Remote desktop session: starting. Its link isn't online yet, because Cloudflare starts the address "
+                "late. The bot messages the user as soon as it opens.",
+            )
         return GeminiToolResult(
             True,
             (

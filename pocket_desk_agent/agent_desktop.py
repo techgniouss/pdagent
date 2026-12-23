@@ -226,17 +226,32 @@ def click(ref: str, *, headed: bool = False) -> tuple[bool, str]:
     return False, f"{error.get('code', 'ERROR')}: {error.get('message', 'click failed')}"
 
 
-def read_texts(app: str, *, limit: int = 300) -> list[str]:
+def screen_access(envelope: Optional[dict[str, Any]]) -> str:
+    """"granted", "denied", … from the answer to ``status``; "unknown" when it doesn't say."""
+    data = (envelope or {}).get("data") or {}
+    access = (data.get("permissions") or {}).get("accessibility")
+    if isinstance(access, dict):  # {"state": "denied", "suggestion": …}
+        access = access.get("state")
+    return str(access or "unknown").lower()
+
+
+def read_texts(app: str, *, limit: int = 2000) -> list[str]:
     """The text pieces agent-desktop can see in ``app``, top to bottom.
 
     Chat apps show each message as text elements, so the last few entries are
     usually the latest reply. Empty strings and duplicates in a row are dropped.
     """
+    # Plain text has no ref to act on, so find_elements() would leave it out.
+    envelope = run(["find", "--app", app, "--limit", str(max(1, limit)), "--role", "statictext"])
+    if not envelope or not envelope.get("ok"):
+        return []
     texts: list[str] = []
-    for element in find_elements(app, role="text", limit=limit):
-        name = element.name.strip()
-        if name and (not texts or texts[-1] != name):
-            texts.append(name)
+    for match in (envelope.get("data") or {}).get("matches") or []:
+        if not isinstance(match, dict):
+            continue
+        text = str(match.get("name") or match.get("value") or "").strip()
+        if text and (not texts or texts[-1] != text):
+            texts.append(text)
     return texts
 
 

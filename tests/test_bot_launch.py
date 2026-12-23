@@ -1,5 +1,6 @@
 """Starting in the background: what `pdagent start`, /restart and /update rely on."""
 
+import logging
 import os
 import subprocess
 import sys
@@ -123,12 +124,43 @@ def test_a_bot_started_by_an_older_version_lets_go_of_its_log(tmp_path) -> None:
         "print('console text'); sys.stdout.flush()\n"
         "os.write(2, b'raw error')\n"
     )
+    # Not a virtual environment's python.exe: on Windows that is a small starter
+    # that keeps the log open for as long as the bot runs (see the next test).
+    python = getattr(sys, "_base_executable", None) or sys.executable
     with open(log, "ab") as out:
-        started = subprocess.Popen([sys.executable, "-c", code], stdout=out, stderr=out,
+        started = subprocess.Popen([python, "-c", code], stdout=out, stderr=out,
+                                   env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))},
                                    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     assert started.wait(60) == 0, log.read_text() + console.read_text()
     assert (tmp_path / "bot.log.1").exists() and log.stat().st_size < 400
     assert "console text" in console.read_text() and "raw error" in console.read_text()
+
+
+def test_a_log_that_cannot_be_renamed_goes_on_and_rotates_later(tmp_path, monkeypatch) -> None:
+    log = tmp_path / "bot.log"
+    (tmp_path / "bot.log.1").write_text("older", encoding="utf-8")
+    now, locked = [1000.0], [True]
+    replace = os.replace
+
+    def held_open(source, target):
+        if locked[0]:
+            raise PermissionError(32, "in use")
+        replace(source, target)
+
+    monkeypatch.setattr(bot_launch.os, "replace", held_open)
+    monkeypatch.setattr(bot_launch.time, "monotonic", lambda: now[0])
+    handler = bot_launch.BotLogHandler(log, maxBytes=100, backupCount=2, encoding="utf-8")
+    logger = logging.Logger("test")
+    logger.addHandler(handler)
+    for number in range(5):
+        logger.info("line %d %s", number, "x" * 60)
+    assert [f"line {number}" in log.read_text() for number in range(5)] == [True] * 5
+    assert (tmp_path / "bot.log.1").read_text() == "older"  # and no older log was lost
+    locked[0], now[0] = False, now[0] + 3601
+    logger.info("after")
+    handler.close()
+    assert log.read_text() == "after\n" and "line 4" in (tmp_path / "bot.log.1").read_text()
+    assert (tmp_path / "bot.log.2").read_text() == "older"
 
 
 def test_background_start_keeps_the_log_to_the_bot_alone(folder, monkeypatch) -> None:

@@ -134,10 +134,7 @@ def _ensure_agent_desktop(interactive: bool = True) -> None:
 def _print_agent_desktop_status() -> None:
     from pocket_desk_agent import agent_desktop
 
-    envelope = agent_desktop.run(["status"])
-    data = (envelope or {}).get("data") or {}
-    permissions = data.get("permissions") or {}
-    access = permissions.get("accessibility", "unknown")
+    access = agent_desktop.screen_access(agent_desktop.run(["status"]))
     print(f"agent-desktop: {agent_desktop.find_executable()} (UI Automation access: {access})")
     if access == "denied":
         print("  Run the bot in your normal signed-in Windows session (not as a service) so it can use UI Automation.")

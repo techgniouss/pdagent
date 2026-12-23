@@ -105,7 +105,9 @@ HTTPS for the PC; the bot passes on the page it names.
 ## Quick start
 
 1. In Telegram: `/remote`
-2. Bot replies within 10–15 seconds with a message like:
+2. Bot replies within 10–30 seconds with a message like the one below. If
+   Cloudflare hasn't put the new address online by then, the bot says so, keeps
+   the session open and sends the link as soon as it works:
 
    ```
    ✅ Remote desktop ready.
@@ -272,6 +274,21 @@ behind it. When one fails, the message names the step and what to do.
   (`~/.pdagent/cloudflared-quick.yml`), because rules in
   `~/.cloudflared/config.yml` would otherwise replace the viewer and the phone
   would get an empty page. Your own settings aren't changed.
+
+**"Your link isn't online yet"**
+- Cloudflare starts the addresses of new quick links late at times: from a few
+  minutes to about 20
+  ([cloudflare/cloudflared#1835](https://github.com/cloudflare/cloudflared/issues/1835)).
+  It isn't your PC, phone or cloudflared version.
+- Leave the session running. The bot looks every few seconds and sends the link
+  when it opens. Sending `/remote` again keeps the same link, because a new one
+  starts the wait over. The session's time limits start when the link works.
+- After 45 minutes without an address the bot stops and says so.
+- A fixed link of your own (above) doesn't have this wait.
+
+**"Cloudflare isn't giving your network another quick link" (error 429)**
+- Your network asked for many quick links in a short time. Wait about 10
+  minutes, then send `/remote` once.
 
 **URL never arrives, or the PC never connects to it**
 - Cloudflare's connection uses port 7844. The bot tries UDP first and then

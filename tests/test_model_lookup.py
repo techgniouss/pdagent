@@ -149,13 +149,13 @@ def test_an_odd_entry_does_not_hide_the_good_ones(bot) -> None:
 
 
 def test_a_model_about_to_be_turned_off_is_not_taken(bot) -> None:
-    bot.lists["openai"] = {"data": [{"id": "gpt-6.5-luna", "shutdown_date": time.strftime("%Y-%m-%d")}]}
+    bot.lists["openai"] = {"data": [{"id": "gpt-6-luna"}, {"id": "gpt-6.5-luna", "shutdown_date": time.strftime("%Y-%m-%d")}]}
     model_lookup.look("openai")
     assert bot.asked == []
 
 
 def test_a_model_the_user_picked_is_kept(bot) -> None:
-    bot.lists["openai"] = _names("gpt-7-luna", "gpt-7-sol")
+    bot.lists["openai"] = _names("gpt-7-luna", "gpt-7-sol", "gpt-6-luna", "gpt-6-sol")
     bot.answers = {"gpt-7-luna": OK, "gpt-7-sol": OK}
     for picked in ("gpt-6-sol", "gpt-6-luna"):  # the second is also the bot's own default
         assert ai_providers.set_model("openai", picked) == picked
@@ -221,7 +221,7 @@ def test_nvidia_moves_both_its_models_and_is_left_alone_at_its_limit(bot, monkey
     assert model_lookup.look("nvidia") is False and bot.asked == []
     client.limiter.clear_pause(client._limit_key())
     assert model_lookup.look("nvidia") is True
-    assert (Config.NVIDIA_MODEL, Config.NVIDIA_VISION_MODEL) == (chat, vision)
+    assert (Config.NVIDIA_MODEL, Config.NVIDIA_VISION_MODEL) == (vision, vision)
 
 
 def test_an_update_with_a_newer_default_wins_over_an_older_find(bot, monkeypatch) -> None:
@@ -392,22 +392,13 @@ def test_gemini_goes_back_when_the_newer_model_refuses(gemini, monkeypatch) -> N
     assert result.text == "ready" and "went back to gemini-2.5-flash" in note and Config.GEMINI_MODEL == "gemini-2.5-flash"
 
 
-def test_an_antigravity_sign_in_is_asked_for_its_models(gemini, monkeypatch) -> None:
-    login = SimpleNamespace(ensure_valid_token=lambda: True, access_token="t", project_id="p")
+def test_a_google_sign_in_is_never_used_to_look_for_models(gemini, monkeypatch) -> None:
+    """Google's terms don't allow its Antigravity sign-in in other apps."""
     monkeypatch.setattr(Config, "GEMINI_AUTH_MODE", "antigravity")
-    monkeypatch.setattr(model_lookup, "_google_sign_in", lambda: ("antigravity", login))
-    gemini.replies["gemini-3.8-flash"] = gemini.good
-    sent = []
-
-    def post(url, **kwargs):
-        sent.append((url, kwargs["json"]))
-        return SimpleNamespace(status_code=200, json=lambda: {"models": {"gemini-3.8-flash": {}, "claude-sonnet-5": {}}})
-
-    monkeypatch.setattr(model_lookup.requests, "post", post)
-    assert model_lookup.look("gemini") is True
-    assert Config.GEMINI_MODEL == "gemini-3.8-flash" and sent[0][1] == {"project": "p"}
-    monkeypatch.setattr(model_lookup, "_google_sign_in", lambda: ("gemini-cli", login))
-    assert model_lookup.list_offers("gemini")[0] == []
+    monkeypatch.setattr(model_lookup.requests, "post", lambda *a, **k: pytest.fail("asked"))
+    monkeypatch.setattr(model_lookup, "_ask", lambda *a: pytest.fail("asked"))
+    assert model_lookup.look("gemini") is False
+    assert Config.GEMINI_MODEL == "gemini-2.5-flash"
 
 
 # ── From Telegram ─────────────────────────────────────────────────────────

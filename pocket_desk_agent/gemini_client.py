@@ -26,8 +26,6 @@ from pocket_desk_agent.ai_tool_loop import (
 )
 from pocket_desk_agent.ai_types import ProviderResult
 from pocket_desk_agent.constants import (
-    ANTIGRAVITY_ENDPOINT_DAILY,
-    ANTIGRAVITY_ENDPOINT_AUTOPUSH,
     ANTIGRAVITY_ENDPOINT_PROD,
     ANTIGRAVITY_HEADERS,
     GEMINI_API_BASE_URL,
@@ -291,14 +289,50 @@ def _get_code_assist_headers(auth_mode: str, access_token: str) -> dict:
 def _get_code_assist_endpoints(auth_mode: str) -> list[str]:
     """Return the endpoint fallback order for the Code Assist backend.
 
-    Antigravity OAuth creds have quota on the sandbox endpoints (daily/
-    autopush), NOT on prod — prod returns 429 RESOURCE_EXHAUSTED for every
-    Antigravity-issued token — so try sandboxes first, prod as last resort.
-    Gemini-CLI creds only have quota on prod.
+    Google's test servers (daily/autopush), which once answered Antigravity
+    sign-ins, are closed to everyone outside Google now, so only the public
+    one is left. It refuses those sign-ins: see :func:`_sign_in_refused`.
     """
-    if auth_mode == AUTH_MODE_ANTIGRAVITY:
-        return [ANTIGRAVITY_ENDPOINT_DAILY, ANTIGRAVITY_ENDPOINT_AUTOPUSH, ANTIGRAVITY_ENDPOINT_PROD]
     return [ANTIGRAVITY_ENDPOINT_PROD]
+
+
+# Google's terms for Antigravity (section 6) don't allow its sign-in in other
+# apps. Asking again with one does no good and can cost the user their
+# Antigravity access, so after a refusal the bot leaves it alone for a day.
+_CLOSED_SECS = 24 * 3600
+_closed_until: dict[str, float] = {}
+_NOT_ALLOWED = ("tos_violation", "terms of service", "unsupported_client")
+
+
+def _sign_in_refused(auth_mode: str, resp: requests.Response) -> bool:
+    """Whether Google refuses the way this bot is signed in, not this one request."""
+    text = (resp.text or "").lower()
+    if resp.status_code == 403 and any(mark in text for mark in _NOT_ALLOWED):
+        return True
+    # Every Antigravity sign-in gets this bare "exhausted" here, even the first
+    # time. A real limit says when to come back.
+    return auth_mode == AUTH_MODE_ANTIGRAVITY and resp.status_code == 429 and _asked_wait(resp) is None
+
+
+def _sign_in_closed(auth_mode: str) -> dict:
+    which = "an Antigravity" if auth_mode == AUTH_MODE_ANTIGRAVITY else "a Gemini CLI"
+    why = (
+        "Its rules don't allow that sign-in in other apps, and using it here can cost you your Antigravity access."
+        if auth_mode == AUTH_MODE_ANTIGRAVITY else "Google ended it for personal accounts."
+    )
+    return {
+        "rate_limited": True,  # nothing a retry or another model can fix
+        "error": (
+            f"Google doesn't answer this bot with {which} sign-in any more. {why}\n\n"
+            "Use a Gemini API key instead. You can make one for free on your phone: send /aimodel gemini and tap "
+            "Paste API key."
+        ),
+    }
+
+
+def allow_one_try() -> None:
+    """Ask Google again now, for a test the user asked for."""
+    _closed_until.clear()
 
 def _build_wrapped_body(project_id: str, model: str, history: list, message: Optional[str] = None) -> Tuple[dict, ResolvedModel]:
     resolved = resolve_model(model)
@@ -587,7 +621,7 @@ def _limited_error(pause: float) -> dict:
 
 
 def _gemini_problem(err: str) -> str:
-    return explain("Gemini", err, command="pdagent configure on the PC")
+    return explain("Gemini", err, command="/aimodel gemini")
 
 
 class GeminiClient:
@@ -901,6 +935,12 @@ class GeminiClient:
                         return answer
             return response_data
 
+        if first_gone and wanted == Config.GEMINI_MODEL:
+            # Even the bot's own fallbacks are gone: take what the key's list offers.
+            name = await loop.run_in_executor(
+                None, model_lookup.find_replacement, "gemini", "GEMINI_MODEL", wanted)
+            if name:
+                return (await ask(name))[0]
         return last_response
 
     async def send_message(
@@ -1099,12 +1139,12 @@ class GeminiClient:
     def _call_code_assist_raw(self, auth_mode: str, token: str, wrapped: dict) -> dict:
         """Call Google's internal Code Assist backend for OAuth auth modes.
 
-        Tries endpoints in the mode's fallback order (see
-        _get_code_assist_endpoints). For Antigravity mode this is
-        [daily, autopush, prod]; when none of them answers, the error that
-        says most is returned, not simply the last one. Gemini-CLI mode has
-        a single endpoint (prod).
+        Tries the endpoints of _get_code_assist_endpoints; when none of them
+        answers, the error that says most is returned, not simply the last one.
         """
+        sign_in = ProviderLimiter.key(token, auth_mode)
+        if time.monotonic() < _closed_until.get(sign_in, 0):
+            return _sign_in_closed(auth_mode)
         headers = _get_code_assist_headers(auth_mode, token)
         headers["Accept"] = "application/json"
         limit_key = ProviderLimiter.key(token, str(wrapped.get("model") or ""))
@@ -1131,10 +1171,11 @@ class GeminiClient:
                 except Exception as e:
                     network_error = str(e)
                     logger.warning(f"Endpoint {url} error: {e}")
+            if any(_sign_in_refused(auth_mode, resp) for resp in refusals) and refusals[0].status_code in (403, 429):
+                _closed_until[sign_in] = time.monotonic() + _CLOSED_SECS
+                return _sign_in_closed(auth_mode)
             if not refusals:
                 return {"error": f"Failed to connect: {network_error or 'Unknown error'}"}
-            # The first endpoint is the one this sign-in belongs to; the last
-            # one answers 429 to every Antigravity sign-in whatever is wrong.
             # An unknown model is worth reporting from any of them, because
             # another model is tried then.
             refusal = refusals[0]

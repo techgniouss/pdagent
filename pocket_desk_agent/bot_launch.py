@@ -12,10 +12,12 @@ the packages the bot depends on.
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
 import time
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -86,6 +88,35 @@ def release_log_file(log_file: Path, console_file: Path) -> bool:
         except (OSError, ValueError):
             continue
     return moved
+
+
+class BotLogHandler(RotatingFileHandler):
+    """A rotating log that goes on in the same file while Windows won't let it be renamed.
+
+    Another program can hold bot.log open, such as the small starter program of
+    a Python virtual environment after an update from an older version. The
+    plain handler then drops every line; this one tries again an hour later.
+    """
+
+    _not_before = 0.0
+
+    def shouldRollover(self, record: logging.LogRecord) -> bool:  # noqa: N802 (logging's own name)
+        return time.monotonic() >= self._not_before and bool(super().shouldRollover(record))
+
+    def doRollover(self) -> None:  # noqa: N802
+        if self.stream:
+            self.stream.close()
+            self.stream = None  # type: ignore[assignment]
+        aside = f"{self.baseFilename}.moving"
+        try:
+            # Tried first by itself: the older logs must not be shifted for nothing.
+            os.replace(self.baseFilename, aside)
+            os.replace(aside, self.baseFilename)
+        except OSError:
+            self._not_before = time.monotonic() + 3600
+            self.stream = self._open()
+            return
+        super().doRollover()
 
 
 def _new_text(path: Path, offset: int) -> str:

@@ -19,8 +19,8 @@ _PROVIDER_LABELS = {
 _ALL = tuple(_PROVIDER_LABELS)
 
 _NO_PROVIDER_MESSAGE = (
-    "No AI provider is configured. Use /login to sign in to Gemini, "
-    "or /aimodel to use NVIDIA, OpenRouter, OpenAI, Claude or your own model."
+    "No AI is set up yet. Send /aimodel to add one: Gemini (a free key works), NVIDIA, OpenRouter, OpenAI, Claude "
+    "or your own model."
 )
 
 

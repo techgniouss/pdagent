@@ -2,7 +2,7 @@
 
 ## Overview
 
-The vast majority of commands work immediately after installation with **no authentication required**. Only Gemini AI features (chat and image analysis) need a Google account linked via OAuth.
+The vast majority of commands work immediately after installation with **no authentication required**. Only AI features (chat and image analysis) need an AI provider: a Gemini API key, or any other provider in `/aimodel`.
 
 ---
 
@@ -14,9 +14,9 @@ The vast majority of commands work immediately after installation with **no auth
 - **Photo messages** — sending images for Gemini Vision analysis
 - `/enhance <text>` — rewrite a prompt using Gemini
 
-If you use any of these without authenticating first, the bot will reply with a prompt to run `/login`. No action is taken and no error is logged — it is a clean, user-facing redirect.
+If you use any of these without authenticating first, the bot will reply with how to set one up. No action is taken and no error is logged — it is a clean, user-facing redirect.
 
-**To authenticate:** Use `/login` in Telegram and follow the instructions. See [MOBILE_AUTHENTICATION.md](MOBILE_AUTHENTICATION.md).
+**To set up Gemini:** send `/aimodel gemini` and paste an API key (recommended), or use `/login` for a Google sign-in, which Google may refuse for other apps. See [MOBILE_AUTHENTICATION.md](MOBILE_AUTHENTICATION.md).
 
 ---
 

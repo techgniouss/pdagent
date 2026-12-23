@@ -61,6 +61,13 @@ With Claude desktop and Antigravity open:
 
 ## 5. Remote desktop on a phone
 
+Before the steps below, on the quick link: `/remote` either gives a link that
+opens at once, or says the link isn't online yet with Status, Stop and Other
+ways in. In the second case send `/remote` again (same wait, no new tunnel),
+then wait for "Your link is online after N minutes": that link must open. Note
+the minutes. Do it with the oldest and the newest cloudflared you have; the
+newest can give `words.something.trycloudflare.com`.
+
 Open `/remote` on the phone (once in the browser, once with "Open inside Telegram").
 
 1. **Speed:** the top bar shows ms, fps, KB and q. Type in Notepad on the PC: each letter, including a full stop, shows within one frame, not seconds later. Leave the screen still: fps falls to about 0 and PC CPU to about 1 %.

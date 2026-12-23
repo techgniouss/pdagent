@@ -20,8 +20,6 @@ from pocket_desk_agent.json_store import write_private_text
 from pocket_desk_agent.constants import (
     OAUTH_REDIRECT_URI,
     ANTIGRAVITY_SCOPES,
-    ANTIGRAVITY_ENDPOINT_DAILY,
-    ANTIGRAVITY_ENDPOINT_AUTOPUSH,
     ANTIGRAVITY_ENDPOINT_PROD,
     GEMINI_CLI_HEADERS,
     ANTIGRAVITY_HEADERS,
@@ -460,7 +458,7 @@ class AntigravityOAuth:
             self.project_id = manual_project
             return
 
-        endpoints = [ANTIGRAVITY_ENDPOINT_PROD, ANTIGRAVITY_ENDPOINT_DAILY, ANTIGRAVITY_ENDPOINT_AUTOPUSH]
+        endpoints = [ANTIGRAVITY_ENDPOINT_PROD]
         metadata = {
             "ideType": "ANTIGRAVITY",
             "platform": "PLATFORM_UNSPECIFIED",

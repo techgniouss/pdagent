@@ -44,8 +44,8 @@ async def login_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # API key mode — no login needed
     if Config.GEMINI_AUTH_MODE == AUTH_MODE_APIKEY:
         await update.message.reply_text(
-            "ℹ️ Your bot is configured to use an *API Key* — no OAuth login needed.\n\n"
-            "Just start chatting! Use /checkauth to verify.",
+            "ℹ️ Gemini uses an *API key* here, so there is nothing to sign in to.\n\n"
+            "Just start chatting! /aimodel gemini tests or changes the key.",
             parse_mode="Markdown",
         )
         return
@@ -71,8 +71,8 @@ async def login_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # Show 2-option inline keyboard
     keyboard = [
+        [InlineKeyboardButton("🔑 Use a Gemini API key (recommended)", callback_data="aim:gemini")],
         [
             InlineKeyboardButton(
                 "🔵 Antigravity OAuth",
@@ -85,10 +85,11 @@ async def login_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
     ]
     await update.message.reply_text(
-        "🔐 *Choose your authentication method:*\n\n"
-        "🔵 *Antigravity OAuth* — Uses the internal Google API (requires GCP project)\n"
-        "🟢 *Gemini CLI OAuth*  — Uses the public Gemini API (no GCP project needed)\n\n"
-        "Both methods use browser-based Google login.",
+        "🔐 *Connect Gemini*\n\n"
+        "🔑 *API key*: the way that works for everyone. Make one for free on your phone and paste it here.\n\n"
+        "The Google sign-ins below are for work accounts that still have access. Google doesn't answer apps like "
+        "this one with a personal Antigravity or Gemini CLI sign-in any more, and its rules don't allow an "
+        "Antigravity sign-in in other apps.",
         parse_mode="Markdown",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
@@ -327,7 +328,7 @@ async def checkauth_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         key_set = bool(Config.GOOGLE_API_KEY)
         await update.message.reply_text(
             f"{'✅' if key_set else '❌'} *API Key Mode*\n\n"
-            f"API key: {'configured ✓' if key_set else 'not set — run pdagent configure'}",
+            f"API key: {'configured ✓' if key_set else 'not set, add it with /aimodel gemini'}",
             parse_mode="Markdown",
         )
         return
@@ -375,7 +376,7 @@ async def logout_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if Config.GEMINI_AUTH_MODE == AUTH_MODE_APIKEY:
         await update.message.reply_text(
             "ℹ️ Gemini uses an API key on this PC, so there is no sign-in to end.\n\n"
-            "To stop using it, change the key or the sign-in way with pdagent configure on the PC."
+            "To change the key or go back to a Google sign-in, send /aimodel gemini."
         )
         return
 

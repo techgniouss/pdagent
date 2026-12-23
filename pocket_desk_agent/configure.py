@@ -685,11 +685,11 @@ def _run_full_wizard() -> None:
     # ------------------------------------------------------------------
     print("\n[2/3] Gemini AI Authentication")
     print("-" * 40)
-    print("  How do you want to authenticate with Gemini AI?")
-    print("    1) Antigravity OAuth  (recommended — browser-based, internal Google API)")
-    print("    2) Gemini CLI OAuth   (browser-based, public Gemini API — no GCP project needed)")
-    print("    3) Google API Key     (paste a key directly)")
-    print("    4) Setup Later        (skip — authenticate later via /login in Telegram)")
+    print("  How do you want to use Gemini AI?")
+    print("    1) Gemini API key     (recommended: make one for free at aistudio.google.com/apikey)")
+    print("    2) Antigravity OAuth  (Google no longer answers this for personal accounts, and doesn't allow it in other apps)")
+    print("    3) Gemini CLI OAuth   (Google ended it for personal accounts; work accounts may still have it)")
+    print("    4) Setup Later        (skip: add a key or another AI with /aimodel in Telegram)")
 
     gemini_auth_mode = "antigravity"
     google_oauth_enabled = "true"
@@ -699,30 +699,32 @@ def _run_full_wizard() -> None:
     do_oauth_later = False
     while True:
         choice = input("  Choice [1]: ").strip() or "1"
-        if choice == "1":
+        if choice == "2":
             gemini_auth_mode = "antigravity"
             google_oauth_enabled = "true"
             google_api_key = ""
             google_oauth_client_id = ""
             google_oauth_client_secret = ""
-            print("  Antigravity OAuth selected — uses built-in credentials (zero config).")
+            print("  Antigravity OAuth selected.")
             break
-        elif choice == "2":
+        elif choice == "3":
             gemini_auth_mode = "gemini-cli"
             google_oauth_enabled = "true"
             google_api_key = ""
             google_oauth_client_id = ""
             google_oauth_client_secret = ""
-            print("  Gemini CLI OAuth selected — uses public Gemini API, no GCP project needed.")
+            print("  Gemini CLI OAuth selected.")
             break
-        elif choice == "3":
+        elif choice == "1":
             gemini_auth_mode = "apikey"
             google_oauth_enabled = "false"
-            google_api_key = _prompt_required(
-                "Google API Key",
-                hint="Get from Google AI Studio: aistudio.google.com",
+            google_api_key = _prompt_optional(
+                "Gemini API key",
+                hint="Make one at aistudio.google.com/apikey, or press Enter to add it later with /aimodel in Telegram",
+                default="",
                 secret=True,
             )
+            do_oauth_later = not google_api_key
             break
         elif choice == "4":
             do_oauth_later = True
@@ -732,7 +734,7 @@ def _run_full_wizard() -> None:
             google_oauth_client_id = ""
             google_oauth_client_secret = ""
             print("  Skipping authentication setup.")
-            print("  You can authenticate later using /login in Telegram after starting the bot.")
+            print("  Add a Gemini key or another AI later with /aimodel in Telegram.")
             break
         else:
             print("  Please enter 1, 2, 3, or 4.")
@@ -1258,10 +1260,10 @@ def _update_gemini_auth(
     """Prompt for and update the Gemini authentication mode."""
     current_mode = cfg_parser.get("bot", "gemini_auth_mode", fallback="antigravity")
     print(f"\n  Current auth mode: {current_mode}")
-    print("  How do you want to authenticate with Gemini AI?")
-    print("    1) Antigravity OAuth  (recommended — browser-based, internal Google API)")
-    print("    2) Gemini CLI OAuth   (browser-based, public Gemini API — no GCP project needed)")
-    print("    3) Google API Key     (paste a key directly)")
+    print("  How do you want to use Gemini AI?")
+    print("    1) Gemini API key     (recommended: make one for free at aistudio.google.com/apikey)")
+    print("    2) Antigravity OAuth  (Google no longer answers this for personal accounts, and doesn't allow it in other apps)")
+    print("    3) Gemini CLI OAuth   (Google ended it for personal accounts; work accounts may still have it)")
 
     google_api_key = ""
     gemini_auth_mode = current_mode
@@ -1272,24 +1274,24 @@ def _update_gemini_auth(
         if not choice:
             print("  Auth mode unchanged.")
             return
-        if choice == "1":
+        if choice == "2":
             gemini_auth_mode = "antigravity"
             google_oauth_enabled = "true"
             google_api_key = ""
             print("  Antigravity OAuth selected.")
             break
-        elif choice == "2":
+        elif choice == "3":
             gemini_auth_mode = "gemini-cli"
             google_oauth_enabled = "true"
             google_api_key = ""
             print("  Gemini CLI OAuth selected.")
             break
-        elif choice == "3":
+        elif choice == "1":
             gemini_auth_mode = "apikey"
             google_oauth_enabled = "false"
             google_api_key = _prompt_required(
                 "Google API Key",
-                hint="Get from Google AI Studio: aistudio.google.com",
+                hint="Make one at aistudio.google.com/apikey",
                 secret=True,
             )
             break

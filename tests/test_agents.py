@@ -344,9 +344,16 @@ def test_raw_args_keep_line_breaks() -> None:
 def test_read_app_text(monkeypatch) -> None:
     from pocket_desk_agent import agent_desktop
 
-    elements = [agent_desktop.DesktopElement(ref=f"@s:e{i}", name=n, role="text")
-                for i, n in enumerate(["Hi", "Hi", "", "Here is the fix", "Done"])]
-    monkeypatch.setattr(agent_desktop, "find_elements", lambda app, **kw: elements)
+    asked = []
+
+    def run(args):  # as agent-desktop 1.4.1 answers: plain text has a role of its own and no ref
+        asked.append(args)
+        if "statictext" not in args:
+            return {"ok": False, "error": {"code": "INVALID_ARGS", "message": "Unknown role query"}}
+        matches = [{"role": "statictext", "name": name} for name in ("Hi", "Hi", "", "Here is the fix")]
+        return {"ok": True, "data": {"matches": [*matches, {"role": "statictext", "value": "Done"}]}}
+
+    monkeypatch.setattr(agent_desktop, "run", run)
     assert agent_desktop.read_texts("Claude") == ["Hi", "Here is the fix", "Done"]
     assert agent_desktop.last_text("Claude", max_chars=12) == "Here is the fix\nDone"[-12:]
 
@@ -369,6 +376,7 @@ def test_window_prompt_comes_to_telegram_and_is_clicked_only_after_a_tap(monkeyp
 
     monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
     monkeypatch.setattr(agent_desktop, "find_elements", find)
+    monkeypatch.setattr(agent_desktop, "read_texts", lambda app, **kw: [e.name for e in screen if e.role == "text"])
     monkeypatch.setattr(agent_desktop, "click", lambda ref, headed=False: (clicked.append(ref) or True, ""))
     scheduling._asked_permission_prompts.clear()
     bot = _Bot()

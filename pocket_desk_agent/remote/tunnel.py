@@ -44,7 +44,9 @@ from pocket_desk_agent.remote.install import find_installed_binary, no_window_fl
 
 logger = logging.getLogger(__name__)
 
-_URL_PATTERN = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+# Cloudflare can put another part between the words and the domain
+# (words.something.trycloudflare.com); newer cloudflared versions get those.
+_URL_PATTERN = re.compile(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.trycloudflare\.com")
 # Hostnames cloudflared mentions in its own log/error lines (e.g. the
 # "Post https://api.trycloudflare.com/tunnel" failure) that are not tunnels.
 _NON_TUNNEL_HOSTS = frozenset({"api"})
@@ -169,13 +171,20 @@ def connection_confirmed(proc: asyncio.subprocess.Process) -> bool:
     return id(proc) in _CONFIRMED
 
 
+def _is_limited(lines: list[str]) -> bool:
+    """Cloudflare refused another quick link because this network asked for many."""
+    text = "\n".join(lines).lower()
+    return any(mark in text for mark in ("status 429", "status_code=429", "too many requests", "error code: 1015"))
+
+
 def explain_output(lines: list[str]) -> str:
     """What went wrong and what to do, from what cloudflared printed."""
     text = "\n".join(lines).lower()
-    if "status 429" in text or "status_code=429" in text or "too many requests" in text or "error code: 1015" in text:
+    if _is_limited(lines):
         return (
-            "Cloudflare is limiting new quick links from your network right now. "
-            "Try again in a few minutes, or use a fixed link of your own with /remote setup."
+            "Cloudflare isn't giving your network another quick link right now, because it asked for many in a "
+            "short time (error 429). Wait about 10 minutes, then send /remote once. Each new try can make the wait "
+            "longer. A fixed address of your own doesn't have this limit: /remote setup."
         )
     # Not just "certificate": every start prints a harmless line about a
     # missing origin certificate.
@@ -399,7 +408,8 @@ async def start_quick_tunnel(port: int) -> tuple[asyncio.subprocess.Process, str
             "[remote] cloudflared start attempt %d/%d failed (%s). Last output: %s",
             attempt, _START_MAX_ATTEMPTS, problem or "no connection to Cloudflare confirmed", " | ".join(lines[-5:]),
         )
-        if last:
+        # After a "too many" answer, asking again at once only makes it worse.
+        if last or _is_limited(lines):
             raise RuntimeError(explain_output(lines))
         await asyncio.sleep(_START_RETRY_BACKOFF_SECS * attempt)
 

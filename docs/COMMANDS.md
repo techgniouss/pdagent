@@ -36,8 +36,8 @@ Manage the fundamental runtime state, session lifecycle, and system capabilities
 | `/help` | Show the interactive help menu. | `/help` |
 | `/status` | Verify Gemini API and session status. | `/status` |
 | `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`, `local`, `openrouter`, `openai`, `anthropic`; `claude`, `ollama` and `chatgpt` also work). | `/aiprovider local,gemini` |
-| `/aimodel` | Set up every AI provider with buttons: keep each one on its newest suitable model by itself (`/aimodel auto on\|off\|now`, `/aimodel <provider> model <name>\|auto`), paste an API key (your message is deleted after saving), set your own model's server, pick a model, test it, try it first or turn it off. Also signs you in to OpenRouter from your phone, and to Claude Code and Codex with your Claude or ChatGPT plan. | `/aimodel`, `/aimodel local ollama qwen3.8:27b` |
-| `/login` | Choose an authentication method and generate an OAuth link for Gemini access. | `/login` |
+| `/aimodel` | Set up every AI provider with buttons: keep each one on its newest suitable model by itself (`/aimodel auto on\|off\|now`, `/aimodel <provider> model <name>\|auto`), paste an API key (your message is deleted after saving), set your own model's server, pick a model, test it, try it first or turn it off. Also signs you in to OpenRouter from your phone, and to Claude Code and Codex with your Claude or ChatGPT plan. `/aimodel gemini` sets up a Gemini API key, tests it, or goes back to your Google sign-in. | `/aimodel`, `/aimodel gemini`, `/aimodel local ollama qwen3.8:27b` |
+| `/login` | Set up Gemini: an API key (recommended), or a Google sign-in, which Google may refuse for other apps. | `/login` |
 | `/authcode <code>` | Complete OAuth login with the authorization code from your browser. | `/authcode 4/1ABCDEF...` |
 | `/checkauth` | Verify current authentication status and token health. | `/checkauth` |
 | `/logout` | Sign out, revoke credentials, and clear the session. | `/logout` |
@@ -170,7 +170,7 @@ Stream your desktop to a mobile browser and control mouse + keyboard from anywhe
 | `/remote` | Start a live remote-control session. Returns a public HTTPS URL and a QR code. The first browser that opens the link is bound to the session. | `/remote` |
 | `/remote status` | Show the active session (address, open connections, idle time, FPS, quality, start time) with buttons for a fresh link. | `/remote status` |
 | `/remote stop` | Stop the active remote session for this user. | `/remote stop` |
-| `/remote setup` | Choose the link: the quick link (default), your own Cloudflare tunnel, or Tailscale. Paste the tunnel token and address here. | `/remote setup` |
+| `/remote setup` | Choose the link: the quick link (default), your own Cloudflare tunnel, or Tailscale. Paste the tunnel token and address here. A quick link can take minutes to come online at Cloudflare; the bot keeps it open and sends it as soon as it works. | `/remote setup` |
 
 The message has **Open inside Telegram**, **New link**, **Status** and **Stop** buttons, and while a session runs a **Remote** button sits next to the message box.
 

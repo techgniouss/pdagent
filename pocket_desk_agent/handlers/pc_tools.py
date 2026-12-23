@@ -151,6 +151,7 @@ _SECRET_PATTERNS = (
     re.compile(r"\b(sk|rk|pk)-[A-Za-z0-9_-]{12,}"),              # OpenAI / Anthropic / OpenRouter style keys
     re.compile(r"\bnvapi-[A-Za-z0-9_-]{12,}"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),                     # Google API keys
+    re.compile(r"\bAQ\.[0-9A-Za-z_-]{20,}"),
     re.compile(r"\bya29\.[0-9A-Za-z._-]+"),                      # Google access tokens
     re.compile(r"\b1//[0-9A-Za-z_-]{20,}"),                      # Google refresh tokens
     re.compile(r"(?i)(authorization|api[_-]?key|token|secret|password|code)(\"?\s*[:=]\s*\"?)[^\s\"',}]+"),

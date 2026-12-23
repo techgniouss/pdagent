@@ -90,7 +90,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"• 💻 Claude desktop control\n"
             f"• 🔨 Build & APK management\n\n"
             f"To enable AI chat:\n"
-            f"Use /login to authenticate with Gemini, or /aimodel for another AI model\n\n"
+            f"Send /aimodel to add an AI, such as Gemini with a free key\n\n"
             f"Tap a button below, or use /help for all commands.",
             reply_markup=main_menu_markup(),
         )
@@ -114,7 +114,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     auth_note = (
         ""
         if is_authenticated
-        else "\n\n⚠️ AI chat needs /login (Gemini) or a model set up with /aimodel."
+        else "\n\n⚠️ AI chat needs an AI. Add one with /aimodel, such as Gemini with a free key."
     )
 
     # Split into multiple messages to stay under Telegram's 4096-char limit.
@@ -354,8 +354,7 @@ async def enhance_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Check that at least one AI provider is usable
     if not ai_router.configured_providers(user_id):
         await update.message.reply_text(
-            "No AI provider is configured. Use /login to sign in to Gemini, "
-            "or /aimodel to set up another AI model."
+            "No AI is set up yet. Send /aimodel to add one, for example a Gemini API key."
         )
         return
 
@@ -541,7 +540,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "🔓 No AI provider is available (Gemini session expired/signed out, "
             "and no other AI model is set up).\n\n"
-            "Use /login to sign in to Gemini, or /aimodel for NVIDIA, OpenAI, Claude, OpenRouter or your own model."
+            "Send /aimodel to add one: Gemini (a free key works), NVIDIA, OpenAI, Claude, OpenRouter or your own model."
         )
         return
 
@@ -585,7 +584,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "🔓 No AI provider is available (Gemini session expired/signed out, "
             "and no other AI model is set up).\n\n"
-            "Use /login to sign in to Gemini, or /aimodel for NVIDIA, OpenAI, Claude, OpenRouter or your own model."
+            "Send /aimodel to add one: Gemini (a free key works), NVIDIA, OpenAI, Claude, OpenRouter or your own model."
         )
         return
 
@@ -618,7 +617,7 @@ async def handle_image_document(update: Update, context: ContextTypes.DEFAULT_TY
         await update.message.reply_text(
             "🔓 No AI provider is available (Gemini session expired/signed out, "
             "and no other AI model is set up).\n\n"
-            "Use /login to sign in to Gemini, or /aimodel for NVIDIA, OpenAI, Claude, OpenRouter or your own model."
+            "Send /aimodel to add one: Gemini (a free key works), NVIDIA, OpenAI, Claude, OpenRouter or your own model."
         )
         return
 

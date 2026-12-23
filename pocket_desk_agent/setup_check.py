@@ -163,6 +163,22 @@ def _check_models(report: Report) -> None:
         configure.write_config_file(path, parser)
 
 
+def _check_gemini(report: Report) -> None:
+    """Google closed this way of using Gemini; whoever still has it hears what works now."""
+    from pocket_desk_agent import model_lookup
+    from pocket_desk_agent.config import Config
+    from pocket_desk_agent.constants import AUTH_MODE_ANTIGRAVITY, AUTH_MODE_APIKEY
+
+    if Config.GEMINI_AUTH_MODE == AUTH_MODE_APIKEY:
+        return
+    login = model_lookup._google_sign_in()
+    if login is not None and login[0] == AUTH_MODE_ANTIGRAVITY:
+        report.todo["gemini"] = (
+            "Gemini: Google doesn't answer apps like this one with an Antigravity sign-in any more, and its rules "
+            "don't allow it. Add a Gemini API key instead; you can make a free one on your phone."
+        )
+
+
 # ── Start with Windows ──────────────────────────────────────────────────
 def _check_startup(report: Report) -> None:
     from pocket_desk_agent.startup_manager import StartupManager
@@ -255,6 +271,7 @@ def check(version: str, state: Optional[dict[str, Any]] = None) -> Report:
     steps: tuple[tuple[str, Callable[[], None]], ...] = (
         ("packages", lambda: _check_packages(report, memory, version)),
         ("models", lambda: _check_models(report)),
+        ("gemini", lambda: _check_gemini(report)),
         ("startup", lambda: _check_startup(report)),
         ("remote", lambda: _check_remote(report)),
         ("agent-desktop", lambda: _check_agent_desktop(report)),
@@ -297,6 +314,8 @@ def markup(points: Any) -> Any:
     rows = []
     if "agent_desktop" in points:
         rows.append([InlineKeyboardButton(INSTALL_LABEL, callback_data=INSTALL_CALLBACK)])
+    if "gemini" in points:
+        rows.append([InlineKeyboardButton("🔑 Add a Gemini key", callback_data="aim:gemini")])
     if "remote" in points:
         rows.append([InlineKeyboardButton("🖥️ Set up remote desktop", callback_data="rmt:start")])
     return InlineKeyboardMarkup(rows) if rows else None

@@ -13,7 +13,7 @@ from wakepy import keep
 from pocket_desk_agent.async_utils import spawn_background_task
 from pocket_desk_agent.process_utils import is_bot_process
 from pocket_desk_agent.app_paths import app_path, ensure_app_dir, existing_app_path
-from pocket_desk_agent.bot_launch import BACKGROUND_ENV, CONNECTED_TEXT, CONSOLE_LOG, release_log_file
+from pocket_desk_agent.bot_launch import BACKGROUND_ENV, CONNECTED_TEXT, CONSOLE_LOG, BotLogHandler, release_log_file
 from pocket_desk_agent.config import Config
 from pocket_desk_agent.log_redaction import SecretRedactingFilter
 from pocket_desk_agent.telegram_safe import MarkdownFallbackBot
@@ -58,14 +58,13 @@ _has_console = sys.stderr is not None and not _background and not _was_log_file
 
 # Configure logging to both console and file; in the background there is no
 # console to read.
-# RotatingFileHandler caps bot.log at 5 MB and keeps 3 backups (≤15 MB total).
-from logging.handlers import RotatingFileHandler as _RotatingFileHandler
+# The handler caps bot.log at 5 MB and keeps 3 backups (≤15 MB total).
 logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     level=getattr(logging, str(Config.LOG_LEVEL).strip().upper(), logging.INFO),
     handlers=[
         *([logging.StreamHandler()] if _has_console else []),
-        _RotatingFileHandler(
+        BotLogHandler(
             LOG_FILE,
             maxBytes=5 * 1024 * 1024,
             backupCount=3,

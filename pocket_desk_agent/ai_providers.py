@@ -382,6 +382,51 @@ def set_auto_models(on: bool) -> None:
     _save_bot_setting("ai_auto_models", "true" if on else "false", "AI_AUTO_MODELS")
 
 
+def save_gemini_key(key: str) -> list[str]:
+    """Use Gemini with an API key from now on. Returns the provider order."""
+    from pocket_desk_agent import configure as configure_module
+    from pocket_desk_agent.config import Config
+
+    configure_module.ensure_app_dir()
+    path = configure_module.credentials_path()
+    saved = configure_module.read_ini(path)
+    if not saved.has_section("default"):
+        saved["default"] = {}
+    saved["default"]["google_api_key"] = key.strip()
+    configure_module.write_credentials(path, saved)
+    configure_module.set_saved_env(GOOGLE_API_KEY=key.strip())
+    _use_gemini_with("apikey")
+    if "gemini" not in Config.AI_PROVIDER_ORDER:
+        return set_order([*Config.AI_PROVIDER_ORDER, "gemini"])
+    return list(Config.AI_PROVIDER_ORDER)
+
+
+def use_google_sign_in() -> None:
+    """Use Gemini with a Google sign-in (/login) again. The saved key stays."""
+    _use_gemini_with("antigravity")
+
+
+def _use_gemini_with(mode: str) -> None:
+    from pocket_desk_agent.config import Config
+    from pocket_desk_agent.handlers._shared import gemini_client
+
+    _save_bot_setting("google_oauth_enabled", "false" if mode == "apikey" else "true", "GOOGLE_OAUTH_ENABLED")
+    _save_bot_setting("gemini_auth_mode", mode, "GEMINI_AUTH_MODE")
+    gemini_client._auth_mode, gemini_client._oauth = Config.GEMINI_AUTH_MODE, None
+
+
+def check_gemini_key(key: str) -> str:
+    """Why Google doesn't take this key, or "" when it does or can't be asked now. Blocking."""
+    from pocket_desk_agent.constants import GEMINI_API_BASE_URL
+
+    try:
+        answer = requests.get(
+            f"{GEMINI_API_BASE_URL}/v1beta/models", headers={"x-goog-api-key": key}, params={"pageSize": 1}, timeout=15)
+    except requests.RequestException:
+        return ""
+    return f"Google didn't accept that key (error {answer.status_code})." if answer.status_code in (400, 401, 403) else ""
+
+
 def model_setting(provider: str) -> str:
     return "GEMINI_MODEL" if provider == "gemini" else f"{PROVIDERS[provider].prefix}_MODEL"
 

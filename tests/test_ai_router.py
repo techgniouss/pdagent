@@ -126,7 +126,7 @@ def test_send_message_no_provider_configured(monkeypatch) -> None:
 
     result = asyncio.run(router.send_message(1, "hi", file_manager=None))
 
-    assert "No AI provider is configured" in result
+    assert "No AI is set up yet" in result and "/aimodel" in result
 
 
 def test_send_message_with_image_falls_back_too(monkeypatch) -> None:

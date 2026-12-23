@@ -72,8 +72,6 @@ GEMINI_CLI_SCOPES = [
 ]
 
 # ── API Endpoints ────────────────────────────────────────────────────────────
-ANTIGRAVITY_ENDPOINT_DAILY = "https://daily-cloudcode-pa.sandbox.googleapis.com"
-ANTIGRAVITY_ENDPOINT_AUTOPUSH = "https://autopush-cloudcode-pa.sandbox.googleapis.com"
 ANTIGRAVITY_ENDPOINT_PROD = "https://cloudcode-pa.googleapis.com"
 
 # ── User-Agent Headers ───────────────────────────────────────────────────────
@@ -120,7 +118,7 @@ GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com"
 # `pdagent configure` runs pin those names explicitly, so Config.load()
 # remaps anything in the RETIRED_* tables to the current default.
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3-super-120b-a12b"
+DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 DEFAULT_NVIDIA_VISION_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 
 # Google closed gemini-2.5-flash to accounts that hadn't used it lately, and
@@ -137,6 +135,7 @@ RETIRED_GEMINI_MODELS = {
 }
 RETIRED_NVIDIA_MODELS = {
     "meta/llama-3.3-70b-instruct": DEFAULT_NVIDIA_MODEL,
+    "nvidia/nemotron-3-super-120b-a12b": DEFAULT_NVIDIA_MODEL,  # HTTP 410 since 2026-10-03
 }
 # (replacement, the day the provider turns the old one off), from each
 # provider's deprecation page. Before that day the user's choice stays.

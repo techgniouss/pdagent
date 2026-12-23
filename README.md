@@ -119,7 +119,7 @@ To drive Claude Code through the SDK, install the extra: `pip install "pocket-de
 | cloudflared | `/remote` | Offered by `/remote` (winget) |
 | Tailscale (optional) | A fixed `/remote` address on your own Tailscale account | [tailscale.com](https://tailscale.com), then `/remote setup` |
 | Remote extras (optional) | The PC's sound in the remote viewer, faster screen capture | `pip install "pocket-desk-agent[remote]"` |
-| An AI model | AI chat, `/enhance` | Gemini with `/login`, or `/aimodel` for NVIDIA, OpenAI, Claude, OpenRouter or your own model |
+| An AI model | AI chat, `/enhance` | `/aimodel`: a Gemini API key, or for NVIDIA, OpenAI, Claude, OpenRouter or your own model |
 | Ollama, LM Studio or another OpenAI-compatible server | Your own model, offline | [ollama.com](https://ollama.com) or [lmstudio.ai](https://lmstudio.ai), then `/aimodel` |
 | DeskDive, T3 Code | `/deskdive`, `/t3` (optional, separate projects) | See [AGENTS_CONTROL.md](docs/AGENTS_CONTROL.md) |
 
@@ -192,13 +192,11 @@ Only needed if you want AI chat, image analysis, or the `/enhance` command. All 
 
 Choose one option:
 
-Provider note: **Gemini CLI OAuth** needs no project setup. **Antigravity OAuth** uses Google's internal code-assist API, usually auto-fetches a project, and supports `GOOGLE_PROJECT_ID` override if needed.
+**Option A — API key (recommended):** Google's free tier is enough to start.
+1. Go to [Google AI Studio](https://aistudio.google.com/app/apikey) and create an API key
+2. Paste it in the setup on the PC, or later from your phone: `/aimodel gemini`, then Paste API key. The bot deletes your message, tests the key and uses it at once
 
-**Option A — OAuth (Recommended, zero config):** The bot includes built-in OAuth support — no separate GCP project or API key required for the recommended browser-login flow. During setup, choose **Antigravity OAuth** or **Gemini CLI OAuth**, or choose **Setup Later** and authenticate anytime via `/login` in Telegram.
-
-**Option B — API Key:** No login flow, just paste a key.
-1. Go to [Google AI Studio](https://aistudio.google.com/app/apikey)
-2. Create an API key — this is your `GOOGLE_API_KEY`
+**Option B — Google sign-in (Antigravity or Gemini CLI):** it may not answer. Google's terms for Antigravity don't allow its sign-in in other apps, and Google now refuses such requests. The bot keeps the option for accounts where it still works, says so when it doesn't, and leads you to a key.
 
 > **Custom OAuth app:** If you want to use your own GCP OAuth credentials instead of the built-in ones, set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in your config. The redirect URI to register is `http://localhost:51121/oauth-callback`.
 
@@ -263,14 +261,14 @@ The Gemini authentication step offers four choices:
 
 | Choice | Description | Best for |
 | :--- | :--- | :--- |
-| `1) Antigravity OAuth` | Opens browser immediately for sign-in using built-in credentials. Token auto-refreshes. | Most users — zero config, longest session lifetime |
-| `2) Gemini CLI OAuth` | Browser login against the public Gemini API. No GCP project required. Token auto-refreshes. | Users already on the Gemini CLI ecosystem |
-| `3) API Key` | Paste a Google AI Studio key. No login flow or browser needed. | Automation, headless servers, or API key preference |
-| `4) Setup Later` | Skips Gemini setup. Start the bot and authenticate via `/login` in Telegram at any time. | Trying the bot without AI first |
+| `1) Gemini API key` | Paste a Google AI Studio key. Press Enter to skip it for now. | Most users (recommended) |
+| `2) Antigravity OAuth` | Signs in with your browser. Google may refuse to answer other apps with this sign-in. | Accounts where it still works |
+| `3) Gemini CLI OAuth` | Browser login against the public Gemini API. No GCP project required. | Users already on the Gemini CLI ecosystem |
+| `4) Later` | Skips Gemini setup. Add a key any time with `/aimodel gemini` in Telegram. | Trying the bot without AI first |
 
-> **Token refresh:** OAuth tokens (options 1 and 2) are stored locally under `~/.pdagent/auth/` and refresh automatically in the background. You will only need to re-authenticate if you explicitly log out or if the refresh token expires (typically after 7 days of inactivity).
+> **Token refresh:** OAuth tokens (options 2 and 3) are stored locally under `~/.pdagent/auth/` and refresh automatically in the background. You will only need to re-authenticate if you explicitly log out or if the refresh token expires (typically after 7 days of inactivity).
 
-> **Switching providers:** You can switch between auth modes at any time. Send `/login` in Telegram and pick the other sign-in, or run `pdagent configure` on the PC and choose "Gemini Auth Mode".
+> **Switching providers:** You can switch between auth modes at any time. Send `/aimodel gemini` in Telegram to use a key or go back to your Google sign-in, or run `pdagent configure` on the PC and choose "Gemini Auth Mode".
 
 ### Manual Configuration
 
@@ -294,18 +292,16 @@ APPROVED_DIRECTORIES='C:\Users\YourName\Documents'
 **Google/Gemini authentication — optional, required only for AI chat and `/enhance`:**
 
 ```ini
-# Option 1: OAuth (recommended — built-in credentials, no GCP setup needed)
-# Use /login in Telegram to authenticate after starting the bot
-GOOGLE_OAUTH_ENABLED=true
-
-# Set GEMINI_AUTH_MODE=antigravity for the internal code-assist API
-# or GEMINI_AUTH_MODE=gemini-cli for the public Gemini API.
-# If Antigravity project auto-detection fails, set GOOGLE_PROJECT_ID.
-
-# Option 2: Direct API key
-# GEMINI_AUTH_MODE=apikey
+# Option 1: API key (recommended)
+GEMINI_AUTH_MODE=apikey
 GOOGLE_OAUTH_ENABLED=false
 GOOGLE_API_KEY="your_google_ai_studio_key"
+
+# Option 2: Google sign-in, which Google may refuse for other apps
+# GOOGLE_OAUTH_ENABLED=true
+# GEMINI_AUTH_MODE=gemini-cli    # or antigravity
+# If Antigravity project auto-detection fails, set GOOGLE_PROJECT_ID.
+# Then use /login in Telegram after starting the bot.
 
 # Optional override: bring your own GCP OAuth client
 # Register redirect URI: http://localhost:51121/oauth-callback
@@ -632,6 +628,7 @@ Pocket Desk Agent runs **entirely on your local machine**. Besides Telegram's me
 - After installing, restart your terminal before running the bot again
 
 **Gemini authentication fails**
+- "Google doesn't answer this bot with an Antigravity sign-in any more": use an API key instead. Send `/aimodel gemini` in Telegram
 - Run `pdagent auth` and choose "Login" to re-authenticate, or use `/login` in Telegram
 - For OAuth: make sure port `51121` is not blocked by a firewall or in use by another process; the bot starts a local HTTP server on that port to receive the OAuth callback
 - For API key mode: check your key is valid at [Google AI Studio](https://aistudio.google.com/app/apikey)

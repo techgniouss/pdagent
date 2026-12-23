@@ -9,6 +9,9 @@ makes no sense) leaves the current model in place.
 
 * A model that the user picked is kept. Only when the provider has turned it off
   does the bot move to a current one, and it says so.
+* A model that is gone always makes way for one that works, also when it was
+  the bot's own default: first its own kind, then the default, then what the
+  provider offers that comes closest (see ``_stand_ins``).
 * A newer model that later refuses requests the older one accepts is dropped
   again, in the middle of the same message.
 * Your own (local) models, Claude Code and Codex choose their models themselves.
@@ -22,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import re
 import struct
 import threading
 import time
@@ -33,7 +37,7 @@ import requests
 
 from pocket_desk_agent import model_state
 from pocket_desk_agent.config import Config
-from pocket_desk_agent.constants import AUTH_MODE_ANTIGRAVITY, AUTH_MODE_APIKEY, GEMINI_API_BASE_URL
+from pocket_desk_agent.constants import AUTH_MODE_APIKEY, GEMINI_API_BASE_URL
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +56,9 @@ _RETRY_AFTER = 6 * 3600  # after a list or a test that didn't get through
 _FORGET_FAILED = 30 * _DAY
 _LIST_TIMEOUT = 15
 _MOST_TESTS = 3  # test requests per setting and look-up
+_MOST_STAND_INS = 6  # the same, when the current model is gone
+_LONGEST_SEARCH = 60  # seconds after which no further stand-in is tried: a message is waiting
+_SOON = 5 * 60
 _LOOP_SLEEP = 600
 _START_DELAY = 45
 # On OpenRouter each message costs money and the price is in the list: a newer
@@ -60,7 +67,7 @@ _MOST_EXPENSIVE = 2.0
 _ENDING_SOON = 30 * _DAY
 
 _recover_lock = threading.Lock()
-_recover_tried: dict[str, float] = {}
+_recover_again: dict[str, float] = {}  # when to look again for a stand-in
 _notices: list[str] = []
 
 
@@ -110,8 +117,11 @@ def is_automatic(setting: str) -> bool:
     return Config.AI_AUTO_MODELS and not model_state.is_picked(setting, _configured(setting))
 
 
-def _setting_of(provider: str, model: str) -> Optional[str]:
-    return next((s for s in SETTINGS.get(provider, ()) if getattr(Config, s, "") == model), None)
+def _setting_of(provider: str, model: str, pictures: bool = False) -> Optional[str]:
+    names = [s for s in SETTINGS.get(provider, ()) if getattr(Config, s, "") == model]
+    if pictures and "NVIDIA_VISION_MODEL" in names:
+        return "NVIDIA_VISION_MODEL"  # one model can do both jobs, with a setting for each
+    return names[0] if names else None
 
 
 # ── What each provider offers ───────────────────────────────────────────
@@ -184,35 +194,6 @@ def _google_sign_in() -> Optional[tuple[str, Any]]:
     return None
 
 
-def _antigravity_models() -> tuple[Any, str]:
-    """The models an Antigravity sign-in may use, as Google's own app asks for them."""
-    from pocket_desk_agent.gemini_client import _get_code_assist_endpoints, _get_code_assist_headers
-
-    login = _google_sign_in()
-    if login is None:
-        return None, "not signed in"
-    mode, oauth = login
-    if mode != AUTH_MODE_ANTIGRAVITY:
-        return None, "this sign-in has no list of models"
-    if not oauth.ensure_valid_token():
-        return None, "no usable sign-in"
-    endpoint = _get_code_assist_endpoints(mode)[0]
-    try:
-        answer = requests.post(
-            f"{endpoint}/v1internal:fetchAvailableModels",
-            headers=_get_code_assist_headers(mode, oauth.access_token),
-            json={"project": oauth.project_id} if oauth.project_id else {},
-            timeout=(10, _LIST_TIMEOUT),
-        )
-        if answer.status_code != 200:
-            return None, f"HTTP {answer.status_code}"
-        models = answer.json().get("models")
-    except (requests.RequestException, ValueError, AttributeError) as exc:
-        return None, type(exc).__name__
-    names = list(models) if isinstance(models, (dict, list)) else []
-    return [{"name": name, "supportedGenerationMethods": ["generateContent"]} for name in names if isinstance(name, str)], ""
-
-
 def list_offers(provider: str) -> tuple[list[Offer], str]:
     """(the models this key or sign-in can use, why there are none)."""
     if provider == "gemini":
@@ -223,7 +204,8 @@ def list_offers(provider: str) -> tuple[list[Offer], str]:
                 f"{GEMINI_API_BASE_URL}/v1beta/models", {"x-goog-api-key": Config.GOOGLE_API_KEY}, {"pageSize": 1000})
             items = data.get("models") if isinstance(data, dict) else None
         else:
-            items, error = _antigravity_models()
+            # Google doesn't let its own apps' sign-ins be used for this.
+            return [], "this sign-in has no list of models"
     else:
         from pocket_desk_agent.ai_providers import normalize_base_url, provider_headers, settings
 
@@ -348,6 +330,64 @@ def _suitable(setting: str, offers: list[Offer], like: str, state: dict[str, Any
     return sorted(found, key=lambda offer: model_state.family(offer.name)[1], reverse=True)
 
 
+# Models that do something else than chat, by the words in their names.
+NOT_FOR_CHAT = (
+    "embed", "rerank", "guard", "safety", "reward", "retriev", "parse", "clip", "ocr", "asr", "tts", "speech",
+    "voice", "audio", "realtime", "live", "transcri", "translate", "whisper", "image", "imagen", "banana", "video",
+    "veo", "sora", "dall", "music", "lyria", "moderation", "search", "research", "detector", "topic-control", "bge-",
+    "deplot", "calibration", "pii", "gliner", "starcoder", "cosmos", "robotics", "computer-use", "decision", "aqa",
+)
+_DEAR_WORDS = frozenset({"pro", "opus", "fable", "mythos", "ultra", "max", "large"})
+_SMALL_WORDS = frozenset({"flash", "lite", "luna", "mini", "nano", "small", "haiku", "sonnet"})
+# OpenRouter lists prices. This is about twice what the bot's default costs
+# there, in dollars per token, three parts question to one part answer.
+_FAIR_PRICE = 7e-6
+
+
+def _words(name: str) -> set[str]:
+    return {word for word in re.split(r"[^a-z]+", name.lower()) if len(word) > 1}
+
+
+def _version(name: str) -> tuple[int, ...]:
+    found = re.search(r"(?<![a-z0-9])(\d{1,2})(?:\.(\d{1,2}))?(?![0-9bB])", name)
+    return tuple(int(part or 0) for part in found.groups()) if found else (0, 0)
+
+
+def _stand_ins(provider: str, setting: str, offers: list[Offer], gone: str, state: dict[str, Any]) -> list[str]:
+    """What to try in place of ``gone``, the best match first.
+
+    Its own kind and the bot's default come first. After those, any chat model
+    of the provider's list, the ones named most like the two before the rest:
+    a default can be turned off too, and then nothing of its kind may be left.
+    Where each message is paid for, only models from the cheaper ranges count.
+    """
+    default = model_state.DEFAULTS[setting]
+    names = [offer.name for like in (gone, default) for offer in _suitable(setting, offers, like, state)]
+    names.append(default)
+    names += [getattr(Config, other) for other in SETTINGS[provider] if other != setting]
+    alike = _words(gone) | _words(default)
+    rest = []
+    for offer in offers:
+        words = _words(offer.name)
+        if (
+            any(word in offer.name.lower() for word in NOT_FOR_CHAT)
+            or offer.tools is False or (offer.pictures is False and setting != "NVIDIA_MODEL")
+            or time.time() - float(state["failed"].get(offer.name) or 0) <= _FORGET_FAILED
+        ):
+            continue
+        if provider == "openrouter":
+            if offer.price is None or not 0 <= offer.price <= _FAIR_PRICE:
+                continue
+        elif _may_cost_more(provider) and (words & _DEAR_WORDS or not words & _SMALL_WORDS):
+            continue
+        rest.append((
+            offer.ending, bool(words & model_state.NOT_RELEASED), -len(words & alike), bool(words & _DEAR_WORDS),
+            tuple(-part for part in _version(offer.name)), offer.name,
+        ))
+    names += [entry[-1] for entry in sorted(rest)]
+    return [name for name in dict.fromkeys(names) if name and name != gone]
+
+
 # ── The daily look ──────────────────────────────────────────────────────
 def is_set_up(provider: str) -> bool:
     if provider == "gemini":
@@ -374,9 +414,6 @@ def _limited_now(provider: str) -> bool:
 
 def look(provider: str) -> bool:
     """Look for newer models at one provider. False when it should be tried again soon."""
-    settings = [setting for setting in SETTINGS[provider] if is_automatic(setting)]
-    if not settings:
-        return True
     if _limited_now(provider):
         return False
     offers, error = list_offers(provider)
@@ -384,9 +421,25 @@ def look(provider: str) -> bool:
         logger.info("[models] no list from %s (%s); keeping the current model", LABELS[provider], error)
         return False
     complete = True
-    for setting in settings:
-        complete = _look_for(provider, setting, offers) and complete
+    for setting in SETTINGS[provider]:
+        if is_automatic(setting):
+            complete = _look_for(provider, setting, offers) and complete
+        _replace_if_gone(provider, setting, offers)
     return complete
+
+
+def _replace_if_gone(provider: str, setting: str, offers: list[Offer]) -> None:
+    """Find out that a model was turned off before a message runs into it."""
+    current = getattr(Config, setting)
+    if any(offer.name == current for offer in offers):
+        return
+    try:
+        error = _ask(provider, setting, current).get("error")
+    except Exception as exc:
+        logger.info("[models] could not check %s: %s", current, exc)
+        return
+    if is_gone(error):
+        find_replacement(provider, setting, current, offers)
 
 
 def _look_for(provider: str, setting: str, offers: list[Offer]) -> bool:
@@ -505,7 +558,9 @@ def drop_newer(provider: str, setting: str, model: str, before: str) -> None:
     _tell(f"↩️ {LABELS[provider]}'s newer model {model} refused a request, so I went back to {before}.")
 
 
-def step_back(provider: str, model: str, error: Any, ask: Callable[[str], dict[str, Any]]) -> Optional[dict[str, Any]]:
+def step_back(
+    provider: str, model: str, error: Any, ask: Callable[[str], dict[str, Any]], pictures: bool = False,
+) -> Optional[dict[str, Any]]:
     """The answer from another model after ``model`` refused a request, or None.
 
     ``ask`` sends the same request to the model it is given. A newer model the
@@ -513,7 +568,7 @@ def step_back(provider: str, model: str, error: Any, ask: Callable[[str], dict[s
     model that is gone, a current one is looked up. When the other model fails
     too, the request was the problem, and nothing changes.
     """
-    setting = _setting_of(provider, model)
+    setting = _setting_of(provider, model, pictures)
     if setting is None:
         return None
     before = model_before(setting, model, error)
@@ -530,28 +585,34 @@ def step_back(provider: str, model: str, error: Any, ask: Callable[[str], dict[s
     return ask(replacement) if replacement else None
 
 
-def find_replacement(provider: str, setting: str, model: str) -> Optional[str]:
+def find_replacement(
+    provider: str, setting: str, model: str, offers: Optional[list[Offer]] = None,
+) -> Optional[str]:
     """A current model that answers, in place of one the provider turned off."""
     with _recover_lock:  # two messages at once must not both look
         current = getattr(Config, setting)
         if current != model:
             return current
-        key = f"{provider}:{model}"
-        if time.time() - _recover_tried.get(key, float("-inf")) < 3600:
+        key = f"{provider}:{setting}:{model}"
+        if time.monotonic() < _recover_again.get(key, 0):
             return None
-        _recover_tried[key] = time.time()
-        offers, error = list_offers(provider)
-        if error:
-            logger.info("[models] %s is gone and %s gave no list (%s)", model, LABELS[provider], error)
-            offers = []
-        state = model_state.read()
-        default = model_state.DEFAULTS[setting]
-        names = [offer.name for like in (model, default) for offer in _suitable(setting, offers, like, state)]
-        names = [name for name in dict.fromkeys([*names, default]) if name != model][:_MOST_TESTS]
-        for name in names:
-            if try_model(provider, setting, name):
+        if offers is None:
+            offers, error = list_offers(provider)
+            if error:
+                logger.info("[models] %s is gone and %s gave no list (%s)", model, LABELS[provider], error)
+        unsure = not offers
+        deadline = time.monotonic() + _LONGEST_SEARCH
+        for name in _stand_ins(provider, setting, offers, model, model_state.read())[:_MOST_STAND_INS]:
+            works = try_model(provider, setting, name)
+            if works:
                 note_replaced(provider, setting, model, name)
                 return name
+            unsure = unsure or works is None
+            if time.monotonic() > deadline or _limited_now(provider):
+                unsure = True
+                break
+        # A provider that was only busy gets another chance soon.
+        _recover_again[key] = time.monotonic() + (_SOON if unsure else 3600)
         return None
 
 

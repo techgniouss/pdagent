@@ -140,8 +140,7 @@ def _try_out(exe: Path) -> None:
             "It was downloaded but doesn't start on this PC. Windows or an antivirus may be blocking it. "
             "I removed it again."
         )
-    access = ((envelope.get("data") or {}).get("permissions") or {}).get("accessibility")
-    if access == "denied":
+    if agent_desktop.screen_access(envelope) == "denied":
         raise InstallError(
             "It starts, but Windows doesn't let it see other apps. Run the bot in your normal signed-in Windows "
             "session (not as a service), then try again."

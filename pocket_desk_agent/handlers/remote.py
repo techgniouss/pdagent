@@ -44,6 +44,12 @@ from pocket_desk_agent.remote.session import (
 logger = logging.getLogger(__name__)
 
 _WATCHDOG_INTERVAL_SECS = 10
+# A quick link whose address starts late: how often to look, how often to ask a
+# second place, when a different fault counts as real, and when to give up.
+_LINK_LOOK_SECS = 5
+_LINK_SECOND_OPINION_SECS = 60
+_LINK_FAULT_SECS = 180
+_LINK_WAIT_SECS = 45 * 60
 _CLOUDFLARED_INSTALL_HINT = (
     "cloudflared is required for the remote tunnel, and this PC doesn't have it yet.\n\n"
     "Send /remote and tap Install cloudflared, or run this on the PC:\n"
@@ -55,6 +61,33 @@ _CLOUDFLARED_BROKEN_PREFIX = "cloudflared is on this PC but doesn't start: "
 def _failed(step: str, what: str) -> str:
     """One shape for every failure: which step broke, what happened, what to do."""
     return f"❌ Remote desktop didn't start.\n\nStep that failed: {step}\n\n{what}"
+
+
+def _wait_words(seconds: float) -> str:
+    minutes = int(seconds // 60)
+    return "less than a minute" if minutes < 1 else "1 minute" if minutes == 1 else f"{minutes} minutes"
+
+
+def _waiting_text(session: RemoteSession) -> str:
+    """The link exists but Cloudflare hasn't put its address online yet."""
+    waited = time.time() - session.waiting_since
+    text = (
+        "⏳ Your link isn't online yet. I'll message you here as soon as it opens.\n\n"
+        "Cloudflare made the link, but its address starts late. That happens at Cloudflare's end at times and can "
+        "take from a few minutes to about 20. Nothing is wrong with your PC or phone.\n\n"
+        "Leave it running: a new link would start the wait over."
+    )
+    if waited >= 60:
+        text += f" Waiting for {_wait_words(waited)} so far."
+    return text + "\n\nIf you need it sooner, Tailscale doesn't use these links: tap Other ways in."
+
+
+def _gave_up_text() -> str:
+    return (
+        f"❌ The remote link never came online. Cloudflare didn't start its address in "
+        f"{_LINK_WAIT_SECS // 60} minutes, so I closed it.\n\n"
+        "Send /remote to try with a new link, or use Tailscale, which doesn't depend on these links: /remote setup."
+    )
 
 
 def _link_problem(status: str, mode: str, port: int, confirmed: bool) -> tuple[bool, str]:
@@ -85,10 +118,9 @@ def _link_problem(status: str, mode: str, port: int, confirmed: bool) -> tuple[b
             )
         return True, (
             "The link opens, but something other than the viewer answers, so the phone would show an empty page. "
-            "Send /remote again for a new link. If it stays, update cloudflared on the PC: "
-            "winget upgrade Cloudflare.cloudflared"
+            "Send /remote again for a new link. If it stays, Tailscale in /remote setup is the other way in."
         )
-    if status == health.NOT_CONNECTED or not confirmed:
+    if status in (health.NOT_CONNECTED, health.NO_ADDRESS) or not confirmed:
         return True, (
             "Cloudflare made the link, but this PC never connected to it. The PC's network, firewall or VPN is "
             "probably blocking it (it uses port 7844). Allow cloudflared in the firewall or security program, turn "
@@ -99,7 +131,8 @@ def _link_problem(status: str, mode: str, port: int, confirmed: bool) -> tuple[b
     if status == health.DNS:
         return False, (
             "The link is up, but this PC can't find its address yet. If your phone shows an empty page or "
-            "\"site can't be reached\", wait a minute and refresh, or switch between Wi-Fi and mobile data."
+            "\"site can't be reached\", Cloudflare may still be starting the address, which can take from a few "
+            "minutes to about 20. Refresh it now and then, or switch between Wi-Fi and mobile data."
         )
     return False, (
         "The link is up, but this PC couldn't open it to check it. If your phone shows an empty page, switch "
@@ -164,6 +197,14 @@ def session_markup(user_id: int, private: bool = True):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
     session = get_for_user(user_id)
+    if session and session.waiting:
+        return InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("ℹ️ Status", callback_data=f"{REMOTE_PREFIX}:status"),
+                InlineKeyboardButton("⏹ Stop", callback_data=f"{REMOTE_PREFIX}:stop"),
+            ],
+            [InlineKeyboardButton("🔀 Other ways in", callback_data=f"{REMOTE_PREFIX}:setup")],
+        ])
     base = (session.base_url or redact_viewer_url(session.tunnel_url)) if session else ""
     if not session or not base:
         return InlineKeyboardMarkup([[InlineKeyboardButton("🌐 Start remote desktop", callback_data=f"{REMOTE_PREFIX}:start")]])
@@ -288,6 +329,7 @@ def sanitized_status(user_id: int) -> dict:
         return {"active": False}
     return {
         "active": True,
+        "link_online": not session.waiting,
         "url": redact_viewer_url(session.tunnel_url),
         "idle_seconds": int(session.idle_seconds()),
         "fps": session.fps,
@@ -347,7 +389,15 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
 
     existing = get_for_user(user_id)
     if existing:
-        if _session_is_healthy(existing):
+        from pocket_desk_agent.remote.tunnel import tunnel_mode
+
+        if existing.waiting and existing.link_mode != tunnel_mode():
+            logger.info("[remote] another kind of link was chosen; dropping the one that isn't online yet")
+            await _rollback_partial_start(existing)
+        elif existing.waiting and _session_is_healthy(existing):
+            # A new link would start the wait at Cloudflare over.
+            return True, _waiting_text(existing)
+        elif _session_is_healthy(existing):
             # Each link works for one browser load, so hand out a fresh one.
             existing.new_link_token()
             existing.tunnel_url = _build_viewer_url(
@@ -359,8 +409,9 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
                 f"A remote session is already running.\n\nOpen: {existing.tunnel_url}\n\n"
                 "This new link works once. Use /remote stop to end the session.",
             )
-        logger.info("[remote] existing session for user %s is stale; recycling", user_id)
-        await _rollback_partial_start(existing)
+        else:
+            logger.info("[remote] existing session for user %s is stale; recycling", user_id)
+            await _rollback_partial_start(existing)
 
     try:
         from pocket_desk_agent.remote import tunnel as _tunnel_mod
@@ -467,59 +518,136 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
             return False, _failed("opening the link", str(exc))
 
         session.tunnel_proc = proc
+        session.link_mode = mode
         link_warning = ""
         if mode in ("quick", "cloudflare"):
             from pocket_desk_agent.remote import health as _health_mod
 
             check = await asyncio.to_thread(_health_mod.check_link, url, session.probe_id)
+            confirmed = _tunnel_mod.connection_confirmed(proc)
+            if check.status == _health_mod.NO_ADDRESS and mode == "quick" and confirmed:
+                session.waiting_url = url
+                session.waiting_since = time.time()
+                session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
+                session.link_task = asyncio.create_task(_wait_for_link(session, bot))
+                logger.info("[remote] link for user %s isn't online yet; waiting for it", user_id)
+                return True, _waiting_text(session)
             if not check.ok:
-                stop, text = _link_problem(check.status, mode, port, _tunnel_mod.connection_confirmed(proc))
+                stop, text = _link_problem(check.status, mode, port, confirmed)
                 if stop:
                     await _rollback_partial_start(session)
                     return False, _failed("checking the link", text)
                 link_warning = text
-        session.base_url = url
-        viewer_url = _build_viewer_url(url, session.link_token)
-        session.tunnel_url = viewer_url
-
+        text = await _open_session(session, url, bot, link_warning)
         session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
-        await _show_menu_button(session, bot)
-
-        # The QR code goes to another device, so it gets its own one-time code.
-        qr_url = _build_viewer_url(url, session.new_link_token())
-        qr_png = await asyncio.to_thread(_build_qr_png, qr_url)
-        if qr_png is not None:
-            try:
-                await bot.send_photo(
-                    chat_id=chat_id,
-                    photo=io.BytesIO(qr_png),
-                    caption="Scan to open the remote viewer on your phone.",
-                )
-            except Exception as exc:
-                logger.debug("[remote] QR send failed: %s", exc)
-
-        logger.info("[remote] session started for user %s on port %d (%s link)", user_id, port, mode)
-        lines = [
-            "Remote desktop ready.",
-            "",
-            f"Open: {viewer_url}",
-            "",
-            "- Tap to click, long-press to right-click, long-press then move to drag,",
-            "  two fingers to scroll, pinch to zoom. Keys, apps, files, sound and touchpad are in the bottom bar.",
-            f"- Session ends after {Config.REMOTE_IDLE_TIMEOUT_SECS // 60} min idle, with End in the viewer, or /remote stop.",
-            "- The link works once; the browser that opens it keeps access. Tap New link (or send /remote) for another.",
-            f"- The session also ends after {Config.REMOTE_MAX_SESSION_SECS // 3600} h in total.",
-        ]
-        if Config.REMOTE_MENU_BUTTON and chat_id == user_id:
-            lines.append("- While it runs, the Remote button next to the message box opens it too.")
-        for warning in (session.picture_problem, link_warning):
-            if warning:
-                lines += ["", f"⚠️ {warning}"]
-        return True, "\n".join(lines)
+        return True, text
     except Exception as exc:
         logger.exception("[remote] unexpected start failure")
         await _rollback_partial_start(session)
         return False, _failed("starting the session", f"{exc}\n\nTry /restart, then /remote.")
+
+
+async def _open_session(session: RemoteSession, url: str, bot, link_warning: str = "") -> str:
+    """Hand the working link out: QR code, Remote button, and the text with the link."""
+    session.opened(url)
+    viewer_url = _build_viewer_url(url, session.new_link_token())
+    session.tunnel_url = viewer_url
+    await _show_menu_button(session, bot)
+
+    # The QR code goes to another device, so it gets its own one-time code.
+    qr_url = _build_viewer_url(url, session.new_link_token())
+    qr_png = await asyncio.to_thread(_build_qr_png, qr_url)
+    if qr_png is not None:
+        try:
+            await bot.send_photo(
+                chat_id=session.chat_id,
+                photo=io.BytesIO(qr_png),
+                caption="Scan to open the remote viewer on your phone.",
+            )
+        except Exception as exc:
+            logger.debug("[remote] QR send failed: %s", exc)
+
+    logger.info("[remote] session open for user %s on port %d (%s link)", session.user_id, session.port, session.link_mode)
+    lines = [
+        "Remote desktop ready.",
+        "",
+        f"Open: {viewer_url}",
+        "",
+        "- Tap to click, long-press to right-click, long-press then move to drag,",
+        "  two fingers to scroll, pinch to zoom. Keys, apps, files, sound and touchpad are in the bottom bar.",
+        f"- Session ends after {Config.REMOTE_IDLE_TIMEOUT_SECS // 60} min idle, with End in the viewer, or /remote stop.",
+        "- The link works once; the browser that opens it keeps access. Tap New link (or send /remote) for another.",
+        f"- The session also ends after {Config.REMOTE_MAX_SESSION_SECS // 3600} h in total.",
+    ]
+    if Config.REMOTE_MENU_BUTTON and session.chat_id == session.user_id:
+        lines.append("- While it runs, the Remote button next to the message box opens it too.")
+    for warning in (session.picture_problem, link_warning):
+        if warning:
+            lines += ["", f"⚠️ {warning}"]
+    return "\n".join(lines)
+
+
+async def _wait_for_link(session: RemoteSession, bot) -> None:
+    """Keep the tunnel open until Cloudflare puts its address online, then send the link."""
+    from pocket_desk_agent.remote import health
+
+    url = session.waiting_url
+    started = asked_twice = time.monotonic()
+    fault_since: Optional[float] = None
+
+    async def say(text: str, markup=None) -> None:
+        # The user waits for this one, so a short network fault mustn't lose it.
+        for _ in range(5):
+            try:
+                await bot.send_message(chat_id=session.chat_id, text=text, reply_markup=markup)
+                return
+            except Exception as exc:
+                logger.warning("[remote] could not send the news about the link: %s", exc)
+                await asyncio.sleep(_LINK_LOOK_SECS)
+
+    async def hand_out(waited: str, warning: str = "") -> None:
+        text = await _open_session(session, url, bot, warning)
+        await say(f"✅ Your link is online after {waited}.\n\n{text}",
+                  session_markup(session.user_id, private=session.chat_id == session.user_id))
+
+    async def close(text: str) -> None:
+        await _rollback_partial_start(session)
+        await say(text)
+
+    try:
+        while not session.torn_down:
+            await asyncio.sleep(_LINK_LOOK_SECS)
+            now = time.monotonic()
+            twice = now - asked_twice >= _LINK_SECOND_OPINION_SECS
+            if twice:
+                asked_twice = now
+            check = await asyncio.to_thread(health.look, url, session.probe_id, second_opinion=twice)
+            if session.torn_down:
+                return
+            if check.ok:
+                logger.info("[remote] the link came online after %.0f seconds", now - started)
+                await hand_out(_wait_words(now - started))
+                return
+            if now - started >= _LINK_WAIT_SECS:
+                logger.warning("[remote] the link never came online: %s", check.status)
+                await close(_gave_up_text())
+                return
+            if check.status in (health.NO_ADDRESS, health.DNS, health.NETWORK):
+                fault_since = None  # not online yet, or the PC itself is offline for a moment
+                continue
+            fault_since = now if fault_since is None else fault_since
+            if now - fault_since >= _LINK_FAULT_SECS:
+                stop, text = _link_problem(check.status, session.link_mode, session.port, True)
+                if stop:
+                    await close(_failed("checking the link", text))
+                else:
+                    await hand_out(_wait_words(now - started), text)
+                return
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("[remote] waiting for the link failed")
+        await close(_failed("checking the link", "Something went wrong while waiting for it. Send /remote again."))
 
 
 async def stop_remote_session(user_id: int, bot=None, reason: str = "stopped") -> tuple[bool, str]:
@@ -557,6 +685,8 @@ async def _idle_watchdog(session: RemoteSession, bot) -> None:
                     session.user_id, bot=bot, reason="the link's program stopped on the PC; send /remote for a new link"
                 )
                 return
+            if session.waiting:
+                continue  # nobody can open it yet, so no limit runs (_wait_for_link has its own)
             if session.idle_seconds() > Config.REMOTE_IDLE_TIMEOUT_SECS:
                 logger.info("[remote] idle watchdog tearing down session for user %s", session.user_id)
                 await stop_remote_session(session.user_id, bot=bot, reason="idle")
@@ -743,7 +873,7 @@ async def remote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     except Exception as exc:
         logger.debug("[remote] preflight re-validation raised: %s", exc)
 
-    wait_hint = "this usually takes 10-15 seconds" if _tunnel_mod.tunnel_mode() == "quick" else "a few seconds"
+    wait_hint = "this usually takes 10-30 seconds" if _tunnel_mod.tunnel_mode() == "quick" else "a few seconds"
     progress = await update.message.reply_text(f"Opening remote tunnel... {wait_hint}.")
 
     success, message = await start_remote_session(user_id, chat_id, context.bot)
@@ -781,6 +911,8 @@ def status_text(user_id: int) -> Optional[str]:
     if not status.get("active"):
         return None
     session = get_for_user(user_id)
+    if session and session.waiting:
+        return _waiting_text(session)
     started_at = status.get("started_at")
     started_text = "unknown"
     if isinstance(started_at, int) and started_at > 0:
@@ -1028,12 +1160,18 @@ async def handle_remote_callback(update: Update, context: ContextTypes.DEFAULT_T
         await send(text, session_markup(user_id, private=private) if success else None)
         return True
 
+    if action == "setup":
+        await send(_setup_text(), _setup_markup())
+        return True
+
     if action in {"new", "status", "stop"}:
         session = get_for_user(user_id)
         if session is None:
             await send("No remote session is running.", session_markup(user_id))
             return True
-        if action == "new":
+        if action == "new" and session.waiting:
+            await send(_waiting_text(session), session_markup(user_id, private=private))
+        elif action == "new":
             session.new_link_token()
             session.tunnel_url = _build_viewer_url(
                 session.base_url or redact_viewer_url(session.tunnel_url), session.link_token
@@ -1061,7 +1199,10 @@ async def handle_remote_callback(update: Update, context: ContextTypes.DEFAULT_T
             return True
         await asyncio.to_thread(_save_remote_setting, "tunnel", "REMOTE_TUNNEL", mode)
         note = f"✅ Using {_MODE_LABELS[mode]} from the next session."
-        if get_for_user(user_id):
+        running = get_for_user(user_id)
+        if running and running.waiting:
+            note += " Send /remote to switch to it now, or keep waiting for the link that isn't online yet."
+        elif running:
             note += " The one running now keeps its address until it ends."
         try:
             await query.edit_message_text(_setup_text(note), reply_markup=_setup_markup())

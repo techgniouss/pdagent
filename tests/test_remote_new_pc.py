@@ -19,7 +19,7 @@ from pocket_desk_agent.remote.session import ACTIVE_SESSIONS, RemoteSession
 REAL_FAILURES = {
     # Lines cloudflared prints, and a word the explanation must hold.
     "ERR error=\"failed to request quick Tunnel: Post https://api.trycloudflare.com/tunnel: dial tcp: lookup api.trycloudflare.com: no such host\"": "look up",
-    "ERR quick tunnel provisioning failed with status 429": "limiting",
+    "ERR quick tunnel provisioning failed with status 429": "error 429",
     "ERR tls: failed to verify certificate: x509: certificate signed by unknown authority": "date and time",
     "ERR Failed to dial to edge with quic: timeout: handshake did not complete in time": "7844",
     "ERR Something new went wrong": "Something new",

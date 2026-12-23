@@ -132,8 +132,8 @@ def _ai_part(user_id: int) -> Part:
     names = [_PROVIDER_LABELS.get(p, p) for p in ai_router.configured_providers(user_id)]
     return Part(
         "AI chat", bool(names), ", ".join(names) or "no AI is connected",
-        "Connect an AI, so you can ask me things in your own words: sign in to Gemini with /login, "
-        "or use another AI with the button.",
+        "Connect an AI, so you can ask me things in your own words: add a free Gemini API key "
+        "or another AI with the button.",
         InlineKeyboardButton("🧠 Connect an AI", callback_data="aim:all"),
     )
 

@@ -12,7 +12,14 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 - After every update the bot checks your PC's setup, however old your version was, and repairs what it can: missing packages, AI models that were turned off, and Start with Windows after a Python change. It tells you once what it fixed and what needs you. Your own settings stay as they are.
 - Check setup button in `/settings` runs the same check any time.
 
+- Set up Gemini from Telegram with an API key: send `/aimodel gemini`, open the page it links, and paste the key. The bot deletes your message, tests the key and uses it right away.
+
 ### Fixed
+- Gemini with a Google sign-in: Google no longer answers other apps that use the Antigravity sign-in, and its terms don't allow it. The bot used to call this "limit used up". Now it says what's wrong, goes on with your next AI, and leads you to an API key.
+- An AI model that was shut down always leads to a working one, for every provider, also when it was the bot's own default. NVIDIA shut down the old default in October; the bot now uses its successor.
+- `/remote` no longer sends a link that doesn't open yet. Cloudflare sometimes starts new links minutes late. The bot now keeps the session open, tells you, and sends the link as soon as it works. Sending `/remote` again doesn't start the wait over.
+- `/remote` works with the longer links that the newest cloudflared gives, and says what to do when Cloudflare refuses more links for a while.
+- `/appread` reads the text in apps again, and the bot notices when agent-desktop has no access to the screen.
 - A full check of the whole bot found and fixed over 100 smaller problems. The ones you may have noticed:
 - AI chat: the bot goes on answering your other messages while the AI works. An expired Google sign-in renews itself instead of signing you out. A long file or an unusual answer no longer breaks the conversation. The AI says so when it was cut off, instead of "Done".
 - Buttons: an old list no longer acts on the wrong item, and long names and long lists work.

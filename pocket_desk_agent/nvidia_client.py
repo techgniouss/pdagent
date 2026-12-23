@@ -160,6 +160,7 @@ class NvidiaClient:
             other = model_lookup.step_back(
                 self.provider, str(payload.get("model") or ""), data["error"],
                 lambda name: self._request({**payload, "model": name}),
+                pictures="'image_url'" in str(payload.get("messages")),
             )
             if other is not None:
                 return other

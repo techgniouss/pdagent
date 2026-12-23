@@ -3,6 +3,7 @@
 ``/aimodel`` shows every provider with buttons. With arguments:
 
 * ``/aimodel openai <key> [model]`` (also ``openrouter``, ``claude``, ``nvidia``)
+* ``/aimodel gemini <key>`` for Gemini; ``/aimodel gemini signin`` goes back to a Google sign-in
 * ``/aimodel local <address> [model] [key]`` for Ollama, LM Studio and the like
 * ``/aimodel <provider> model <name>``, ``models``, ``test``, ``first``, ``off``
 * ``/aimodel <provider> model auto`` lets the bot pick the model again
@@ -30,10 +31,12 @@ from telegram.ext import ContextTypes
 from pocket_desk_agent import ai_providers as providers
 from pocket_desk_agent.async_utils import reply_later, spawn_background_task
 from pocket_desk_agent.config import Config
+from pocket_desk_agent.constants import AUTH_MODE_APIKEY
 
 logger = logging.getLogger(__name__)
 
 AIM_PREFIX = "aim"
+GEMINI_KEY_URL = "https://aistudio.google.com/apikey"
 _listed: dict[tuple[int, str], list[str]] = {}
 _openrouter_pending: dict[int, tuple[str, float]] = {}
 _SIGNIN_TTL = 10 * 60
@@ -41,6 +44,7 @@ SUBSCRIPTION_TOOLS = {"claudecode": "claude", "codex": "codex"}
 
 USAGE = (
     "Set up an AI provider:\n"
+    "/aimodel gemini <key>\n"
     "/aimodel openai <key> [model]\n"
     "/aimodel claude <key> [model]\n"
     "/aimodel openrouter <key> [model]\n"
@@ -50,13 +54,13 @@ USAGE = (
     "/aimodel <provider> model auto   the bot picks the newest one\n"
     "/aimodel auto on | off | now   newest models by itself\n"
     "/aimodel signin claudecode | codex | openrouter\n\n"
-    "Gemini signs in with /login. /aiprovider sets the order they're tried in. "
+    "/aiprovider sets the order they're tried in. "
     "Or just send /aimodel and use the buttons."
 )
 
 
 _SECRET_RE = re.compile(
-    r"^\s*(sk-[A-Za-z0-9_-]{16,}|nvapi-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z._-]{20,}|"
+    r"^\s*(sk-[A-Za-z0-9_-]{16,}|nvapi-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|AQ\.[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{20,}|"
     r"1//[0-9A-Za-z_-]{20,}|\d{6,12}:[A-Za-z0-9_-]{30,}|4/0[A-Za-z0-9_-]{20,}|"
     r"https?://(?:localhost|127\.0\.0\.1)(?::\d+)?/\S*[?&]code=\S+)\s*$"
 )
@@ -65,6 +69,10 @@ _SECRET_RE = re.compile(
 def looks_like_secret(text: str) -> bool:
     """A message that is only an API key or token (never sent to the AI chat)."""
     return bool(text) and bool(_SECRET_RE.match(text))
+
+
+def _label(provider: str) -> str:
+    return "Gemini" if provider == "gemini" else providers.PROVIDERS[provider].label
 
 
 def _picked_for_you(provider: str) -> str:
@@ -88,9 +96,108 @@ def _status_line(provider: str) -> str:
     return f"{'✅' if ok else '➖'} {spec.label}: {detail}{where}"
 
 
+def _gemini_line() -> str:
+    place = Config.AI_PROVIDER_ORDER.index("gemini") + 1 if "gemini" in Config.AI_PROVIDER_ORDER else None
+    if Config.GEMINI_AUTH_MODE != AUTH_MODE_APIKEY:
+        return "🔑 Gemini: works best with an API key now, tap Gemini below"
+    if not Config.GOOGLE_API_KEY:
+        return "➖ Gemini: no key"
+    return f"✅ Gemini: {Config.GEMINI_MODEL}{_picked_for_you('gemini')}" + (f" · #{place} in order" if place else " · not in the order")
+
+
+def gemini_text() -> str:
+    how = (
+        "Tap Paste API key, or send: /aimodel gemini <API key>\n"
+        f"Make a key at {GEMINI_KEY_URL}. A free one is enough to start; Google may use what you send with a free key "
+        "to improve its products."
+    )
+    if Config.GEMINI_AUTH_MODE != AUTH_MODE_APIKEY:
+        how += (
+            "\n\nNow set to a Google sign-in (/login). Google doesn't allow Antigravity and Gemini CLI sign-ins from "
+            "personal accounts in apps like this one any more, so a key is the way that works."
+        )
+    return f"{_gemini_line()}\n\n{how}\n\nModel now: {Config.GEMINI_MODEL}{_picked_for_you('gemini')}"
+
+
+def gemini_markup() -> InlineKeyboardMarkup:
+    from pocket_desk_agent import model_lookup
+
+    def button(label: str, action: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(label, callback_data=f"{AIM_PREFIX}:gemini:{action}")
+
+    rows = [
+        [InlineKeyboardButton("🌐 Get a key", url=GEMINI_KEY_URL), button("🔑 Paste API key", "key")],
+        [button("📋 Pick a model", "models"), button("🧪 Test", "test")],
+        [button("⬆️ Try it first", "first")],
+    ]
+    if Config.AI_AUTO_MODELS and not model_lookup.is_automatic("GEMINI_MODEL"):
+        rows.append([button("🔄 Let the bot pick the newest", "newest")])
+    if Config.GEMINI_AUTH_MODE == AUTH_MODE_APIKEY:
+        rows.append([button("↩️ Use a Google sign-in instead", "signin")])
+    rows.append([InlineKeyboardButton("⬅️ All providers", callback_data=f"{AIM_PREFIX}:all")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def test_gemini() -> str:
+    from pocket_desk_agent import gemini_client as gemini_module
+    from pocket_desk_agent import model_lookup
+
+    if not model_lookup.is_set_up("gemini"):
+        return "Gemini isn't set up yet. Send /aimodel gemini and tap Paste API key."
+
+    def ask() -> tuple[str, dict]:
+        gemini_module.allow_one_try()  # the user asked to know now
+        model = Config.GEMINI_MODEL
+        data = model_lookup._ask("gemini", "GEMINI_MODEL", model)
+        if model_lookup.is_gone(data.get("error")):
+            other = model_lookup.find_replacement("gemini", "GEMINI_MODEL", model)
+            if other:
+                return other, model_lookup._ask("gemini", "GEMINI_MODEL", other)
+        return model, data
+
+    model, data = await asyncio.to_thread(ask)
+    if data.get("error"):
+        return "❌ " + (data["error"] if data.get("rate_limited") else gemini_module._gemini_problem(str(data["error"])))
+    return "\n\n".join([f"✅ Gemini answers, with the model {model}.", *model_lookup.take_notices()])
+
+
+async def _gemini_command(update: Update, context: ContextTypes.DEFAULT_TYPE, rest: list[str]) -> None:
+    message, sub = update.message, rest[0].lower() if rest else ""
+    if not rest:
+        await message.reply_text(gemini_text(), reply_markup=gemini_markup())
+    elif sub == "model" and len(rest) == 2:
+        await _set_model(message, "gemini", rest[1])
+    elif sub == "models" and len(rest) == 1:
+        text, markup = await _models_markup(update.effective_user.id, "gemini")
+        await message.reply_text(text, reply_markup=markup)
+    elif sub == "test" and len(rest) == 1:
+        reply_later(message, test_gemini())
+    elif sub == "first" and len(rest) == 1:
+        await message.reply_text(f"✅ Order now: {', '.join(_move_first('gemini'))}")
+    elif sub == "signin" and len(rest) == 1:
+        await asyncio.to_thread(providers.use_google_sign_in)
+        await message.reply_text("✅ Gemini uses a Google sign-in again. Send /login to sign in. Your key stays saved on the PC.")
+    else:
+        await _delete(context, update)  # it may be a key, whatever its form
+        key = rest[0]
+        if len(rest) > 1 or len(key) < 20:
+            await message.reply_text(
+                "That doesn't look like a Gemini API key, so I deleted the message and saved nothing.\n\n" + gemini_text(),
+                reply_markup=gemini_markup())
+            return
+        problem = await asyncio.to_thread(providers.check_gemini_key, key)
+        if problem:
+            await message.reply_text(
+                f"❌ {problem} I saved nothing. Copy the whole key and try again.", reply_markup=gemini_markup())
+            return
+        order = await asyncio.to_thread(providers.save_gemini_key, key)
+        await message.reply_text(f"✅ Gemini key saved. Order: {', '.join(order)}\n\nTesting it now…")
+        reply_later(message, test_gemini())
+
+
 def overview_text() -> str:
     lines = ["AI providers (tried in this order: " + ", ".join(Config.AI_PROVIDER_ORDER) + ")\n", 
-             f"🔑 Gemini: sign in with /login. Model: {Config.GEMINI_MODEL}{_picked_for_you('gemini')}"]
+             _gemini_line()]
     lines += [_status_line(p) for p in providers.PROVIDERS]
     lines.append(
         "\nYour Claude or ChatGPT plan: sign in to Claude Code or Codex below, then use /claudecode or /codex. "
@@ -106,7 +213,7 @@ def overview_text() -> str:
 
 
 def overview_markup() -> InlineKeyboardMarkup:
-    rows, row = [], []
+    rows, row = [], [InlineKeyboardButton("Gemini", callback_data=f"{AIM_PREFIX}:gemini")]
     for provider, spec in providers.PROVIDERS.items():
         row.append(InlineKeyboardButton(spec.label, callback_data=f"{AIM_PREFIX}:{provider}"))
         if len(row) == 2:
@@ -198,7 +305,14 @@ async def test_provider(provider: str) -> str:
 
 
 async def _models_markup(user_id: int, provider: str) -> tuple[str, Optional[InlineKeyboardMarkup]]:
-    names, error = await asyncio.to_thread(providers.list_provider_models, provider)
+    if provider == "gemini":
+        from pocket_desk_agent import model_lookup
+
+        offers, error = await asyncio.to_thread(model_lookup.list_offers, provider)
+        names = [offer.name for offer in offers if not any(word in offer.name for word in model_lookup.NOT_FOR_CHAT)]
+        names.sort(key=lambda name: (not name.startswith("gemini"), [-part for part in model_lookup._version(name)], name))
+    else:
+        names, error = await asyncio.to_thread(providers.list_provider_models, provider)
     if error:
         return f"Couldn't list models: {error}.\nYou can still set one: /aimodel {provider} model <name>", None
     if not names:
@@ -207,7 +321,7 @@ async def _models_markup(user_id: int, provider: str) -> tuple[str, Optional[Inl
     _listed[(user_id, provider)] = shown
     rows = [[InlineKeyboardButton(name[:60], callback_data=f"{AIM_PREFIX}:{provider}:pick:{i}")] for i, name in enumerate(shown)]
     more = f"\n…and {len(names) - 30} more; set any with /aimodel {provider} model <name>" if len(names) > 30 else ""
-    return f"Models on {providers.PROVIDERS[provider].label}:{more}", InlineKeyboardMarkup(rows)
+    return f"Models on {_label(provider)}:{more}", InlineKeyboardMarkup(rows)
 
 
 async def look_for_newer(provider: Optional[str] = None) -> str:
@@ -255,11 +369,11 @@ async def aimodel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _auto(update.message, args[1].lower())
         return
     provider = providers.resolve(args[0])
-    if provider == "gemini" and len(args) == 3 and args[1].lower() == "model":
-        await _set_model(update.message, provider, args[2])
+    if provider == "gemini":
+        await _gemini_command(update, context, args[1:])
         return
-    if provider is None or provider == "gemini":
-        await update.message.reply_text("Gemini signs in with /login.\n\n" + USAGE if provider == "gemini" else USAGE)
+    if provider is None:
+        await update.message.reply_text(USAGE)
         return
     spec = providers.PROVIDERS[provider]
     rest = args[1:]
@@ -325,11 +439,10 @@ async def aimodel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def _set_model(message, provider: str, name: str) -> None:
-    label = "Gemini" if provider == "gemini" else providers.PROVIDERS[provider].label
+    label = _label(provider)
     if name.lower() != "auto":
         providers.set_model(provider, name)
-        check = "" if provider == "gemini" else f" /aimodel {provider} test checks it."
-        await message.reply_text(f"✅ {label} will use {name}.{check}")
+        await message.reply_text(f"✅ {label} will use {name}. /aimodel {provider} test checks it.")
         return
     if provider == "local":
         await message.reply_text("Your own server has no newest model to follow. Name one: /aimodel local model <name>")
@@ -532,9 +645,18 @@ async def handle_aimodel_callback(update: Update, context: ContextTypes.DEFAULT_
                             "Paste the code or the whole address", prefix_args=("signin", which))
         return True
     provider = parts[1]
-    if provider not in providers.PROVIDERS:
+    if provider not in providers.ALL_PROVIDER_IDS:
         return True
     action = parts[2] if len(parts) > 2 else ""
+    if provider == "gemini" and action in ("", "signin", "test"):
+        if action == "test":
+            reply_later(query.message, test_gemini())
+            return True
+        if action == "signin":
+            await asyncio.to_thread(providers.use_google_sign_in)
+            await query.message.reply_text("Gemini uses a Google sign-in again. Send /login to sign in. Your key stays saved on the PC.")
+        await query.edit_message_text(gemini_text(), reply_markup=gemini_markup())
+        return True
     if not action:
         await query.edit_message_text(provider_text(provider), reply_markup=provider_markup(provider))
     elif action == "models":
@@ -546,13 +668,13 @@ async def handle_aimodel_callback(update: Update, context: ContextTypes.DEFAULT_
         except (KeyError, IndexError, ValueError):
             await query.edit_message_text("This list is out of date. Open /aimodel again.")
             return True
-        providers.save_provider(provider, model=model)
-        await query.edit_message_text(f"✅ {providers.PROVIDERS[provider].label} will use {model}.")
+        providers.set_model(provider, model)
+        await query.edit_message_text(f"✅ {_label(provider)} will use {model}.")
     elif action == "key":
         from pocket_desk_agent.handlers.menu import ask_for_input
 
         await ask_for_input(context, query.message.chat_id, user_id, "aimodel",
-                            f"Paste your {providers.PROVIDERS[provider].label} API key (I delete your message after saving it)",
+                            f"Paste your {_label(provider)} API key (I delete your message after saving it)",
                             prefix_args=(provider,))
     elif action == "server":
         from pocket_desk_agent.handlers.menu import ask_for_input

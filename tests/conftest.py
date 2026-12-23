@@ -40,7 +40,7 @@ def _no_saved_model_choices(monkeypatch):
 
     path = app_path("models.json")
     path.unlink(missing_ok=True)
-    model_lookup._recover_tried.clear()
+    model_lookup._recover_again.clear()
     model_lookup.take_notices()
     # No test asks a real provider; test_model_lookup.py puts its own answers in.
     monkeypatch.setattr(model_lookup, "_get", lambda *args, **kwargs: (None, "no network in tests"))

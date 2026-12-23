@@ -91,7 +91,9 @@ def test_it_installs_without_node_and_is_used_right_away(pc) -> None:
     ({"package": requests.ConnectionError("no route")}, "internet connection"),
     ({"package": requests.exceptions.SSLError("self-signed")}, "secure connection"),
     ({"answer": None}, "doesn't start on this PC"),
-    ({"answer": {"ok": True, "data": {"permissions": {"accessibility": "denied"}}}}, "signed-in Windows session"),
+    # The way agent-desktop 1.4.1 says it.
+    ({"answer": {"ok": True, "data": {"permissions": {"accessibility": {"state": "denied", "suggestion": "x"}}}}},
+     "signed-in Windows session"),
 ])
 def test_a_failed_install_leaves_nothing_behind_and_says_why(pc, change, words) -> None:
     vars(pc).update(change)

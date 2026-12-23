@@ -1,4 +1,6 @@
 """Tests for NVIDIA config and AI provider order parsing."""
+import pytest
+
 from pocket_desk_agent import config, configure
 
 
@@ -10,7 +12,7 @@ def test_nvidia_defaults(monkeypatch) -> None:
 
     assert config.Config.NVIDIA_API_KEY == ""
     assert config.Config.NVIDIA_BASE_URL == "https://integrate.api.nvidia.com/v1"
-    assert config.Config.NVIDIA_MODEL == "nvidia/nemotron-3-super-120b-a12b"
+    assert config.Config.NVIDIA_MODEL == "nvidia/nemotron-3.5-super-vl-120b-a12b"
     # "local" is tried only once a local model is set.
     assert config.Config.AI_PROVIDER_ORDER == ["gemini", "nvidia", "local"]
 
@@ -64,10 +66,11 @@ def test_load_into_environ_reads_nvidia_ini_values(tmp_path, monkeypatch) -> Non
     assert os.environ["AI_PROVIDER_ORDER"] == "nvidia,gemini"
 
 
-def test_retired_nvidia_model_is_migrated(monkeypatch) -> None:
-    monkeypatch.setenv("NVIDIA_MODEL", "meta/llama-3.3-70b-instruct")
+@pytest.mark.parametrize("old", ["meta/llama-3.3-70b-instruct", "nvidia/nemotron-3-super-120b-a12b"])
+def test_retired_nvidia_model_is_migrated(monkeypatch, old) -> None:
+    monkeypatch.setenv("NVIDIA_MODEL", old)
     config.Config.load()
-    assert config.Config.NVIDIA_MODEL == "nvidia/nemotron-3-super-120b-a12b"
+    assert config.Config.NVIDIA_MODEL == "nvidia/nemotron-3.5-super-vl-120b-a12b"
 
 
 def test_retired_gemini_model_is_migrated(monkeypatch) -> None:

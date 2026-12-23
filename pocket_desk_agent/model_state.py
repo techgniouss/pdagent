@@ -42,7 +42,7 @@ DEFAULTS: dict[str, str] = {
 # so finding one there doesn't mean that the user picked it.
 _EARLIER_DEFAULTS: dict[str, frozenset[str]] = {
     "GEMINI_MODEL": frozenset({"gemini-2.0-flash", "gemini-2.0-flash-001"}),
-    "NVIDIA_MODEL": frozenset({"meta/llama-3.3-70b-instruct"}),
+    "NVIDIA_MODEL": frozenset({"meta/llama-3.3-70b-instruct", "nvidia/nemotron-3-super-120b-a12b"}),
     "OPENAI_MODEL": frozenset({"gpt-4.1-mini"}),
     "ANTHROPIC_MODEL": frozenset({"claude-sonnet-4-5"}),
 }
@@ -54,7 +54,7 @@ _lock = threading.RLock()
 # fit, so only the plain name of a released model is ever chosen.
 _NAME = re.compile(r"^(?P<before>[a-z][a-z/_-]*?)-(?P<version>\d{1,2}(?:\.\d{1,2})?(?:-\d{1,2})?)(?P<after>(?:-[a-z]+)*)$")
 _SIZE = re.compile(r"-\d+b(?:-a\d+b)?$")  # nemotron's "-120b-a12b"
-_NOT_RELEASED = frozenset({"preview", "exp", "experimental", "beta", "alpha", "test", "latest"})
+NOT_RELEASED = frozenset({"preview", "exp", "experimental", "beta", "alpha", "test", "latest"})
 
 
 def family(name: str) -> Optional[tuple[str, tuple[int, ...]]]:
@@ -65,7 +65,7 @@ def family(name: str) -> Optional[tuple[str, tuple[int, ...]]]:
     abilities and prices.
     """
     match = _NAME.match(_SIZE.sub("", name.strip().lower()))
-    if match is None or _NOT_RELEASED & set(match["after"].split("-")):
+    if match is None or NOT_RELEASED & set(match["after"].split("-")):
         return None
     numbers = [int(part) for part in re.split(r"[.-]", match["version"])]
     while len(numbers) > 1 and numbers[-1] == 0:
