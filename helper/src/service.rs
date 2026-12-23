@@ -111,7 +111,14 @@ unsafe extern "system" fn service_main(_count: u32, _arguments: *mut windows_sys
 
 unsafe extern "system" fn control(code: u32, event: u32, data: *mut c_void, _context: *mut c_void) -> u32 {
     match code {
-        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => end(NO_ERROR),
+        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+            // After this function has answered, or whoever asked gets an error.
+            thread::spawn(|| {
+                thread::sleep(Duration::from_millis(100));
+                end(NO_ERROR)
+            });
+            NO_ERROR
+        }
         SERVICE_CONTROL_SESSIONCHANGE if event == WTS_SESSION_UNLOCK && !data.is_null() => {
             // SAFETY: what Windows sends with this event.
             let session = unsafe { (*data.cast::<WTSSESSION_NOTIFICATION>()).dwSessionId };

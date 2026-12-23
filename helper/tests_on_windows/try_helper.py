@@ -87,7 +87,8 @@ def main() -> None:
     check("then not even the right one", answer[0] == unlock.NO_TRIES_LEFT and unlock.is_locked(), answer)
     subprocess.run(["sc", "stop", unlock.SERVICE], check=True, stdout=subprocess.DEVNULL)
     time.sleep(2)
-    check("also after a restart of the service", screen.status().tries_left == 0)
+    check("it stopped", unlock._Service().look().state == 1)
+    check("still none after a restart of the service", screen.status().tries_left == 0)
 
     check("turned off", screen.turn_off() and screen.status().answer == unlock.TURNED_OFF)
     subprocess.run([program, "install", unlock._own_sid()], check=True, timeout=60)
