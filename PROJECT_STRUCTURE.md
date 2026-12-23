@@ -64,6 +64,9 @@ pocket-desk-agent/
 │   ├── qubo_client.py              # Embedded async Qubo MQTT client (login, device sync, power control)
 │   ├── rate_limiter.py             # Token-bucket rate limiter (per-user, per-command)
 │   ├── updater.py                  # Auto-update manager (PyPI-based; checks and applies pip upgrades)
+│   ├── bot_launch.py               # Starts the bot in the background and checks that it came up
+│   ├── setup_check.py              # At each start: checks and repairs an existing PC's setup
+│   ├── ai_errors.py                # AI provider errors in plain words, with what to do
 │   ├── telegram_commands.py        # Bot command list helpers for /sync
 │   └── constants.py                # API endpoints and header constants
 ├── scripts/

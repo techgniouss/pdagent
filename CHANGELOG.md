@@ -4,12 +4,25 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+- After every update the bot checks your PC's setup, however old your version was, and repairs what it can: missing packages, AI models that were turned off, and Start with Windows after a Python change. It tells you once what it fixed and what needs you. Your own settings stay as they are.
+- Check setup button in `/settings` runs the same check any time.
+
 ### Fixed
+- AI models that providers turned off no longer break the bot. Claude's old default stopped working on 30 November, and new Google accounts can't use the old Gemini default; the bot now moves to a current model by itself.
+- OpenAI's newer models work. They refused every message before, because they need other settings.
+- Newer Gemini models can use the bot's tools.
 - Remote desktop works on more PCs: networks that block Cloudflare's usual connection, PCs that already have other Cloudflare settings, and fresh installs that the bot couldn't find before.
 - Remote desktop no longer leaves you with a blank page. The page says what's wrong (locked PC, screen off, blocked connection, lost sign-in) and what to do.
 - When `/remote` can't start, it names the step that failed and how to fix it, and it checks that the link works before sending it to you.
 - NVIDIA "too many requests" errors: the bot now stays under NVIDIA's limit, stops asking while the limit lasts, and switches to your next AI at once. You get a plain explanation with what you can do.
-- The bot no longer freezes for up to half a minute at a time while NVIDIA is limiting it.
+- The bot no longer freezes for minutes while NVIDIA or Gemini is limiting it.
+- When an AI fails halfway through a job, the next AI no longer does the finished steps a second time.
+- AI errors are in plain words with what to do. When all your AIs fail, you see the reason for each.
+- The bot comes back after a PC restart even when the internet isn't ready yet. Before, it could stop silently.
+- `pdagent start` waits until the bot is connected and says why if it isn't, instead of always saying it started.
+- Settings changed on the PC now take effect after `/restart` and `/update`.
+- The bot log keeps working after it reaches its size limit on Windows, and updates no longer open a black window.
 - Remote desktop opens inside Telegram Web too.
 
 ### Changed

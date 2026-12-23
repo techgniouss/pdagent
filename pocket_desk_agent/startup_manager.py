@@ -208,6 +208,32 @@ class StartupManager:
             message += "\n" + "\n".join(f"- {detail}" for detail in status.details)
         return False, message
 
+    def repair(self) -> tuple[bool, str] | None:
+        """Write the task again when it is the bot's but can't start this bot.
+
+        That is a task whose Python is gone (a newer Python replaced it, or
+        its environment was deleted), or one an older version wrote for this
+        same Python with other settings. A task that is off, or that starts
+        another working Python, is the user's choice and stays. None when
+        there was nothing to repair.
+        """
+        query = self._run_schtasks("/Query", "/TN", TASK_NAME, "/XML")
+        if query.returncode != 0:
+            return None
+        try:
+            task_info = self._parse_task_xml(query.stdout)
+        except ValueError:
+            return None
+        if not task_info["settings_enabled"] or not task_info["trigger_enabled"]:
+            return None
+        if not self._validate_task_configuration(task_info):
+            return None
+        command = str(task_info["command"])
+        same_python = command.lower() == self._resolve_python_command().lower()
+        if not same_python and Path(command).exists():
+            return None
+        return self.enable_startup()
+
     def disable_startup(self) -> tuple[bool, str]:
         """Remove the autorun task."""
         if self._platform_name != "win32":
@@ -462,5 +488,8 @@ class StartupManager:
             command,
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

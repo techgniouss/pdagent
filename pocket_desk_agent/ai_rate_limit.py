@@ -76,6 +76,11 @@ class ProviderLimiter:
         with self._lock:
             return max(0.0, self._paused_until.get(key, 0.0) - self._clock())
 
+    def was_limited(self, key: str) -> bool:
+        """True while the last answer for this key was "too many requests"."""
+        with self._lock:
+            return self._strikes.get(key, 0) > 0
+
     def reserve(self, key: str) -> float:
         """Take the next free place in the window; seconds to wait for it."""
         with self._lock:

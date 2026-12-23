@@ -14,6 +14,7 @@ from wakepy import keep
 from pocket_desk_agent.async_utils import spawn_background_task
 from pocket_desk_agent.process_utils import is_bot_process
 from pocket_desk_agent.app_paths import app_path, ensure_app_dir, existing_app_path
+from pocket_desk_agent.bot_launch import BACKGROUND_ENV, CONNECTED_TEXT, CONSOLE_LOG, release_log_file
 from pocket_desk_agent.config import Config
 from pocket_desk_agent.log_redaction import SecretRedactingFilter
 from pocket_desk_agent.telegram_safe import MarkdownFallbackBot
@@ -48,14 +49,21 @@ ensure_app_dir()
 PID_FILE = app_path("bot.pid")
 LOG_FILE = app_path("bot.log")
 
-# Configure logging to both console and file.
+# A bot started by an older version writes its console into bot.log too, which
+# keeps Windows from rotating the log.
+_was_log_file = release_log_file(LOG_FILE, app_path(CONSOLE_LOG))
+
+_has_console = sys.stderr is not None and os.getenv(BACKGROUND_ENV) != "1" and not _was_log_file
+
+# Configure logging to both console and file; in the background there is no
+# console to read.
 # RotatingFileHandler caps bot.log at 5 MB and keeps 3 backups (≤15 MB total).
 from logging.handlers import RotatingFileHandler as _RotatingFileHandler
 logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     level=getattr(logging, str(Config.LOG_LEVEL).strip().upper(), logging.INFO),
     handlers=[
-        logging.StreamHandler(),
+        *([logging.StreamHandler()] if _has_console else []),
         _RotatingFileHandler(
             LOG_FILE,
             maxBytes=5 * 1024 * 1024,
@@ -146,6 +154,7 @@ def _tesseract_available() -> bool:
 
 async def post_init(application: Application):
     """Sync commands with Telegram on startup and launch background tasks."""
+    logger.info(CONNECTED_TEXT)  # `pdagent start` waits for this line
     try:
         from pocket_desk_agent.telegram_ux import sync_command_menu
 
@@ -237,6 +246,16 @@ async def post_init(application: Application):
             await offer_tour(application.bot, user_id, user_id)
     except Exception as exc:
         logger.debug("[post_init] tour not offered: %s", exc)
+
+    # What an update can't bring along (packages, saved models, the startup
+    # task, cloudflared) is checked at each start; it runs beside the bot.
+    try:
+        from pocket_desk_agent.setup_check import check_and_tell
+        from pocket_desk_agent.updater import VERSION as running_version
+
+        spawn_background_task(check_and_tell(application.bot, Config.AUTHORIZED_USER_IDS, running_version))
+    except Exception as exc:
+        logger.warning("[post_init] setup check not started: %s", exc)
 
     # ── Update check (run in thread so the event loop is never blocked) ─────
     try:
@@ -570,7 +589,7 @@ def main():
     application.add_error_handler(error_handler)
     
     # Start the bot with keep-awake mode
-    logger.info("Bot is running. Press Ctrl+C to stop.")
+    logger.info("Connecting to Telegram. If this PC is offline, the bot keeps trying. Press Ctrl+C to stop.")
     logger.info("Keep-awake mode enabled - system will not sleep while bot is running")
     
     # Only start the live-reloader during development (running from a git
@@ -588,7 +607,10 @@ def main():
         with keep.running():
             application.run_polling(
                 allowed_updates=["message", "callback_query"],
-                drop_pending_updates=True
+                drop_pending_updates=True,
+                # At sign-in Windows can start the bot before the network is
+                # up. Without this it would stop there and stay off.
+                bootstrap_retries=-1,
             )
     except InvalidToken:
         # A wrong/revoked token is a configuration problem, not a crash: say so

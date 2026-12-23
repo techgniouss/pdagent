@@ -447,7 +447,7 @@ async def setnvidiakey_command(update: Update, context: ContextTypes.DEFAULT_TYP
     cred_parser = configparser.ConfigParser(interpolation=None)
     cred_path = configure_module.credentials_path()
     if cred_path.exists():
-        cred_parser.read(cred_path, encoding="utf-8")
+        cred_parser.read(cred_path, encoding="utf-8-sig")
     if not cred_parser.has_section("default"):
         cred_parser["default"] = {}
     cred_parser["default"]["nvidia_api_key"] = key

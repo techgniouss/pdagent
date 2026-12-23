@@ -24,6 +24,18 @@ _NO_PROVIDER_MESSAGE = (
 )
 
 
+def _all_failed(failures: list[tuple[str, str]]) -> str:
+    """One message for providers that all failed; each says its own reason."""
+    if len(failures) == 1:
+        return failures[0][1]
+    lines = ["⚠️ None of your AIs could answer."]
+    for provider, text in failures:
+        # The first paragraph is the reason; the tips below it repeat.
+        reason = text.split("\n\n", 1)[0].removeprefix("⚠️").strip()
+        lines.append(f"• {_PROVIDER_LABELS.get(provider, provider)}: {reason}")
+    return "\n\n".join(lines) + "\n\nTry again later, or change your AIs with /aimodel."
+
+
 class AIRouter:
     """Tries each configured AI provider in order, falling back on failure."""
 
@@ -79,9 +91,9 @@ class AIRouter:
         if not providers:
             return _NO_PROVIDER_MESSAGE
 
-        last_result: Optional[ProviderResult] = None
+        failures: list[tuple[str, str]] = []
         used_fallback = False
-        for index, provider in enumerate(providers):
+        for provider in providers:
             if provider == "gemini":
                 result: ProviderResult = await self.gemini.send_message(
                     user_id, message, file_manager,
@@ -101,10 +113,10 @@ class AIRouter:
                 "AIRouter.send_message: provider '%s' failed retryably for user %d: %s",
                 provider, user_id, result.text[:200],
             )
-            last_result = result
+            failures.append((provider, result.text))
             used_fallback = True
 
-        return last_result.text if last_result else _NO_PROVIDER_MESSAGE
+        return _all_failed(failures)
 
     async def send_message_with_image(
         self,
@@ -118,7 +130,7 @@ class AIRouter:
         if not providers:
             return _NO_PROVIDER_MESSAGE
 
-        last_result: Optional[ProviderResult] = None
+        failures: list[tuple[str, str]] = []
         used_fallback = False
         for provider in providers:
             if provider == "gemini":
@@ -139,10 +151,10 @@ class AIRouter:
                 "AIRouter.send_message_with_image: provider '%s' failed retryably for user %d: %s",
                 provider, user_id, result.text[:200],
             )
-            last_result = result
+            failures.append((provider, result.text))
             used_fallback = True
 
-        return last_result.text if last_result else _NO_PROVIDER_MESSAGE
+        return _all_failed(failures)
 
     def clear_session(self, user_id: int) -> None:
         self.gemini.clear_session(user_id)

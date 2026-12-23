@@ -86,7 +86,7 @@ Direct Windows system management.
 
 | Command | Description | Example |
 | :--- | :--- | :--- |
-| `/settings` | Buttons for start with Windows, automatic updates and how long agents' approvals wait, plus the bot log (keys and tokens hidden). `/settings log` shows the log directly. | `/settings` |
+| `/settings` | Buttons for start with Windows, automatic updates and how long agents' approvals wait, plus Check setup (looks for missing or broken parts and repairs what it can) and the bot log (keys and tokens hidden). `/settings log` shows the log directly. | `/settings` |
 | `/sysinfo` | PC health: processor and memory use, free disk space, battery, and the programs using the most memory, each with a Close button that asks first. | `/sysinfo` |
 | `/media` | Volume down, mute, volume up, previous, play/pause, next, and lock the PC. | `/media` |
 | `/openapp <name>` | Open an approved desktop application by name (e.g. `notepad`, `calc`, `chrome`). Shows a picker when no argument is provided. | `/openapp notepad` |

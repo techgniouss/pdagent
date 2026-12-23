@@ -337,7 +337,7 @@ async def aiprovider_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     cfg_parser = configparser.ConfigParser(interpolation=None)
     cfg_path = configure_module.config_path()
     if cfg_path.exists():
-        cfg_parser.read(cfg_path, encoding="utf-8")
+        cfg_parser.read(cfg_path, encoding="utf-8-sig")
     if not cfg_parser.has_section("bot"):
         cfg_parser["bot"] = {}
     cfg_parser["bot"]["ai_provider_order"] = ",".join(new_order)

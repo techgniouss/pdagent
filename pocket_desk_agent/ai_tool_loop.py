@@ -409,6 +409,26 @@ def finish_empty_reply(
     )
 
 
+def drop_unanswered_call(history: list) -> None:
+    """Drop a trailing tool call that never got its answer (providers refuse those)."""
+    if history and any("functionCall" in part for part in history[-1].get("parts") or []):
+        history.pop()
+
+
+def stopped_part_way(history: list, problem: str) -> ProviderResult:
+    """End a message that failed after a tool had already changed something.
+
+    Handing it to another provider would run those steps a second time, so it
+    stops here, and what was done stays in the conversation.
+    """
+    text = (
+        "⚠️ I did part of this, then had to stop before finishing.\n\n"
+        f"{problem}\n\nWhen you're ready, say \"continue\" and I'll carry on from here."
+    )
+    history.append({"role": "model", "parts": [{"text": text}]})
+    return ProviderResult(text=text)
+
+
 @dataclass
 class ToolTurnResult:
     """Outcome of dispatching one normalized tool call."""

@@ -94,7 +94,7 @@ def _link_problem(status: str, mode: str, port: int, confirmed: bool) -> tuple[b
             "probably blocking it (it uses port 7844). Allow cloudflared in the firewall or security program, turn "
             "off the VPN, or try another network. Tailscale in /remote setup is the other way in."
         )
-    if status == health.SIGN_IN:
+    if status == health.SIGN_IN and own:
         return False, "A sign-in page is in front of your address, so the phone will ask you to sign in first."
     if status == health.DNS:
         return False, (
@@ -898,7 +898,7 @@ def _save_remote_setting(key: str, env_name: str, value: str) -> None:
     path = configure.config_path()
     parser = configparser.ConfigParser(interpolation=None)
     if path.exists():
-        parser.read(path, encoding="utf-8")
+        parser.read(path, encoding="utf-8-sig")
     if not parser.has_section("remote"):
         parser["remote"] = {}
     parser["remote"][key] = value

@@ -61,7 +61,8 @@ def probe(base_url: str, probe_id: str) -> LinkCheck:
     import requests
 
     try:
-        response = requests.get(f"{base_url.rstrip('/')}/healthz", timeout=(5, 8), allow_redirects=False)
+        response = requests.get(f"{base_url.rstrip('/')}/healthz", timeout=(5, 8), allow_redirects=False,
+                                headers={"User-Agent": "PocketDeskAgent"})
     except requests.RequestException as exc:
         return LinkCheck(_classify_error(exc), type(exc).__name__)
     code = response.status_code

@@ -98,7 +98,7 @@ This keeps the development experience responsive without adding unnecessary over
 
 ### Logging
 
-Logs are written to both the console and `~/.pdagent/bot.log` (rotating, capped at 5 MB with 3 backups).
+Logs are written to both the console and `~/.pdagent/bot.log` (rotating, capped at 5 MB with 3 backups). In the background (`pdagent start`, `/restart`, `/update`) there is no console: what the process prints before logging starts, such as an import error, is in `~/.pdagent/bot-console.log`.
 
 For more verbose output, set:
 

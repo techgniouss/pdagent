@@ -137,12 +137,30 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("config", "remote", "capture"):         "REMOTE_CAPTURE",
     ("config", "remote", "upload_max_mb"):   "REMOTE_UPLOAD_MAX_MB",
     ("config", "remote", "tailscale_path"):  "TAILSCALE_PATH",
+    ("config", "remote", "cloudflared_path"): "CLOUDFLARED_PATH",
     # config [smartplug] section
     ("config", "smartplug", "qubo_device_name"):          "QUBO_DEVICE_NAME",
     ("config", "smartplug", "battery_high_threshold"):    "BATTERY_HIGH_THRESHOLD",
     ("config", "smartplug", "battery_low_threshold"):     "BATTERY_LOW_THRESHOLD",
     ("config", "smartplug", "battery_poll_interval"):     "BATTERY_POLL_INTERVAL",
 }
+
+
+# docs/REMOTE.md used to show this one without its section.
+_ANY_SECTION = frozenset({"cloudflared_path"})
+
+# Names in os.environ whose value is the one from the config files.
+_env_from_files: set[str] = set()
+
+
+def env_from_files() -> frozenset[str]:
+    """The settings in this process's environment that came from the config files."""
+    return frozenset(_env_from_files)
+
+
+def note_env_from_file(name: str, value: str) -> None:
+    if os.environ.get(name) == value:
+        _env_from_files.add(name)
 
 
 def load_into_environ() -> None:
@@ -165,7 +183,15 @@ def _load_file(file_type: str, path: Path) -> None:
     # interpolation=None: values are literal (passwords/prompts may contain '%').
     parser = configparser.ConfigParser(interpolation=None)
     try:
-        parser.read(path, encoding="utf-8")
+        # utf-8-sig: Notepad can put an invisible mark at the start of the file.
+        text = path.read_text(encoding="utf-8-sig")
+        try:
+            parser.read_string(text)
+        except configparser.MissingSectionHeaderError:
+            # A setting typed above the first [section] must not switch off
+            # every other setting in the file.
+            parser = configparser.ConfigParser(interpolation=None)
+            parser.read_string("[top]\n" + text)
     except (configparser.Error, OSError, UnicodeDecodeError) as exc:
         # This runs at import time, before any error reporting exists: a bad
         # file must degrade to "not configured", not crash startup.
@@ -174,11 +200,14 @@ def _load_file(file_type: str, path: Path) -> None:
     for (ftype, section, key), env_var in _INI_ENV_MAP.items():
         if ftype != file_type:
             continue
+        if key in _ANY_SECTION:
+            section = next((name for name in parser.sections() if parser.has_option(name, key)), section)
         if not parser.has_option(section, key):
             continue
         value = parser.get(section, key)
         if value:  # only inject non-empty values
             os.environ.setdefault(env_var, value)
+            note_env_from_file(env_var, value)
 
 
 # ---------------------------------------------------------------------------
@@ -518,7 +547,7 @@ _KEPT_BY_FULL_WIZARD = {
         "anthropic_model", "anthropic_base_url", "local_ai_vision_model",
     ),
     "features": ("approval_timeout_minutes",),
-    "remote": ("tunnel", "public_url", "port", "menu_button", "capture", "upload_max_mb", "tailscale_path"),
+    "remote": ("tunnel", "public_url", "port", "menu_button", "capture", "upload_max_mb", "tailscale_path", "cloudflared_path"),
 }
 
 
@@ -838,9 +867,9 @@ def _read_existing_parsers() -> tuple[configparser.ConfigParser, configparser.Co
     current_config_path = existing_app_path("config")
 
     if current_credentials_path.exists():
-        cred_parser.read(current_credentials_path, encoding="utf-8")
+        cred_parser.read(current_credentials_path, encoding="utf-8-sig")
     if current_config_path.exists():
-        cfg_parser.read(current_config_path, encoding="utf-8")
+        cfg_parser.read(current_config_path, encoding="utf-8-sig")
 
     # Ensure expected sections exist so setters never KeyError
     if not cred_parser.has_section("default"):
@@ -850,6 +879,16 @@ def _read_existing_parsers() -> tuple[configparser.ConfigParser, configparser.Co
             cfg_parser[section] = {}
 
     return cred_parser, cfg_parser
+
+
+def read_config(path: Path) -> configparser.ConfigParser:
+    """The config file as it is, with a [bot] section to write to."""
+    parser = configparser.ConfigParser(interpolation=None)
+    if path.exists():
+        parser.read(path, encoding="utf-8-sig")
+    if not parser.has_section("bot"):
+        parser.add_section("bot")
+    return parser
 
 
 def write_config_file(path: Path, parser: configparser.ConfigParser) -> None:
@@ -1446,7 +1485,7 @@ def persist_approved_directories(dirs: list) -> None:
     path = config_path()
     parser = configparser.ConfigParser(interpolation=None)
     if path.exists():
-        parser.read(path, encoding="utf-8")
+        parser.read(path, encoding="utf-8-sig")
     if not parser.has_section("bot"):
         parser.add_section("bot")
     parser.set("bot", "approved_directories", ",".join(str(d) for d in dirs))

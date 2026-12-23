@@ -123,12 +123,39 @@ DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3-super-120b-a12b"
 DEFAULT_NVIDIA_VISION_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 
+# Google closed gemini-2.5-flash to accounts that hadn't used it lately, and
+# says so with HTTP 404; gemini_client then tries the names in
+# GEMINI_FALLBACK_MODELS.
+GEMINI_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-flash-latest")
+DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash"
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-6"
+
 RETIRED_GEMINI_MODELS = {
     "gemini-2.0-flash": DEFAULT_GEMINI_MODEL,
     "gemini-2.0-flash-001": DEFAULT_GEMINI_MODEL,
 }
 RETIRED_NVIDIA_MODELS = {
     "meta/llama-3.3-70b-instruct": DEFAULT_NVIDIA_MODEL,
+}
+# (replacement, the day the provider turns the old one off), from each
+# provider's deprecation page. Before that day the user's choice stays.
+RETIRED_OPENAI_MODELS = {
+    "gpt-4.1-nano": (DEFAULT_OPENAI_MODEL, "2026-10-23"),
+    "gpt-5-mini": (DEFAULT_OPENAI_MODEL, "2026-12-11"),
+    "gpt-4.1": (DEFAULT_OPENAI_MODEL, "2027-01-14"),
+    "gpt-4.1-mini": (DEFAULT_OPENAI_MODEL, "2027-01-14"),
+}
+RETIRED_ANTHROPIC_MODELS = {
+    "claude-3-5-sonnet-20241022": (DEFAULT_ANTHROPIC_MODEL, "2025-10-28"),
+    "claude-3-7-sonnet-20250219": (DEFAULT_ANTHROPIC_MODEL, "2026-02-19"),
+    "claude-3-5-haiku-20241022": ("claude-haiku-5-5", "2026-02-19"),
+    "claude-sonnet-4-20250514": (DEFAULT_ANTHROPIC_MODEL, "2026-06-15"),
+    "claude-opus-4-20250514": ("claude-opus-4-8", "2026-06-15"),
+    "claude-opus-4-1": ("claude-opus-4-8", "2026-08-05"),
+    "claude-opus-4-1-20250805": ("claude-opus-4-8", "2026-08-05"),
+    "claude-sonnet-4-5": (DEFAULT_ANTHROPIC_MODEL, "2026-11-30"),
+    "claude-sonnet-4-5-20250929": (DEFAULT_ANTHROPIC_MODEL, "2026-11-30"),
 }
 
 # ── History Limits ───────────────────────────────────────────────────────────

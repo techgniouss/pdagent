@@ -8,21 +8,29 @@ Config values are loaded via the ``load()`` classmethod so that:
 
 import logging
 import os
+from datetime import date
 from pathlib import Path
-from dotenv import load_dotenv
+from typing import Mapping
+
+from dotenv import dotenv_values, load_dotenv
 
 from pocket_desk_agent.constants import (
+    DEFAULT_ANTHROPIC_MODEL,
     DEFAULT_GEMINI_MODEL,
     DEFAULT_NVIDIA_MODEL,
     DEFAULT_NVIDIA_VISION_MODEL,
+    DEFAULT_OPENAI_MODEL,
+    DEFAULT_OPENROUTER_MODEL,
+    RETIRED_ANTHROPIC_MODELS,
     RETIRED_GEMINI_MODELS,
     RETIRED_NVIDIA_MODELS,
+    RETIRED_OPENAI_MODELS,
 )
 
 # Load INI-based config/credentials first (new format).
 # Uses os.environ.setdefault — never overwrites shell env vars.
 # Silent no-op for users who still use .env files.
-from pocket_desk_agent.configure import dotenv_path_candidates, load_into_environ
+from pocket_desk_agent.configure import dotenv_path_candidates, load_into_environ, note_env_from_file
 
 
 def _load_config_files() -> None:
@@ -30,6 +38,9 @@ def _load_config_files() -> None:
     load_into_environ()
     for dotenv_path in dotenv_path_candidates():
         load_dotenv(dotenv_path=dotenv_path, override=False)
+        if dotenv_path.is_file():
+            for name, value in dotenv_values(dotenv_path).items():
+                note_env_from_file(name, value or "")
 
 
 def _resolve_user_path(raw_path: str, *, default: Path | None = None) -> Path:
@@ -50,11 +61,27 @@ def _resolve_user_path(raw_path: str, *, default: Path | None = None) -> Path:
 logger = logging.getLogger(__name__)
 
 
-def _migrate_retired_model(name: str, retired: dict[str, str], setting: str) -> str:
-    """Swap a retired model name (e.g. pinned by an old config file) for its replacement."""
-    replacement = retired.get(name.strip().lower())
-    if replacement is None:
+# {setting: (saved model, the one used instead)} from the last Config.load(),
+# so setup_check can tell the user what was swapped.
+REPLACED_MODELS: dict[str, tuple[str, str]] = {}
+
+
+def _migrate_retired_model(name: str, retired: Mapping[str, str | tuple[str, str]], setting: str) -> str:
+    """Swap a retired model name (e.g. pinned by an old config file) for its replacement.
+
+    A table entry is the replacement, or (replacement, the day the old model
+    is turned off).
+    """
+    REPLACED_MODELS.pop(setting, None)
+    entry = retired.get(name.strip().lower())
+    if entry is None:
         return name
+    if isinstance(entry, tuple):
+        entry, last_day = entry
+        if date.today() < date.fromisoformat(last_day):
+            return name
+    replacement = entry
+    REPLACED_MODELS[setting] = (name, replacement)
     logger.warning(
         "%s '%s' has been retired by its provider; using '%s' instead. "
         "Update the setting to silence this warning.",
@@ -95,10 +122,14 @@ _VALID_AI_PROVIDERS = ("gemini", "nvidia", "local", "openrouter", "openai", "ant
 _DEFAULT_AI_PROVIDER_ORDER = ("gemini", "nvidia", "local")
 _KEYED_CLOUD_PROVIDERS = (
     # (config prefix, default base URL, default model)
-    ("OPENROUTER", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash"),
-    ("OPENAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
-    ("ANTHROPIC", "https://api.anthropic.com/v1", "claude-sonnet-4-5"),
+    ("OPENROUTER", "https://openrouter.ai/api/v1", DEFAULT_OPENROUTER_MODEL),
+    ("OPENAI", "https://api.openai.com/v1", DEFAULT_OPENAI_MODEL),
+    ("ANTHROPIC", "https://api.anthropic.com/v1", DEFAULT_ANTHROPIC_MODEL),
 )
+_RETIRED_CLOUD_MODELS: dict[str, Mapping[str, tuple[str, str]]] = {
+    "OPENAI": RETIRED_OPENAI_MODELS,
+    "ANTHROPIC": RETIRED_ANTHROPIC_MODELS,
+}
 
 
 def _parse_provider_order(raw_value: str) -> list[str]:
@@ -155,13 +186,13 @@ class Config:
     LOCAL_AI_VISION_MODEL: str = ""
     LOCAL_AI_API_KEY: str = ""
     OPENROUTER_API_KEY: str = ""
-    OPENROUTER_MODEL: str = "google/gemini-2.5-flash"
+    OPENROUTER_MODEL: str = DEFAULT_OPENROUTER_MODEL
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     OPENAI_API_KEY: str = ""
-    OPENAI_MODEL: str = "gpt-4.1-mini"
+    OPENAI_MODEL: str = DEFAULT_OPENAI_MODEL
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     ANTHROPIC_API_KEY: str = ""
-    ANTHROPIC_MODEL: str = "claude-sonnet-4-5"
+    ANTHROPIC_MODEL: str = DEFAULT_ANTHROPIC_MODEL
     ANTHROPIC_BASE_URL: str = "https://api.anthropic.com/v1"
     AI_PROVIDER_ORDER: list[str] = ["gemini", "nvidia", "local"]
 
@@ -254,7 +285,11 @@ class Config:
         # never a generic OPENAI_API_KEY another tool put in the environment.
         for prefix, default_url, default_model in _KEYED_CLOUD_PROVIDERS:
             setattr(cls, f"{prefix}_API_KEY", os.getenv(f"PDAGENT_{prefix}_API_KEY", "").strip())
-            setattr(cls, f"{prefix}_MODEL", os.getenv(f"PDAGENT_{prefix}_MODEL", "").strip() or default_model)
+            setattr(cls, f"{prefix}_MODEL", _migrate_retired_model(
+                os.getenv(f"PDAGENT_{prefix}_MODEL", "").strip() or default_model,
+                _RETIRED_CLOUD_MODELS.get(prefix, {}),
+                f"{prefix}_MODEL",
+            ))
             setattr(cls, f"{prefix}_BASE_URL", os.getenv(f"PDAGENT_{prefix}_BASE_URL", "").strip() or default_url)
         cls.AI_PROVIDER_ORDER = _parse_provider_order(
             os.getenv("AI_PROVIDER_ORDER", ",".join(_DEFAULT_AI_PROVIDER_ORDER))

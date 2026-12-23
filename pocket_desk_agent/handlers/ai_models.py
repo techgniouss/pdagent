@@ -152,7 +152,8 @@ async def test_provider(provider: str) -> str:
     payload = {
         "model": providers.settings(provider)["model"],
         "messages": [{"role": "user", "content": "Reply with the single word: ready"}],
-        "max_tokens": 20,
+        # Room for models that think first; the answer itself is one word.
+        "max_tokens": 500,
     }
     allow = getattr(client, "allow_one_try", None)
     if allow is not None:
@@ -161,7 +162,7 @@ async def test_provider(provider: str) -> str:
     if data.get("rate_limited"):
         return f"❌ {data['error']}"
     if data.get("error"):
-        return f"❌ {providers.PROVIDERS[provider].label} didn't answer: {str(data['error'])[:300]}"
+        return f"❌ {client._error_text(str(data['error']))}"
     try:
         reply = (data["choices"][0]["message"].get("content") or "").strip()
     except (KeyError, IndexError, TypeError):

@@ -107,7 +107,10 @@ def settings_markup(user_id: int) -> InlineKeyboardMarkup:
         InlineKeyboardButton(("• " if m == current else "") + f"{m} min", callback_data=f"{PC_PREFIX}:set:wait:{m}")
         for m in APPROVAL_CHOICES
     ])
-    rows.append([InlineKeyboardButton("📜 Bot log", callback_data=f"{PC_PREFIX}:log")])
+    rows.append([
+        InlineKeyboardButton("🔧 Check setup", callback_data=f"{PC_PREFIX}:setup"),
+        InlineKeyboardButton("📜 Bot log", callback_data=f"{PC_PREFIX}:log"),
+    ])
     return InlineKeyboardMarkup(rows)
 
 
@@ -120,7 +123,7 @@ def _save_feature(key: str, env_name: str, value: str) -> None:
 
     parser = configparser.ConfigParser(interpolation=None)
     if path.exists():
-        parser.read(path, encoding="utf-8")
+        parser.read(path, encoding="utf-8-sig")
     if not parser.has_section("features"):
         parser["features"] = {}
     parser["features"][key] = value
@@ -543,6 +546,15 @@ async def handle_pc_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await query.edit_message_text(text, reply_markup=markup)
     elif action == "log":
         await query.message.reply_text(await asyncio.to_thread(log_text))
+    elif action == "setup":
+        from pocket_desk_agent import setup_check
+        from pocket_desk_agent.updater import VERSION
+
+        report = await asyncio.to_thread(setup_check.check, VERSION)
+        await query.message.reply_text(
+            report.text() or "✅ I checked this PC's setup, and nothing is missing.",
+            reply_markup=setup_check.remote_markup() if "remote" in report.todo else None,
+        )
     elif action == "health":
         text, busiest = await asyncio.to_thread(health_snapshot)
         await query.edit_message_text(text, reply_markup=health_markup(user_id, busiest))

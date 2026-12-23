@@ -104,7 +104,7 @@ def test_send_message_falls_back_to_nvidia_on_retryable_gemini_error(monkeypatch
     assert gemini.commit_session_calls == 1
 
 
-def test_send_message_returns_last_error_when_all_providers_fail(monkeypatch) -> None:
+def test_send_message_names_every_error_when_all_providers_fail(monkeypatch) -> None:
     monkeypatch.setattr(Config, "AI_PROVIDER_ORDER", ["gemini", "nvidia"])
     gemini = _FakeGemini(ProviderResult(text="gemini down", is_retryable_error=True))
     nvidia = _FakeNvidia(ProviderResult(text="nvidia down too", is_retryable_error=True))
@@ -112,7 +112,7 @@ def test_send_message_returns_last_error_when_all_providers_fail(monkeypatch) ->
 
     result = asyncio.run(router.send_message(1, "hi", file_manager=None))
 
-    assert result == "nvidia down too"
+    assert "Gemini: gemini down" in result and "NVIDIA: nvidia down too" in result
     assert gemini.commit_session_calls == 1
 
 

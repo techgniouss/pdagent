@@ -66,7 +66,8 @@ If the binary lives outside `PATH`, point the config at it:
 
 ```ini
 # ~/.pdagent/config
-CLOUDFLARED_PATH = C:\tools\cloudflared\cloudflared.exe
+[remote]
+cloudflared_path = C:\tools\cloudflared\cloudflared.exe
 ```
 
 ---

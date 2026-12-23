@@ -25,7 +25,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import os
 import shutil
 import subprocess
 import sys
@@ -169,30 +168,34 @@ def _run_foreground() -> int:
 
 
 def _run_background() -> int:
-    """Spawn the bot in the background and return immediately."""
+    """Start the bot in the background, and wait to see that it came up."""
+    from pocket_desk_agent.bot_launch import CONSOLE_LOG, start_and_check
+    from pocket_desk_agent.process_utils import running_bot_pid
+
     ensure_app_dir()
     log_file = app_path("bot.log")
-    creationflags = 0
-    child_env = dict(os.environ)
-    child_env["PDAGENT_ENABLE_RELOADER"] = "0"
-    if sys.platform == "win32":
-        creationflags = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
-        )
-
+    pid = running_bot_pid(existing_app_path("bot.pid"))
+    if pid is not None:
+        _safe_print(f"The bot is already running (PID {pid}). To start it again: pdagent restart")
+        return 0
     _auto_configure()
-    with open(log_file, "ab") as log:
-        subprocess.Popen(
-            [sys.executable, "-m", "pocket_desk_agent.main"],
-            stdout=log,
-            stderr=log,
-            stdin=subprocess.DEVNULL,
-            env=child_env,
-            creationflags=creationflags,
-            close_fds=True,
+    _safe_print("Starting Pocket Desk Agent...")
+    try:
+        connected, reason = start_and_check()
+    except OSError as exc:
+        _safe_print(f"❌ The bot couldn't be started: {exc}")
+        return 1
+    if connected is False:
+        _safe_print(f"❌ The bot stopped right after starting.\n{reason}")
+        _safe_print(f"To fix the settings: pdagent configure. Full logs: {log_file} and {app_path(CONSOLE_LOG)}")
+        return 1
+    if connected is None:
+        _safe_print(
+            "The bot is running, but it hasn't reached Telegram yet. It keeps trying; "
+            f"check this PC's internet connection. Logs: {log_file}"
         )
-    _safe_print(f"Pocket Desk Agent started in background. Logs: {log_file}")
+        return 0
+    _safe_print(f"✅ Pocket Desk Agent is running in the background. Send /menu to your bot. Logs: {log_file}")
     return 0
 
 

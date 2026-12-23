@@ -88,6 +88,9 @@ pocket-desk-agent/
 │   ├── telegram_safe.py        # MarkdownFallbackBot — retries Markdown parse failures as plain text
 │   ├── log_redaction.py        # SecretRedactingFilter — masks bot tokens/API keys in logs
 │   ├── updater.py              # Auto-update manager (git pull / pip upgrade)
+│   ├── bot_launch.py           # Starts the bot in the background and checks that it came up
+│   ├── setup_check.py          # At each start: checks and repairs an existing PC's setup
+│   ├── ai_errors.py            # AI provider errors in plain words, with what to do
 │   ├── telegram_commands.py    # Bot command list helpers for /sync
 │   └── constants.py            # API endpoints and header constants
 ├── scripts/
@@ -391,6 +394,8 @@ To bump the version, update `version` in `pyproject.toml`, commit, tag, and crea
 | Change config variables | `config.py` |
 | Change rate limiting | `rate_limiter.py` |
 | Change auto-update logic | `updater.py` |
+| An AI provider retires a model | `RETIRED_*` tables in `constants.py` (swapped at start, and in the saved config by `setup_check.py`) |
+| A fix that existing PCs need too (package, saved setting, startup task) | `setup_check.py`; must be safe to run at every start |
 | Change scheduling | `scheduler_registry.py` + `handlers/scheduling.py` |
 | Change OAuth flow | `antigravity_auth.py` + `gemini_cli_auth.py` |
 | Add/change app launcher allowlist | `app_catalog.py` + `app_paths.py` |

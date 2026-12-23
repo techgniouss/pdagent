@@ -60,7 +60,7 @@ classifiers = [
     "Environment :: Win32 (MS Windows)",
 ]
 dependencies = [
-    "python-telegram-bot>=21.0",
+    "python-telegram-bot>=21.11",
     "python-dotenv>=1.0.0",
     "requests>=2.31.0",
     "pillow>=10.0.0",

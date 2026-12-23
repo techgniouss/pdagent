@@ -111,6 +111,7 @@ class TokenStorage:
                         ["icacls", str(self.tokens_file), "/inheritance:r",
                          "/grant:r", f"{username}:(R,W)"],
                         capture_output=True, text=True, check=False,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
                     if result.returncode != 0:
                         logger.warning(

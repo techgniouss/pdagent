@@ -25,7 +25,8 @@ import pytest  # noqa: E402
 @pytest.fixture(autouse=True)
 def _fresh_provider_limits():
     """A 429 in one test must not pause the provider in the next one."""
-    from pocket_desk_agent import nvidia_client
+    from pocket_desk_agent import gemini_client, nvidia_client
 
+    gemini_client._gemini_limiter.__init__(1000)
     nvidia_client._nvidia_limiter.__init__(nvidia_client.NVIDIA_REQUESTS_PER_MINUTE)
     yield

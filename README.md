@@ -120,7 +120,7 @@ To drive Claude Code through the SDK, install the extra: `pip install "pocket-de
 | Ollama, LM Studio or another OpenAI-compatible server | Your own model, offline | [ollama.com](https://ollama.com) or [lmstudio.ai](https://lmstudio.ai), then `/aimodel` |
 | DeskDive, T3 Code | `/deskdive`, `/t3` (optional, separate projects) | See [AGENTS_CONTROL.md](docs/AGENTS_CONTROL.md) |
 
-The bot never installs anything by itself; `pdagent setup` asks first.
+The bot never installs other programs by itself; `pdagent setup` and the buttons in Telegram ask first. It only adds missing Python packages of its own after an update.
 
 ## How Pocket Desk Agent compares
 
@@ -312,7 +312,7 @@ GOOGLE_OAUTH_CLIENT_SECRET="your_client_secret"
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model to use |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model to use. If your account can't use it, the bot tries a newer Flash model by itself |
 | `GEMINI_AUTH_MODE` | `antigravity` | Auth provider: `antigravity`, `gemini-cli`, or `apikey` |
 | `ALLOW_GROUP_CHATS` | `false` | Serve commands from group chats. Off by default so screenshots, clipboard text and remote-viewer links are never posted where other people can read them |
 | `GOOGLE_PROJECT_ID` | `(unset)` | Optional Antigravity project override if auto-detection fails |
@@ -408,7 +408,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/new` | Clear chat history and start fresh |
 | `/enhance <prompt>` | Let Gemini improve a prompt |
 | `/update` | Upgrade the installed package and restart; says what's new |
-| `/settings` | Start with Windows, update notices and the approval wait as buttons, with the bot log |
+| `/settings` | Start with Windows, update notices and the approval wait as buttons, with Check setup and the bot log |
 | `/sync` | Force-sync the command list with Telegram's bot menu |
 | `/selftest` | Run non-GUI functional checks for command wiring |
 | *(any text/photo)* | Chat with Gemini |
@@ -603,6 +603,15 @@ Pocket Desk Agent runs **entirely on your local machine**. Besides Telegram's me
 ---
 
 ## Troubleshooting
+
+**Something stopped working after an update, or on an older setup**
+- The bot checks the PC's setup each time it starts and repairs what it can: its own packages, AI models their provider turned off, and Start with Windows after a Python change. It tells you in Telegram what it fixed and what needs you
+- To run the check again: `/settings`, then **Check setup**
+- If `/update` itself fails: `pdagent stop`, then `py -m pip install -U pocket-desk-agent`, then `pdagent start`
+
+**`pdagent start` says the bot stopped**
+- It shows the reason. For a wrong token or missing user ID run `pdagent configure`
+- The full details are in `~/.pdagent/bot.log` and `~/.pdagent/bot-console.log`
 
 **Bot starts but doesn't respond to messages**
 - Confirm your Telegram user ID is in `AUTHORIZED_USER_IDS` (get it from [@userinfobot](https://t.me/userinfobot))

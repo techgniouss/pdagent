@@ -69,7 +69,10 @@ pocket-desk-agent/
 │   ├── gemini_actions.py       # Gemini tool definitions, rate-limiting, and confirmation flows
 │   ├── nvidia_client.py        # NVIDIA NIM (OpenAI-compatible) fallback AI client
 │   ├── ai_router.py            # Cross-provider fallback — tries providers in AI_PROVIDER_ORDER
-│   ├── ai_rate_limit.py        # Spaces out and pauses requests to a rate-limited provider (NVIDIA)
+│   ├── ai_rate_limit.py        # Spaces out and pauses requests to a rate-limited provider (NVIDIA, Gemini)
+│   ├── ai_errors.py            # AI provider errors in plain words, with what to do
+│   ├── bot_launch.py           # Starts the bot in the background and checks that it came up
+│   ├── setup_check.py          # At each start: checks and repairs an existing PC's setup
 │   ├── ai_history.py           # Gemini <-> OpenAI history/tool-call format converters
 │   ├── ai_tool_loop.py         # Shared tool allowlist + dispatch loop used by both providers
 │   ├── ai_types.py             # ProviderResult — the common return type for both AI clients

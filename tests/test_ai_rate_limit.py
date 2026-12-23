@@ -223,6 +223,6 @@ def test_the_test_button_asks_even_during_a_pause(nim, monkeypatch) -> None:
     assert _Nim.seen == 3
 
 
-def test_other_providers_keep_their_own_retries() -> None:
+def test_other_providers_have_no_pause_and_retry_once_so_the_bot_never_hangs() -> None:
     client = OpenAICompatibleClient("openai")
-    assert client.limiter is None and client.max_retries == 3
+    assert client.limiter is None and client.max_retries == 1
