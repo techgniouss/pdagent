@@ -367,7 +367,7 @@ def test_a_late_link_stays_open_and_is_sent_when_it_works(late) -> None:
         ok, text = await remote.start_remote_session(7, 7, world.bot)
         assert ok and "isn't online yet" in text and "trycloudflare" not in text
         session = remote.get_for_user(7)
-        assert _callbacks(remote.session_markup(7)) == ["rmt:status", "rmt:stop", "rmt:setup"]
+        assert _callbacks(remote.session_markup(7)) == ["rmt:status", "rmt:stop", "rmt:ts", "rmt:setup"]
         assert remote.status_text(7).startswith("⏳") and remote.sanitized_status(7)["link_online"] is False
         # Long past every limit of a session: the wait doesn't use them up.
         session.started_at = session.last_input_at = 0
@@ -423,7 +423,7 @@ def test_a_link_that_never_comes_ends_with_a_reason(late, monkeypatch) -> None:
     async def scenario(world):
         await remote.start_remote_session(7, 7, world.bot)
         await _until(lambda: world.bot.sent)
-        assert "never came online" in world.bot.sent[0][0] and "/remote setup" in world.bot.sent[0][0]
+        assert "never came online" in world.bot.sent[0][0] and _callbacks(world.bot.sent[0][1]) == ["rmt:ts"]
         assert remote.get_for_user(7) is None and world.procs[0].returncode is not None
 
     late.run(scenario)

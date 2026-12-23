@@ -22,7 +22,7 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,16 @@ class RemoteSession:
     waiting_since: float = 0.0
     link_mode: str = ""
     link_task: Optional[asyncio.Task] = None
+    # A second way in while nobody has opened the viewer yet: Cloudflare's link
+    # that is still late (``spare_ready`` False), or the Tailscale link once
+    # Cloudflare's works too. The first one that is opened stays.
+    spare_proc: Any = None
+    spare_url: str = ""
+    spare_mode: str = ""
+    spare_ready: bool = False
+    menu_button_shown: bool = False
+    # Called with the host name of the address when the viewer is opened.
+    on_entry: Optional[Callable[[str], None]] = None
 
     def __post_init__(self) -> None:
         if not self.link_token:
@@ -175,6 +185,27 @@ class RemoteSession:
         self.base_url = base_url
         self.started_at = self.last_input_at = time.time()
 
+    def set_spare(self, proc: Any, url: str, mode: str, ready: bool) -> None:
+        self.spare_proc, self.spare_url, self.spare_mode, self.spare_ready = proc, url, mode, ready
+
+    def swap_ways_in(self) -> None:
+        """The spare link becomes the one the buttons give out, and the other way round."""
+        proc, url, mode = self.tunnel_proc, self.base_url, self.link_mode
+        self.tunnel_proc, self.base_url, self.link_mode = self.spare_proc, self.spare_url, self.spare_mode
+        self.set_spare(proc, url, mode, True)
+
+    def take_spare(self) -> Any:
+        """Forget the second way in and return its program, for the caller to stop."""
+        proc = self.spare_proc
+        self.set_spare(None, "", "", False)
+        return proc
+
+    def entered(self, host: str) -> None:
+        """The viewer was opened at ``host``."""
+        self.touch()
+        if self.on_entry is not None:
+            self.on_entry(host)
+
     def idle_seconds(self) -> float:
         return time.time() - self.last_input_at
 
@@ -233,13 +264,13 @@ async def teardown(session: RemoteSession) -> None:
 
     # The public link goes first: a restart gives this function a few seconds
     # only, and whatever is still running then stays behind.
-    if session.tunnel_proc is not None:
-        try:
-            from pocket_desk_agent.remote.tunnel import stop_tunnel
+    programs = [proc for proc in (session.tunnel_proc, session.spare_proc) if proc is not None]
+    if programs:
+        from pocket_desk_agent.remote.tunnel import stop_tunnel
 
-            await stop_tunnel(session.tunnel_proc)
-        except Exception as exc:
-            logger.debug("[remote] tunnel stop failed: %s", exc)
+        for outcome in await asyncio.gather(*(stop_tunnel(proc) for proc in programs), return_exceptions=True):
+            if isinstance(outcome, Exception):
+                logger.debug("[remote] tunnel stop failed: %s", outcome)
 
     # A sleeping phone never answers the goodbye, so don't wait long for it.
     closing = [asyncio.ensure_future(ws.close()) for ws in list(session.active_ws)]

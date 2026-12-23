@@ -57,6 +57,7 @@ pocket-desk-agent/
 │   │   ├── tunnel.py           # Cloudflared quick-tunnel supervisor (spawn + URL capture)
 │   │   ├── install.py          # Finds, checks and installs the cloudflared binary (winget)
 │   │   ├── health.py           # Opens the finished link from the PC and says which part failed
+│   │   ├── tailscale.py        # What Tailscale on the PC can do now, and its setup steps
 │   │   └── web_server.py       # aiohttp server: /ws/video, /ws/input, / (viewer HTML)
 │   ├── cli.py                  # Entry point for `pdagent` CLI
 │   ├── main.py                 # Application bootstrap, scheduler loop

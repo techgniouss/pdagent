@@ -12,7 +12,12 @@ Exposes:
   the Gemini confirmation flow, and the bot-shutdown hook.
 * ``teardown_all_sessions`` — called from ``main.py`` on shutdown.
 * ``handle_remote_callback`` — the ``rmt:`` buttons: open, new link, status,
-  stop, and ``/remote setup`` (which link the phone uses).
+  stop, and ``/remote setup`` (which link the phone uses). The ``rmt:ts``
+  buttons set up Tailscale (``handlers/tailscale_setup.py``).
+
+With the quick link, Tailscale is the second way in when it's set up on this
+PC: ``_open_backup`` gives a private Tailscale link when Cloudflare's is late or
+fails, and ``_keep_opened_link`` closes the link that wasn't opened.
 
 All heavy imports (aiohttp, qrcode, mss, xxhash) are deferred so the
 idle bot never pays for them.
@@ -60,7 +65,17 @@ _CLOUDFLARED_BROKEN_PREFIX = "cloudflared is on this PC but doesn't start: "
 
 def _failed(step: str, what: str) -> str:
     """One shape for every failure: which step broke, what happened, what to do."""
-    return f"❌ Remote desktop didn't start.\n\nStep that failed: {step}\n\n{what}"
+    return f"❌ Remote desktop didn't start.\n\n{_failed_at(step)}\n\n{what}"
+
+
+def _failed_at(step: str) -> str:
+    return f"Step that failed: {step}"
+
+
+def _tunnel_mode() -> str:
+    from pocket_desk_agent.remote.tunnel import tunnel_mode
+
+    return tunnel_mode()
 
 
 def _wait_words(seconds: float) -> str:
@@ -79,14 +94,14 @@ def _waiting_text(session: RemoteSession) -> str:
     )
     if waited >= 60:
         text += f" Waiting for {_wait_words(waited)} so far."
-    return text + "\n\nIf you need it sooner, Tailscale doesn't use these links: tap Other ways in."
+    return text + "\n\nIf you need it sooner, Tailscale doesn't use these links: tap Set up Tailscale."
 
 
 def _gave_up_text() -> str:
     return (
         f"❌ The remote link never came online. Cloudflare didn't start its address in "
         f"{_LINK_WAIT_SECS // 60} minutes, so I closed it.\n\n"
-        "Send /remote to try with a new link, or use Tailscale, which doesn't depend on these links: /remote setup."
+        "Send /remote to try with a new link, or use Tailscale, which doesn't depend on these links: tap Set up Tailscale."
     )
 
 
@@ -187,6 +202,21 @@ def _extract_link_token(url: str) -> str:
 REMOTE_PREFIX = "rmt"
 
 
+def _tailscale_button() -> InlineKeyboardButton:
+    from pocket_desk_agent.handlers.tailscale_setup import setup_button
+
+    return setup_button()
+
+
+def failure_markup(message: str) -> Optional[InlineKeyboardMarkup]:
+    """Under a failed start: the second way in, when the link was the problem."""
+    if _tunnel_mode() == "cloudflare" or not Config.REMOTE_ENABLED:
+        return None
+    if "Tailscale" in message or any(_failed_at(step) in message for step in ("opening the link", "checking the link")):
+        return InlineKeyboardMarkup([[_tailscale_button()]])
+    return None
+
+
 def session_markup(user_id: int, private: bool = True):
     """Buttons under a remote message: open, new link, status, stop.
 
@@ -203,7 +233,10 @@ def session_markup(user_id: int, private: bool = True):
                 InlineKeyboardButton("ℹ️ Status", callback_data=f"{REMOTE_PREFIX}:status"),
                 InlineKeyboardButton("⏹ Stop", callback_data=f"{REMOTE_PREFIX}:stop"),
             ],
-            [InlineKeyboardButton("🔀 Other ways in", callback_data=f"{REMOTE_PREFIX}:setup")],
+            [
+                _tailscale_button(),
+                InlineKeyboardButton("🔀 Other ways in", callback_data=f"{REMOTE_PREFIX}:setup"),
+            ],
         ])
     base = (session.base_url or redact_viewer_url(session.tunnel_url)) if session else ""
     if not session or not base:
@@ -251,6 +284,10 @@ async def _show_menu_button(session: RemoteSession, bot) -> None:
     except Exception as exc:
         logger.info("[remote] could not add the Remote button by the chat box: %s", exc)
         return
+
+    if session.menu_button_shown:
+        return  # only its address changed
+    session.menu_button_shown = True
 
     async def _put_back() -> None:
         await bot.set_chat_menu_button(chat_id=session.chat_id, menu_button=MenuButtonDefault())
@@ -396,7 +433,7 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
             await _rollback_partial_start(existing)
         elif existing.waiting and _session_is_healthy(existing):
             # A new link would start the wait at Cloudflare over.
-            return True, _waiting_text(existing)
+            return True, await _backup_or_wait(existing, bot)
         elif _session_is_healthy(existing):
             # Each link works for one browser load, so hand out a fresh one.
             existing.new_link_token()
@@ -508,14 +545,13 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
             await _rollback_partial_start(session)
             return False, str(exc)
         except asyncio.TimeoutError:
-            await _rollback_partial_start(session)
-            return False, _failed(
-                "opening the link", "It didn't open in time. Check the PC's internet connection, then send /remote again."
+            return await _backup_or_fail(
+                session, bot, mode, "opening the link",
+                "It didn't open in time. Check the PC's internet connection, then send /remote again.",
             )
         except Exception as exc:
             logger.exception("[remote] tunnel failed")
-            await _rollback_partial_start(session)
-            return False, _failed("opening the link", str(exc))
+            return await _backup_or_fail(session, bot, mode, "opening the link", str(exc))
 
         session.tunnel_proc = proc
         session.link_mode = mode
@@ -531,12 +567,11 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
                 session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
                 session.link_task = asyncio.create_task(_wait_for_link(session, bot))
                 logger.info("[remote] link for user %s isn't online yet; waiting for it", user_id)
-                return True, _waiting_text(session)
+                return True, await _backup_or_wait(session, bot)
             if not check.ok:
                 stop, text = _link_problem(check.status, mode, port, confirmed)
                 if stop:
-                    await _rollback_partial_start(session)
-                    return False, _failed("checking the link", text)
+                    return await _backup_or_fail(session, bot, mode, "checking the link", text)
                 link_warning = text
         text = await _open_session(session, url, bot, link_warning)
         session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
@@ -547,9 +582,137 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
         return False, _failed("starting the session", f"{exc}\n\nTry /restart, then /remote.")
 
 
+# ── Tailscale as the second way in ──────────────────────────────────────
+_LATE_TEXT = (
+    "⏳ Cloudflare's link isn't online yet, so here is your Tailscale link. I'll send you Cloudflare's too if it "
+    "comes online before you open this one. The link you open first stays, and the other one is closed."
+)
+_FAILED_TEXT = "Cloudflare's link didn't work this time, so this one goes through Tailscale."
+
+
+async def _open_backup(session: RemoteSession, bot, why: str) -> Optional[str]:
+    """Give the session a private Tailscale link; the text for it, or None when Tailscale isn't ready here.
+
+    A link of Cloudflare's that the session still waits for goes on waiting as
+    the spare one.
+    """
+    if not Config.REMOTE_TAILSCALE_BACKUP or session.link_mode == "tailscale-private":
+        return None
+    from pocket_desk_agent.handlers import tailscale_setup
+    from pocket_desk_agent.remote import tailscale, tunnel
+
+    try:
+        state = await asyncio.to_thread(tailscale.look)
+        if not state.usable or session.torn_down:
+            return None
+        waited_for = session.waiting_url
+        proc, url = await tunnel.start_tailscale(session.port, public=False)
+    except Exception as exc:
+        logger.warning("[remote] no Tailscale link as a backup: %s", type(exc).__name__)
+        return None
+    if session.torn_down or session.waiting_url != waited_for or session.link_mode == "tailscale-private":
+        # Meanwhile the session ended, or its own link came online.
+        await tunnel.stop_tunnel(proc)
+        return None
+    if session.tunnel_proc is not None:
+        session.set_spare(session.tunnel_proc, waited_for, session.link_mode, False)
+    session.tunnel_proc, session.link_mode = proc, "tailscale-private"
+    logger.info("[remote] using Tailscale for user %s", session.user_id)
+    notes = [why]
+    if not state.has_phone:
+        notes.append("It opens on your devices with Tailscale on. I don't see a phone in your Tailscale account yet.")
+    elif not state.phone_on:
+        notes.append("⚠️ Tailscale looks off on your phone right now. Turn it on there first.")
+    else:
+        notes.append("It opens only on your own devices, with Tailscale on.")
+    expiry = tailscale_setup.expiry_note(state)
+    if expiry:
+        notes.append(f"⚠️ {expiry}")
+    text = await _open_session(session, url, bot)
+    _fetch_certificate(session, url)
+    return "\n\n".join(notes + [text])
+
+
+def _fetch_certificate(session: RemoteSession, url: str) -> None:
+    """The first visit to a Tailscale address waits for its certificate, so make it from here."""
+    from pocket_desk_agent.async_utils import spawn_background_task
+    from pocket_desk_agent.remote import health
+
+    spawn_background_task(asyncio.to_thread(health.probe, url, session.probe_id))
+
+
+async def _backup_or_wait(session: RemoteSession, bot) -> str:
+    """Cloudflare's link is late: the Tailscale link when it's ready here, else how the wait stands."""
+    text = await _open_backup(session, bot, _LATE_TEXT)
+    if text or session.waiting:
+        return text or _waiting_text(session)
+    return "Your link just came online. It's in my other message here."
+
+
+async def _backup_or_fail(session: RemoteSession, bot, mode: str, step: str, what: str) -> tuple[bool, str]:
+    """The quick link failed for good: go on with Tailscale if it's ready here, else say what failed."""
+    if mode == "quick":
+        failed, session.tunnel_proc = session.tunnel_proc, None
+        if failed is not None:
+            from pocket_desk_agent.remote.tunnel import stop_tunnel
+
+            await stop_tunnel(failed)
+        text = await _open_backup(session, bot, _FAILED_TEXT)
+        if text:
+            session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
+            return True, text
+    await _rollback_partial_start(session)
+    return False, _failed(step, what)
+
+
+async def use_backup_now(user_id: int, bot) -> None:
+    """Tailscale was just set up: a session that still waits for Cloudflare gets its link now."""
+    session = get_for_user(user_id)
+    if session is None or not session.waiting:
+        return
+    text = await _open_backup(session, bot, _LATE_TEXT)
+    if text:
+        await bot.send_message(
+            chat_id=session.chat_id, text=text,
+            reply_markup=session_markup(user_id, private=session.chat_id == session.user_id),
+        )
+
+
+def _drop_spare(session: RemoteSession) -> None:
+    """Close the second way in, and stop waiting for it."""
+    from pocket_desk_agent.async_utils import spawn_background_task
+    from pocket_desk_agent.remote.tunnel import stop_tunnel
+
+    task = session.link_task
+    if task is not None and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+    proc = session.take_spare()
+    if proc is not None:
+        logger.info("[remote] closed the second link of user %s", session.user_id)
+        spawn_background_task(stop_tunnel(proc))
+
+
+def _keep_opened_link(session: RemoteSession, host: str) -> None:
+    """The viewer was opened: the link it was opened with stays, the other one is closed."""
+    if session.spare_proc is None:
+        return
+    spare = (urlsplit(session.spare_url).netloc or "").lower()
+    current = (urlsplit(session.base_url).netloc or "").lower()
+    if session.spare_ready and host == spare:
+        session.swap_ways_in()
+    elif host != current:
+        return  # not one of our two addresses, so don't guess
+    _drop_spare(session)
+    if session.bot is not None:
+        from pocket_desk_agent.async_utils import spawn_background_task
+
+        spawn_background_task(_show_menu_button(session, session.bot))
+
+
 async def _open_session(session: RemoteSession, url: str, bot, link_warning: str = "") -> str:
     """Hand the working link out: QR code, Remote button, and the text with the link."""
     session.opened(url)
+    session.on_entry = lambda host: _keep_opened_link(session, host)
     viewer_url = _build_viewer_url(url, session.new_link_token())
     session.tunnel_url = viewer_url
     await _show_menu_button(session, bot)
@@ -606,13 +769,31 @@ async def _wait_for_link(session: RemoteSession, bot) -> None:
                 await asyncio.sleep(_LINK_LOOK_SECS)
 
     async def hand_out(waited: str, warning: str = "") -> None:
+        if session.spare_proc is not None:
+            # The Tailscale link is out already and nobody opened it, so
+            # Tailscale may be off on the phone: the buttons give this one now.
+            session.spare_url = url
+            session.swap_ways_in()
+            await _show_menu_button(session, bot)
+            link = _build_viewer_url(url, session.new_link_token())
+            lines = [f"✅ Cloudflare's link is online too, after {waited}.", f"Open: {link}"]
+            if warning:
+                lines.append(f"⚠️ {warning}")
+            lines.append("Your Tailscale link still works. The one you open first stays, and the other one is closed.")
+            await say("\n\n".join(lines),
+                      session_markup(session.user_id, private=session.chat_id == session.user_id))
+            return
         text = await _open_session(session, url, bot, warning)
         await say(f"✅ Your link is online after {waited}.\n\n{text}",
                   session_markup(session.user_id, private=session.chat_id == session.user_id))
 
     async def close(text: str) -> None:
+        if session.spare_proc is not None:
+            logger.info("[remote] Cloudflare's link failed; the Tailscale link stays")
+            _drop_spare(session)
+            return
         await _rollback_partial_start(session)
-        await say(text)
+        await say(text, failure_markup(text))
 
     try:
         while not session.torn_down:
@@ -679,6 +860,11 @@ async def _idle_watchdog(session: RemoteSession, bot) -> None:
             await asyncio.sleep(_WATCHDOG_INTERVAL_SECS)
             if session.torn_down:
                 return
+            if session.spare_proc is not None and session.spare_proc.returncode is not None:
+                _drop_spare(session)
+            if session.spare_proc is not None and session.tunnel_proc.returncode is not None:
+                await _fall_back_to_spare(session, bot)
+                continue
             if session.tunnel_proc is not None and session.tunnel_proc.returncode is not None:
                 logger.warning("[remote] tunnel program exited for user %s", session.user_id)
                 await stop_remote_session(
@@ -699,6 +885,30 @@ async def _idle_watchdog(session: RemoteSession, bot) -> None:
         return
     except Exception as exc:
         logger.debug("[remote] watchdog loop exited: %s", exc)
+
+
+async def _fall_back_to_spare(session: RemoteSession, bot) -> None:
+    """The link in use stopped before anyone opened it, and there is a second one."""
+    ready = session.spare_ready
+    logger.warning("[remote] a link stopped for user %s; the other one goes on", session.user_id)
+    session.swap_ways_in()
+    session.take_spare()  # already stopped
+    if ready:
+        await _show_menu_button(session, bot)
+        text = (
+            f"The first link stopped, so use this one: {_MODE_LABELS.get(session.link_mode, 'the other link')}.\n\n"
+            f"Open: {_build_viewer_url(session.base_url, session.new_link_token())}"
+        )
+    else:
+        session.waiting_url, session.base_url = session.base_url, ""
+        text = "The Tailscale link stopped on the PC.\n\n" + _waiting_text(session)
+    try:
+        await bot.send_message(
+            chat_id=session.chat_id, text=text,
+            reply_markup=session_markup(session.user_id, private=session.chat_id == session.user_id),
+        )
+    except Exception as exc:
+        logger.warning("[remote] could not send the news about the link: %s", type(exc).__name__)
 
 
 async def teardown_all_sessions(bot=None) -> None:
@@ -805,7 +1015,7 @@ async def handle_install_cloudflared_callback(update: Update, context: ContextTy
     await context.bot.send_message(
         chat_id=chat_id,
         text=message,
-        reply_markup=session_markup(user_id, private=is_private) if success else None,
+        reply_markup=session_markup(user_id, private=is_private) if success else failure_markup(message),
     )
     if not success:
         logger.info(
@@ -883,7 +1093,7 @@ async def remote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         except Exception:
             pass
         return
-    markup = session_markup(user_id, private=update.effective_chat.type == "private") if success else None
+    markup = session_markup(user_id, private=update.effective_chat.type == "private") if success else failure_markup(message)
     try:
         # Edit the "Opening..." message into the result instead of adding one.
         await progress.edit_text(message, reply_markup=markup)
@@ -917,14 +1127,13 @@ def status_text(user_id: int) -> Optional[str]:
     started_text = "unknown"
     if isinstance(started_at, int) and started_at > 0:
         started_text = dt.datetime.fromtimestamp(started_at).strftime("%Y-%m-%d %H:%M:%S")
-    from pocket_desk_agent.remote.tunnel import tunnel_mode
-
     viewing = any(not getattr(ws, "closed", False) for ws in (session.active_ws if session else ()))
     lines = [
         "Remote session status:",
         "",
         f"Address: {(session.base_url or redact_viewer_url(session.tunnel_url)) if session else 'unknown'}",
-        f"Link: {_MODE_LABELS.get(tunnel_mode(), 'quick link')}",
+        f"Link: {_MODE_LABELS.get((session.link_mode if session else '') or _tunnel_mode(), 'quick link')}",
+        *_spare_lines(session),
         f"Viewer open: {'yes' if viewing else 'no'}",
         f"Idle: {status.get('idle_seconds', 0)}s",
         f"FPS: {status.get('fps', 'unknown')}",
@@ -935,6 +1144,13 @@ def status_text(user_id: int) -> Optional[str]:
         "Each link works once, so use Open or New link below. /remote stop ends the session.",
     ]
     return "\n".join(lines)
+
+
+def _spare_lines(session: Optional[RemoteSession]) -> list[str]:
+    if session is None or session.spare_proc is None:
+        return []
+    name = _MODE_LABELS.get(session.spare_mode, "a second link")
+    return [f"Also open: {name}" if session.spare_ready else f"Still waiting for: {name}"]
 
 
 async def remoteinfo_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -967,7 +1183,8 @@ async def stopremote_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 _SETUP_HELP = {
     "quick": (
         "Quick link (the default): a new trycloudflare.com address each time. "
-        "No account needed; it takes a few seconds longer to open."
+        "No account needed; it takes a few seconds longer to open, and at times it comes online late.\n\n"
+        "Set up Tailscale once, and I use it by myself when this link is late or fails."
     ),
     "cloudflare": (
         "Your Cloudflare tunnel: a fixed address on your own domain that opens faster. "
@@ -979,11 +1196,11 @@ _SETUP_HELP = {
     ),
     "tailscale": (
         "Tailscale Funnel: a fixed *.ts.net address anyone with a link can reach (the links still work once). "
-        "Install Tailscale on the PC and sign in; the first time, Tailscale may ask you to turn on Funnel."
+        "Tap Set up Tailscale below; the first time, Tailscale may also ask you to turn on Funnel."
     ),
     "tailscale-private": (
         "Tailscale, your devices only: a fixed *.ts.net address that works only on phones signed in to "
-        "the same Tailscale account with the Tailscale app on. Install Tailscale on the PC and sign in."
+        "the same Tailscale account with the Tailscale app on. Tap Set up Tailscale below."
     ),
 }
 
@@ -1022,6 +1239,8 @@ def _setup_markup():
             InlineKeyboardButton("🔑 Paste token", callback_data=f"{REMOTE_PREFIX}:cftoken"),
             InlineKeyboardButton("🌍 Set address", callback_data=f"{REMOTE_PREFIX}:cfurl"),
         ])
+    else:
+        rows.append([_tailscale_button()])
     return InlineKeyboardMarkup(rows)
 
 
@@ -1157,7 +1376,7 @@ async def handle_remote_callback(update: Update, context: ContextTypes.DEFAULT_T
         success, text = await start_remote_session(user_id, chat_id, context.bot)
         if not success and await _offer_install_if_needed(context.bot, user_id, chat_id, text):
             return True
-        await send(text, session_markup(user_id, private=private) if success else None)
+        await send(text, session_markup(user_id, private=private) if success else failure_markup(text))
         return True
 
     if action == "setup":
@@ -1189,6 +1408,13 @@ async def handle_remote_callback(update: Update, context: ContextTypes.DEFAULT_T
             except Exception:
                 pass
             await send(text)
+        return True
+
+    if action == "ts":
+        from pocket_desk_agent.handlers import tailscale_setup
+
+        await tailscale_setup.handle(
+            ":".join(parts[2:]) or "show", user_id=user_id, chat_id=chat_id, private=private, bot=context.bot)
         return True
 
     if action == "mode" and len(parts) == 3:

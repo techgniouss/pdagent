@@ -159,6 +159,12 @@ def _authorize_ws(session: RemoteSession, request: Any) -> Optional[str]:
     return None
 
 
+def _public_host(request: Any) -> str:
+    """The host name in the address the viewer was opened at."""
+    forwarded = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
+    return (forwarded or request.host or "").lower()
+
+
 async def _handle_root(request: Any) -> Any:
     """Serve the mobile viewer after validating the one-shot token."""
     from aiohttp import web  # type: ignore
@@ -206,7 +212,7 @@ async def _handle_root(request: Any) -> Any:
     # no-store: a phone that comes back to the page must not get an old copy.
     response = web.Response(text=_VIEWER_HTML, content_type="text/html", headers={"Cache-Control": "no-store"})
     _set_session_cookie(response, session, framed=_is_framed(request))
-    session.touch()
+    session.entered(_public_host(request))
     return response
 
 
@@ -302,7 +308,7 @@ async def _handle_tgauth(request: Any) -> Any:
     session.bound_fingerprint = _fingerprint(request)
     response = web.Response(text="ok")
     _set_session_cookie(response, session, framed=_is_framed(request))
-    session.touch()
+    session.entered(_public_host(request))
     return response
 
 

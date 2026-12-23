@@ -229,6 +229,9 @@ class Config:
     REMOTE_PUBLIC_URL: str = ""
     CLOUDFLARE_TUNNEL_TOKEN: str = ""
     TAILSCALE_PATH: str = ""
+    # When the quick link is late or fails, also give a private Tailscale link
+    # (only if Tailscale is already set up on this PC).
+    REMOTE_TAILSCALE_BACKUP: bool = True
     # Local port for the viewer; 0 picks a free one. A Cloudflare Tunnel needs
     # a fixed port (8765 when this is 0).
     REMOTE_PORT: int = 0
@@ -411,6 +414,7 @@ class Config:
         cls.REMOTE_PUBLIC_URL = os.getenv("REMOTE_PUBLIC_URL", "").strip().rstrip("/")
         cls.CLOUDFLARE_TUNNEL_TOKEN = os.getenv("PDAGENT_CLOUDFLARE_TUNNEL_TOKEN", "").strip()
         cls.TAILSCALE_PATH = os.getenv("TAILSCALE_PATH", "").strip()
+        cls.REMOTE_TAILSCALE_BACKUP = _env_bool("REMOTE_TAILSCALE_BACKUP", True)
         try:
             port = int(os.getenv("REMOTE_PORT", "0"))
             cls.REMOTE_PORT = port if 1024 <= port <= 65535 else 0
