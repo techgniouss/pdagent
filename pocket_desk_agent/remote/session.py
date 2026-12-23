@@ -114,6 +114,8 @@ class RemoteSession:
     # Why the second way in didn't work, for the messages about the link.
     backup_note: str = ""
     menu_button_shown: bool = False
+    # The locked PC's screen through the unlock helper (unlock_web.py), once it was needed.
+    lock_screen: Any = None
     # Called with the host name of the address when the viewer is opened.
     on_entry: Optional[Callable[[str], None]] = None
 

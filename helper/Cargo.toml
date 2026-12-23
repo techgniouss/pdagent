@@ -1,0 +1,62 @@
+[package]
+name = "pdagent-unlock"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+description = "Shows and unlocks a PIN-locked Windows PC for Pocket Desk Agent's /remote"
+publish = false
+
+[lib]
+name = "unlock"
+
+[[bin]]
+name = "pdagent-unlock"
+path = "src/main.rs"
+
+# Tried once on a PC before the helper is trusted; never shipped with it.
+[[bin]]
+name = "pdagent-lock-test"
+path = "src/bin/lock_test.rs"
+
+# The only dependency: Microsoft's own declarations of the Windows functions.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_ErrorReporting",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
+    "Win32_System_Shutdown",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+# No unwinding: a fault ends the program, and nothing is written about its memory.
+panic = "abort"
+strip = true
+overflow-checks = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

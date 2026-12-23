@@ -13,7 +13,8 @@ Exposes:
 * ``teardown_all_sessions`` — called from ``main.py`` on shutdown.
 * ``handle_remote_callback`` — the ``rmt:`` buttons: open, new link, status,
   stop, and ``/remote setup`` (which link the phone uses). The ``rmt:ts``
-  buttons set up Tailscale (``handlers/tailscale_setup.py``).
+  buttons set up Tailscale (``handlers/tailscale_setup.py``), the ``rmt:pin``
+  ones the unlock helper (``handlers/unlock_setup.py``).
 
 With the quick link, Tailscale is the second way in when it's set up on this
 PC: ``_open_backup`` gives a private Tailscale link when Cloudflare's is late or
@@ -1330,7 +1331,9 @@ def _setup_markup():
         ])
     else:
         rows.append([_tailscale_button()])
-    return InlineKeyboardMarkup(rows)
+    from pocket_desk_agent.handlers.unlock_setup import setup_row
+
+    return InlineKeyboardMarkup(rows + setup_row())
 
 
 # Two quick taps save from two threads, and each writes the whole file.
@@ -1509,6 +1512,12 @@ async def handle_remote_callback(update: Update, context: ContextTypes.DEFAULT_T
 
         await tailscale_setup.handle(
             ":".join(parts[2:]) or "show", user_id=user_id, chat_id=chat_id, private=private, bot=context.bot)
+        return True
+
+    if action == "pin":
+        from pocket_desk_agent.handlers import unlock_setup
+
+        await unlock_setup.handle(parts[2] if len(parts) > 2 else "show", chat_id=chat_id, bot=context.bot)
         return True
 
     if action == "mode" and len(parts) == 3:

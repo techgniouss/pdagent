@@ -62,6 +62,7 @@ Pocket Desk Agent has access to:
 - **Freefall and localdive** (optional): `/freefall` passes your provider key only to Freefall's own process for that run; Freefall sends screenshots to that provider. localdive keeps everything on your PC. Neither is ever started with a flag that skips its own confirmations.
 - **Coding agents** (optional): prompts you send with `/codex`, `/claudecode`, `/agy` or `/appsend` go to that agent's provider (OpenAI, Anthropic, Google) through the agent's own sign-in on your PC, exactly as if you typed them on the PC.
 - **cloudflared or Tailscale** (optional): `/remote` streams the screen through a Cloudflare quick tunnel, or your own Cloudflare tunnel or Tailscale if you choose one in `/remote setup` (a private Tailscale link is also the backup when the quick link is late or fails, once you set Tailscale up), to the browser that opens the one-time link. The viewer's Files panel reaches only your approved folders; Sound sends the PC's audio only while you have it on.
+- **Unlock helper** (optional, not released yet): a separate Windows service with full rights that shows the lock screen and types a PIN there. It answers only programs of the user it was installed for, does nothing while the PC is unlocked, and stops after two wrong PINs. The PIN is taken only over the private Tailscale link from the PC's own Tailscale account, and is never saved, logged or sent anywhere else. Details: [helper/README.md](helper/README.md).
 
 Nothing else leaves the machine.
 

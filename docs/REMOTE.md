@@ -143,6 +143,25 @@ Turn the backup off on the last page, or with `[remote] tailscale_backup = false
 
 ---
 
+## Unlocking a locked PC (not released yet)
+
+With a small helper program on the PC, the viewer shows the lock screen of a
+locked PC and a box for the Windows PIN. Without the helper everything is as
+before, and the bot doesn't mention it.
+
+- **Only over Tailscale private**, and only from the Tailscale account the PC is
+  in. A PIN never goes through Cloudflare, Tailscale Funnel or Telegram.
+- **Only digits**, and two wrong tries at most. Then somebody has to unlock the
+  PC there, because Windows locks the PIN after more.
+- Every try is told in the chat, so none goes unnoticed.
+- The PIN is passed to Windows and never saved.
+- **Turn it off** in `/remote setup` → **Unlock with PIN**, from anywhere. On
+  again only with a Yes at the PC. Windows' Apps list removes it.
+
+What the helper is and refuses to do: [helper/README.md](../helper/README.md).
+
+---
+
 ## Quick start
 
 1. In Telegram: `/remote`

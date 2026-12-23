@@ -59,6 +59,8 @@ pocket-desk-agent/
 │   │   ├── session.py          # Per-user RemoteSession state object
 │   │   ├── tunnel.py           # cloudflared quick-tunnel lifecycle
 │   │   ├── tailscale.py        # What Tailscale on the PC can do now, and its setup steps
+│   │   ├── unlock.py           # Talks to the unlock helper (helper/) and installs it
+│   │   ├── unlock_web.py       # The viewer's lock screen and PIN box: who may use it
 │   │   └── web_server.py       # aiohttp WebSocket server + HTML/JS viewer
 │   ├── cli.py                  # Entry point for `pdagent` CLI
 │   ├── main.py                 # Application bootstrap, scheduler loop

@@ -617,6 +617,11 @@ def main():
             CommandHandler(command_name, safe_command(retired(command_name, replacement, handler_func)))
         )
     
+    # Not a command people see: it takes a PIN out of the chat when somebody types one here.
+    from pocket_desk_agent.handlers.unlock_setup import unlock_command
+
+    application.add_handler(CommandHandler("unlock", safe_command(unlock_command)))
+
     # Callback queries (inline buttons) — also protected
     application.add_handler(CallbackQueryHandler(safe_command(button_callback)))
     
