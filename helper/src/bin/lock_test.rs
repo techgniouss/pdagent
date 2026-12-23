@@ -246,27 +246,31 @@ mod windows {
         };
         sleep(Duration::from_millis(1500));
         save(how, "1-locked", log)?;
-        let _ = writeln!(log, "[{how}] woke the screen: {}", lock_screen.wake());
+        let _ = writeln!(log, "[{how}] woke the screen: {}", told(lock_screen.wake()));
         sleep(Duration::from_millis(1200));
         let empty = save(how, "2-ready", log)?;
-        let typed = lock_screen.press(VK_1) && lock_screen.press(VK_2);
+        let typed = lock_screen.press(VK_1).and_then(|()| lock_screen.press(VK_2));
         sleep(Duration::from_millis(600));
         let digits = save(how, "3-two-digits", log)?;
-        let deleted = lock_screen.press(VK_BACK) && lock_screen.press(VK_BACK);
+        let deleted = lock_screen.press(VK_BACK).and_then(|()| lock_screen.press(VK_BACK));
         sleep(Duration::from_millis(600));
         let after = save(how, "4-deleted", log)?;
-        let _ = writeln!(log, "[{how}] Windows took the digits: {typed}, and deleting them: {deleted}");
+        let _ = writeln!(log, "[{how}] Windows took the digits: {}, and deleting them: {}", told(typed), told(deleted));
         let shown = difference(&empty, &digits);
         let left = difference(&empty, &after);
         let _ = writeln!(log, "[{how}] changed by the digits: {shown:?}; still changed after deleting: {left:?}");
         // The blinking line in the box is a few pixels wide; two dots are wider.
-        if typed && shown.is_some_and(|area| area.wide >= 10) {
+        if typed.is_ok() && shown.is_some_and(|area| area.wide >= 10) {
             let _ = writeln!(log, "[{how}] The digits seem to have arrived. Look at pictures 2, 3 and 4 to be sure.");
             let _ = fs::write(beside(&format!("{how}-saw-digits")), "");
         } else {
             let _ = writeln!(log, "[{how}] The digits don't seem to have arrived.");
         }
         Ok(())
+    }
+
+    fn told(result: Result<(), Fail>) -> String {
+        result.map_or_else(|fail| fail.to_string(), |()| String::from("yes"))
     }
 
     #[derive(Debug, Clone, Copy)]

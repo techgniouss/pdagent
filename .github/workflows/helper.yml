@@ -39,7 +39,16 @@ jobs:
           $test = Start-Process try/pdagent-lock-test.exe -ArgumentList "run","--without-asking" -Wait -PassThru
           "Exit code $($test.ExitCode)"
           Get-Content try/lock-test-result-*/report.txt
-          Get-Service PocketDeskLockTest -ErrorAction SilentlyContinue
+          if (Get-Service PocketDeskLockTest -ErrorAction SilentlyContinue) { throw "the test left its service behind" }
+          # TEMPORARY: small copies of the pictures in the log.
+          Add-Type -AssemblyName System.Drawing
+          foreach ($file in Get-ChildItem try/lock-test-result-*/*.bmp) {
+            $big = [System.Drawing.Image]::FromFile($file.FullName)
+            $small = New-Object System.Drawing.Bitmap $big, 512, 384
+            $memory = New-Object System.IO.MemoryStream
+            $small.Save($memory, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            "PICTURE $($file.Name) $([Convert]::ToBase64String($memory.ToArray()))"
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -15,7 +15,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
 use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop, DESKTOP_CREATEWINDOW,
+    CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop, DESKTOP_JOURNALPLAYBACK,
     DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK, UOI_NAME,
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
@@ -37,6 +37,7 @@ const BETWEEN_KEYS: Duration = Duration::from_millis(40);
 const BY_ITSELF: Duration = Duration::from_millis(800);
 const UNLOCK_WAIT: Duration = Duration::from_secs(8);
 const LARGEST_SIDE: i32 = 4096;
+const NOT_IN_FRONT: Fail = Fail { call: "the lock screen isn't in front", code: 0 };
 
 /// The lock screen's desktop, for this thread, and proof that it was in front a moment ago.
 pub struct LockScreen {
@@ -47,7 +48,8 @@ pub struct LockScreen {
 impl LockScreen {
     pub fn open() -> Result<LockScreen, Fail> {
         let session = session::own().ok_or_else(|| last("ProcessIdToSessionId"))?;
-        let rights = DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_CREATEWINDOW;
+        // Windows takes keys only from a thread whose desktop was opened for "journal playback".
+        let rights = DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_JOURNALPLAYBACK;
         // SAFETY: plain values.
         let desktop = unsafe { OpenInputDesktop(0, 0, rights) };
         if desktop.is_null() {
@@ -55,7 +57,7 @@ impl LockScreen {
         }
         let screen = LockScreen { desktop, session };
         if !screen.name_is_right() {
-            return Err(Fail { call: "the lock screen isn't in front", code: 0 });
+            return Err(NOT_IN_FRONT);
         }
         // SAFETY: a valid desktop, and this thread has no windows or hooks.
         ok(unsafe { SetThreadDesktop(desktop) }, "SetThreadDesktop")?;
@@ -87,10 +89,10 @@ impl LockScreen {
         there.name_is_right()
     }
 
-    /// Press one key. False when the lock screen isn't in front any more; then nothing was pressed.
-    pub fn press(&self, key: u16) -> bool {
+    /// Press one key. When this fails nothing was pressed.
+    pub fn press(&self, key: u16) -> Result<(), Fail> {
         if !self.is_in_front() {
-            return false;
+            return Err(NOT_IN_FRONT);
         }
         // SAFETY: plain values.
         let scan = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) } as u16;
@@ -101,6 +103,7 @@ impl LockScreen {
         let mut both = [event(0), event(KEYEVENTF_KEYUP)];
         // SAFETY: two events of the size given.
         let sent = unsafe { SendInput(2, both.as_ptr(), size_of::<INPUT>() as i32) };
+        let result = if sent == 2 { Ok(()) } else { Err(last("SendInput")) };
         for one in &mut both {
             // SAFETY: a valid, exclusive reference; the key may be part of a PIN.
             unsafe { std::ptr::write_volatile(&mut one.Anonymous.ki.wVk, 0) };
@@ -108,40 +111,38 @@ impl LockScreen {
             unsafe { std::ptr::write_volatile(&mut one.Anonymous.ki.wScan, 0) };
         }
         sleep(BETWEEN_KEYS);
-        sent == 2
+        result
     }
 
     /// Turn the screen on and get past the picture in front of the PIN box, or
     /// past "The PIN is incorrect". Leaves nothing in the box.
-    pub fn wake(&self) -> bool {
+    pub fn wake(&self) -> Result<(), Fail> {
         // SAFETY: plain flags.
         unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
-        if !self.press(VK_SPACE) {
-            return false;
-        }
+        self.press(VK_SPACE)?;
         sleep(CURTAIN);
         self.press(VK_BACK)
     }
 
     fn enter(&self, pin: &[u8]) -> Answer {
-        if !self.wake() {
+        if self.wake().is_err() {
             return Answer::NoAccess;
         }
         // Whatever somebody left in the box would make this a wrong try.
         for _ in 0..12 {
-            if !self.press(VK_BACK) {
+            if self.press(VK_BACK).is_err() {
                 return Answer::NoAccess;
             }
         }
         for digit in pin {
             // The key codes of the digits are their ASCII codes.
-            if !self.press(u16::from(*digit)) {
+            if self.press(u16::from(*digit)).is_err() {
                 // Unlocked, or something came in front. Never press Enter on half a PIN.
                 return if self.unlocked_within(BY_ITSELF) { Answer::Done } else { Answer::StillLocked };
             }
         }
         if !self.unlocked_within(BY_ITSELF) {
-            self.press(VK_RETURN);
+            let _ = self.press(VK_RETURN); // fails when the PC was unlocked just now
         }
         if self.unlocked_within(UNLOCK_WAIT) { Answer::Done } else { Answer::StillLocked }
     }
@@ -257,7 +258,7 @@ fn answer(screen: &LockScreen, request: &Request) -> (Answer, Vec<u8>) {
                 Err(_) => (Answer::NoAccess, Vec::new()),
             }
         }
-        protocol::WAKE => (if screen.wake() { Answer::Done } else { Answer::NoAccess }, Vec::new()),
+        protocol::WAKE => (if screen.wake().is_ok() { Answer::Done } else { Answer::NoAccess }, Vec::new()),
         protocol::PIN => match request.pin() {
             Some(pin) => (screen.enter(pin), Vec::new()),
             None => (Answer::BadRequest, Vec::new()),
