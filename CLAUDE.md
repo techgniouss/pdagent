@@ -58,6 +58,8 @@ pocket-desk-agent/
 │   │   ├── install.py          # Finds, checks and installs the cloudflared binary (winget)
 │   │   ├── health.py           # Opens the finished link from the PC and says which part failed
 │   │   ├── tailscale.py        # What Tailscale on the PC can do now, and its setup steps
+│   │   ├── unlock.py           # Talks to the unlock helper (helper/) and installs it
+│   │   ├── unlock_web.py       # The viewer's lock screen and PIN box: who may use it
 │   │   └── web_server.py       # aiohttp server: /ws/video, /ws/input, / (viewer HTML)
 │   ├── cli.py                  # Entry point for `pdagent` CLI
 │   ├── main.py                 # Application bootstrap, scheduler loop

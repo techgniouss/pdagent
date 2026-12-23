@@ -93,6 +93,8 @@ Open `/remote` on the phone (once in the browser, once with "Open inside Telegra
 21. **Tailscale from Telegram:** on a PC without Tailscale, `/remote setup` → Set up Tailscale. Go through the four steps from the phone (one Yes at the PC). The sign-in page and its address must not be in the bot log. Afterwards the page says Tailscale is ready and sees the phone.
 22. **Tailscale as the backup:** with the quick link chosen, block cloudflared (rename it back afterwards, or use a moment when Cloudflare is late) and send `/remote`: a Tailscale link comes by itself and opens on the phone with Tailscale on. With Tailscale off on the phone the message says so. After opening one of two links, `/remote status` shows only that one.
 23. **dxcam (optional):** with `REMOTE_CAPTURE=dxcam` and `pip install dxcam`, the picture works and capture_ms in the log is lower.
+24. **Unlock helper, first the lock screen test:** run `pdagent-lock-test.exe` from the "Unlock helper" check, press Yes and OK, wait half a minute, unlock. Its folder must hold a picture of the PIN box with two dots, and the next one without them.
+25. **Unlock helper:** install it (Yes at the PC), lock the PC, open `/remote` with Tailscale private: the lock screen and a box for the PIN show. A wrong PIN says one more try is left and is told in the chat; the right one unlocks and the desktop shows. With the quick link the box must not show. Turn it off in `/remote setup` → Unlock with PIN and check it's gone; then remove it in Windows' Apps list.
 
 ## 6. Coding agents and approvals (PR: app control)
 
