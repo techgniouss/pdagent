@@ -403,7 +403,7 @@ def _own_sid() -> str:
         if not advapi.ConvertSidToStringSidW(ctypes.c_void_p.from_buffer(buffer), ctypes.byref(text)):
             raise HelperError(f"Windows didn't say who is signed in ({_last_error()}).")
         try:
-            return ctypes.wstring_at(text.value)
+            return ctypes.cast(text, ctypes.c_wchar_p).value or ""
         finally:
             kernel.LocalFree(text)
     finally:

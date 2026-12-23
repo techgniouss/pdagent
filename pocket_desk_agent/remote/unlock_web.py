@@ -65,7 +65,7 @@ def _from_this_pc(request: Any) -> bool:
     """Tailscale's own program hands requests over from inside the PC."""
     peer = request.transport.get_extra_info("peername") if request.transport else None
     try:
-        return bool(peer) and ipaddress.ip_address(str(peer[0]).split("%")[0]).is_loopback
+        return peer is not None and ipaddress.ip_address(str(peer[0]).split("%")[0]).is_loopback
     except ValueError:
         return False
 

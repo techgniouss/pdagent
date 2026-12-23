@@ -33,15 +33,6 @@ jobs:
       - name: Lock like a PC at home does
         # Windows Server wants Ctrl+Alt+Delete first; Windows 11 doesn't.
         run: Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System DisableCAD 1 -Type DWord
-      - name: Try the lock screen test
-        run: |
-          query session
-          mkdir try
-          copy target/release/pdagent-lock-test.exe try/
-          $test = Start-Process try/pdagent-lock-test.exe -ArgumentList "run","--without-asking" -Wait -PassThru
-          "Exit code $($test.ExitCode)"
-          Get-Content try/lock-test-result-*/report.txt
-          if (Get-Service PocketDeskLockTest -ErrorAction SilentlyContinue) { throw "the test left its service behind" }
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -52,12 +43,21 @@ jobs:
           secedit /export /cfg policy.inf /quiet
           (Get-Content policy.inf) -replace 'PasswordComplexity = 1','PasswordComplexity = 0' | Set-Content policy.inf
           secedit /configure /db policy.sdb /cfg policy.inf /areas SECURITYPOLICY /quiet
-          python tests_on_windows/try_helper.py target/release/pdagent-unlock.exe try/pictures
+          python tests_on_windows/try_helper.py target/release/pdagent-unlock.exe pictures
+      - name: Try the lock screen test
+        run: |
+          query session
+          mkdir try
+          copy target/release/pdagent-lock-test.exe try/
+          $test = Start-Process try/pdagent-lock-test.exe -ArgumentList "run","--without-asking" -Wait -PassThru
+          "Exit code $($test.ExitCode)"
+          Get-Content try/lock-test-result-*/report.txt
+          if (Get-Service PocketDeskLockTest -ErrorAction SilentlyContinue) { throw "the test left its service behind" }
       # TEMPORARY: small copies of the pictures in the log.
       - name: Pictures
         if: always()
         run: |
-          foreach ($file in Get-ChildItem try/pictures/*.jpg) {
+          foreach ($file in Get-ChildItem pictures/*.jpg) {
             "PICTURE $($file.Name) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($file.FullName)))"
           }
       - uses: actions/upload-artifact@v4
@@ -68,4 +68,4 @@ jobs:
             helper/target/release/pdagent-unlock.exe
             helper/target/release/pdagent-lock-test.exe
             helper/try/lock-test-result-*
-            helper/try/pictures
+            helper/pictures
