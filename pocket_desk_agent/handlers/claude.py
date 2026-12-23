@@ -38,8 +38,10 @@ def _load_win_deps():
 from pocket_desk_agent.window_utils import (
     WEB_APP_BROWSERS,
     bring_window_to_front,
+    is_console_window,
     title_looks_like_browser_or_terminal,
     window_is_from,
+    window_program,
 )
 
 logger = logging.getLogger(__name__)
@@ -177,7 +179,7 @@ def pick_claude_window_title(titles) -> str | None:
 
     Prefers the exact title "Claude"; otherwise a title that starts with
     "Claude" and isn't a browser/IDE/terminal window. Returns None when no
-    title qualifies.
+    title qualifies. See :func:`names_a_claude_chat` for the other form.
     """
     candidates = [
         title for title in titles
@@ -191,6 +193,25 @@ def pick_claude_window_title(titles) -> str | None:
     return candidates[0] if candidates else None
 
 
+def names_a_claude_chat(title: str) -> bool:
+    """True for "<chat name> — Claude", which the desktop app shows with a chat open.
+
+    The chat's name can hold any word, and another program's window can end the
+    same way, so the caller has to check that the window belongs to Claude.
+    """
+    return bool(re.search(r"\s[\u2014\u2013-]\s+Claude$", (title or "").strip()))
+
+
+def _claude_app_window(titles):
+    """The window that Claude's own program shows, whatever chat is open in it, or None."""
+    titles = [title for title in titles if names_a_claude_chat(title) or pick_claude_window_title([title])]
+    for title in sorted(titles, key=lambda title: title.strip() != "Claude"):
+        for window in gw.getWindowsWithTitle(title):
+            if window.title == title and window_program(window) == "claude" and not is_console_window(window):
+                return window
+    return None
+
+
 def find_claude_window():
     """Find Claude desktop window and restore if minimized."""
     if not PYWINAUTO_AVAILABLE:
@@ -198,13 +219,16 @@ def find_claude_window():
     _load_win_deps()
 
     try:
-        window = None
-        chosen_title = pick_claude_window_title(gw.getAllTitles())
+        titles = list(dict.fromkeys(gw.getAllTitles()))
+        # The app itself comes first: Claude's website installed as an app has
+        # the plain title, while the app shows "<chat name> — Claude".
+        window = _claude_app_window(titles)
+        chosen_title = pick_claude_window_title(titles) if window is None else None
         if chosen_title is not None:
             # getWindowsWithTitle matches by substring, so re-check equality.
             matching = [
                 w for w in gw.getWindowsWithTitle(chosen_title)
-                if w.title == chosen_title and window_is_from(w, "claude", *WEB_APP_BROWSERS)
+                if w.title == chosen_title and window_is_from(w, "claude", *WEB_APP_BROWSERS) and not is_console_window(w)
             ]
             if matching:
                 window = matching[0]
@@ -353,15 +377,8 @@ def _focus_claude_input_via_agent_desktop() -> bool:
     # Claude Desktop names its composer "Prompt" (agent-desktop 1.4.1, Windows).
     # Other text fields (sidebar search, find bar) can be open at the same time,
     # so match that name first and only fall back to "the one text field".
-    fields = [
-        field
-        for field in agent_desktop.find_elements(
-            "Claude", role="textfield", name=CLAUDE_COMPOSER_NAME, limit=5
-        )
-        if field.name.strip().lower() == CLAUDE_COMPOSER_NAME.lower()
-    ]
-    if not fields:
-        fields = agent_desktop.find_elements("Claude", role="textfield", limit=3)
+    every = agent_desktop.find_elements("Claude", role="textfield", limit=0)
+    fields = [field for field in every if field.name.strip().lower() == CLAUDE_COMPOSER_NAME.lower()] or every
     if len(fields) != 1:
         return False
     # Headed: the prompt is pasted with the keyboard next, so the composer

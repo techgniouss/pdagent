@@ -346,7 +346,7 @@ def test_read_app_text(monkeypatch) -> None:
 
     asked = []
 
-    def run(args):  # as agent-desktop 1.4.1 answers: plain text has a role of its own and no ref
+    def run(args, timeout=None, headed=False):  # as agent-desktop 1.4.1 answers: plain text has a role of its own and no ref
         asked.append(args)
         if "statictext" not in args:
             return {"ok": False, "error": {"code": "INVALID_ARGS", "message": "Unknown role query"}}
@@ -356,6 +356,7 @@ def test_read_app_text(monkeypatch) -> None:
     monkeypatch.setattr(agent_desktop, "run", run)
     assert agent_desktop.read_texts("Claude") == ["Hi", "Here is the fix", "Done"]
     assert agent_desktop.last_text("Claude", max_chars=12) == "Here is the fix\nDone"[-12:]
+    assert asked[0][-2:] == ["--timeout-ms", "15000"] and asked[0][asked[0].index("--limit") + 1] == "0"
 
 
 # ── on-screen approvals from the Claude / Antigravity windows ──────────
@@ -371,7 +372,7 @@ def test_window_prompt_comes_to_telegram_and_is_clicked_only_after_a_tap(monkeyp
     ]
     clicked = []
 
-    def find(app, role=None, name=None, limit=20):
+    def find(app, role=None, name=None, limit=20, strict=False):
         return [e for e in screen if (role is None or e.role == role) and (name is None or name.lower() in e.name.lower())]
 
     monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
@@ -391,7 +392,7 @@ def test_window_prompt_comes_to_telegram_and_is_clicked_only_after_a_tap(monkeyp
         assert labels == ["✅ Allow once", "❌ Deny"]
         assert "npm install" in message["text"]
         assert clicked == []
-        await approvals.handle_approval_callback(_tap(bot, _buttons(message)[0]), SimpleNamespace(bot=bot))
+        await _answer(_tap(bot, _buttons(message)[0]), SimpleNamespace(bot=bot))
 
     asyncio.run(scenario())
     assert clicked == ["@s:e1"]  # "Allow once", never "Always allow"
@@ -692,18 +693,26 @@ def test_remote_control_name_is_safe_for_a_cmd_launcher() -> None:
     assert name.startswith("pdagent-") and not set(name) & set('"%!^&|<> ')
 
 
+async def _answer(update, context):
+    """Tap a button and wait until the bot has done what it stands for."""
+    from pocket_desk_agent import async_utils
+
+    await approvals.handle_approval_callback(update, context)
+    await asyncio.gather(*async_utils._background_tasks)
+
+
 def _screen_watch(monkeypatch, screen, context):
     from pocket_desk_agent import agent_desktop
     from pocket_desk_agent.handlers import scheduling
 
     clicked = []
 
-    def find(app, role=None, name=None, limit=20):
+    def find(app, role=None, name=None, limit=20, strict=False):
         return [e for e in screen if (role is None or e.role == role) and (name is None or name.lower() in e.name.lower())]
 
     monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
     monkeypatch.setattr(agent_desktop, "find_elements", find)
-    monkeypatch.setattr(agent_desktop, "last_text", lambda app, max_chars=700: context[0])
+    monkeypatch.setattr(agent_desktop, "last_text", lambda app, max_chars=700, strict=False: context[0])
     monkeypatch.setattr(agent_desktop, "click", lambda ref, headed=False: (clicked.append(ref) or True, ""))
     scheduling._asked_permission_prompts.clear()
     return scheduling, clicked
@@ -727,12 +736,12 @@ def test_old_window_prompt_buttons_never_click_a_newer_prompt(monkeypatch) -> No
         assert len(bot.sent) == 2
         await asyncio.sleep(0.01)
         assert any("newer prompt replaced" in e["text"] for e in bot.edits)
-        await approvals.handle_approval_callback(_tap(bot, old_approve), SimpleNamespace(bot=bot))
+        await _answer(_tap(bot, old_approve), SimpleNamespace(bot=bot))
         assert clicked == []
         # Even the current message checks the prompt again right before clicking.
         new_approve = _buttons(bot.sent[1])[0]
         context[0] = "Claude wants to run: something else"
-        await approvals.handle_approval_callback(_tap(bot, new_approve), SimpleNamespace(bot=bot))
+        await _answer(_tap(bot, new_approve), SimpleNamespace(bot=bot))
 
     asyncio.run(scenario())
     assert clicked == []
@@ -751,7 +760,7 @@ def test_leave_it_is_not_asked_again_for_the_same_prompt(monkeypatch) -> None:
     async def scenario():
         await scheduling._permission_ask_via_telegram(task, bot, "antigravity", ["Run"])
         _, leave = _buttons(bot.sent[0])
-        await approvals.handle_approval_callback(_tap(bot, leave), SimpleNamespace(bot=bot))
+        await _answer(_tap(bot, leave), SimpleNamespace(bot=bot))
         for _ in range(3):
             await scheduling._permission_ask_via_telegram(task, bot, "antigravity", ["Run"])
 
@@ -786,7 +795,7 @@ def test_claude_prompt_with_only_more_allow_options_uses_allow_once(monkeypatch)
         message = bot.sent[0]
         labels = [b.text for row in message["reply_markup"].inline_keyboard for b in row]
         assert labels == ["✅ Allow once", "❌ Deny"]
-        await approvals.handle_approval_callback(_tap(bot, _buttons(message)[0]), SimpleNamespace(bot=bot))
+        await _answer(_tap(bot, _buttons(message)[0]), SimpleNamespace(bot=bot))
 
     asyncio.run(scenario())
     assert clicked == ["@s:e5", "@s:e6"]
@@ -848,7 +857,7 @@ def _app_screen(monkeypatch, fields):
     monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
     monkeypatch.setattr(
         agent_desktop, "find_elements",
-        lambda app, role=None, name=None, limit=20: [f for f in fields if name is None or name.lower() in f.name.lower()],
+        lambda app, role=None, name=None, limit=20, strict=False: [f for f in fields if name is None or name.lower() in f.name.lower()],
     )
     monkeypatch.setattr(agent_desktop, "click", lambda ref, headed=False: (actions.append(("click", ref)) or True, ""))
     monkeypatch.setattr(agent_desktop, "type_text", lambda ref, text, headed=False: (actions.append(("type", text)) or True, ""))

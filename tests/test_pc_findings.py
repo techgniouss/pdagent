@@ -470,7 +470,7 @@ def test_too_many_links_is_not_asked_again_at_once_and_says_what_to_do(monkeypat
     started = _spawner(monkeypatch, [(["ERR failed to request quick Tunnel: status 429: [10000] error"], False)])
     with pytest.raises(RuntimeError) as told:
         asyncio.run(tunnel.start_quick_tunnel(1))
-    assert len(started) == 1 and "Wait about 10 minutes" in str(told.value) and "/remote setup" in str(told.value)
+    assert len(started) == 1 and "an hour or more" in str(told.value) and "/remote setup" in str(told.value)
 
 
 # ── The first setup on the PC ─────────────────────────────────────────────
@@ -483,3 +483,245 @@ def test_the_wizard_recommends_what_works() -> None:
         source = inspect.getsource(wizard)
         assert re.search(r"1\) Gemini API key +\(recommended", source)
         assert re.search(r'choice == "1":\n +gemini_auth_mode = "apikey"', source)
+
+
+# ── Claude's window, and reading long chats ───────────────────────────────
+@pytest.fixture
+def windows(monkeypatch):
+    """Open windows as {title: program}; returns the title find_claude_window picks."""
+    from pocket_desk_agent.handlers import claude
+
+    def pick(open_windows):
+        shown = [SimpleNamespace(title=title, program=program, isMinimized=False, isActive=True)
+                 for title, program in open_windows]
+        monkeypatch.setattr(claude, "PYWINAUTO_AVAILABLE", True)
+        monkeypatch.setattr(claude, "_load_win_deps", lambda: None)
+        monkeypatch.setattr(claude, "gw", SimpleNamespace(
+            getAllTitles=lambda: [w.title for w in shown],
+            getWindowsWithTitle=lambda title: [w for w in shown if title in w.title]), raising=False)
+        monkeypatch.setattr(claude, "window_program", lambda w: w.program)
+        monkeypatch.setattr(claude, "window_is_from", lambda w, *names: not w.program or w.program in names)
+        found = claude.find_claude_window()
+        return found and found.title
+
+    return pick
+
+
+@pytest.mark.parametrize("title", [
+    "As of now all browser provides the approval prompt... — Claude",  # as on that PC
+    "Fix my PowerShell script - Claude", "Claude in Google Chrome – Claude",
+])
+def test_claude_is_found_with_a_chat_open(windows, title) -> None:
+    assert windows([("Inbox", "outlook"), (title, "claude")]) == title
+
+
+@pytest.mark.parametrize("title, program", [
+    ("My chat — Claude", "firefox"), ("My chat - Claude", "chrome"), ("Letter to Claude", "claude"),
+    ("Notes - Claude", "notepad"), ("My chat — Claude", ""), ("My chat - Claude - Google Chrome", "chrome"),
+])
+def test_a_page_or_a_file_that_only_mentions_claude_is_not_the_app(windows, title, program) -> None:
+    assert windows([(title, program)]) is None
+
+
+def test_the_app_is_found_behind_a_window_that_only_looks_like_it(windows) -> None:
+    assert windows([("Claude notes", "notepad"), ("My chat — Claude", "firefox"), ("My chat — Claude", "claude")]) == (
+        "My chat — Claude")
+
+
+@pytest.mark.parametrize("other", [("Claude", "msedge"), ("Claude - Fix bug", "chrome"), ("Claude notes", "")])
+def test_the_app_comes_before_the_website(windows, other) -> None:
+    assert windows([other, ("My chat — Claude", "claude")]) == "My chat — Claude"
+    assert windows([other]) == other[0]  # the website alone still works
+
+
+def test_a_console_that_runs_claude_is_not_the_app(windows, monkeypatch) -> None:
+    from pocket_desk_agent.handlers import claude
+
+    monkeypatch.setattr(claude, "is_console_window", lambda w: w.title.startswith("Console"))
+    assert windows([("Console — Claude", "claude")]) is None
+    assert windows([("Console — Claude", "claude"), ("My chat — Claude", "claude")]) == "My chat — Claude"
+
+
+def _answers(monkeypatch, *envelopes):
+    from pocket_desk_agent import agent_desktop
+
+    asked, left = [], list(envelopes)
+
+    def run(args, *, timeout=20, headed=False):
+        asked.append((args, timeout))
+        return left.pop(0) if len(left) > 1 else left[0]
+
+    monkeypatch.setattr(agent_desktop, "run", run)
+    return asked
+
+
+def test_a_search_gets_the_time_a_long_chat_needs(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop
+
+    asked = _answers(monkeypatch, {"ok": True, "data": {"matches": []}})
+    agent_desktop.find_elements("Claude", role="button")
+    args, timeout = asked[0]
+    given = int(args[args.index("--timeout-ms") + 1]) / 1000
+    assert given == 15 and timeout > given  # the program ends its search first, and says so
+
+
+def test_an_older_agent_desktop_without_the_time_limit_still_works(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop
+
+    asked = _answers(monkeypatch, {"ok": False, "error": {"code": "INVALID_ARGS"}},
+                     {"ok": True, "data": {"matches": [{"role": "statictext", "name": "Hi"}]}})
+    assert agent_desktop.read_texts("Claude") == ["Hi"] and "--timeout-ms" not in asked[1][0]
+
+
+def _typed(monkeypatch, code):
+    from pocket_desk_agent import agent_desktop
+
+    asked = _answers(monkeypatch, {"ok": False, "error": {"code": code}} if code else {"ok": True, "data": {}})
+    monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
+    return agent_desktop, asked
+
+
+def test_clicking_and_typing_get_that_time_too(monkeypatch) -> None:
+    """agent-desktop reads the window again before it acts."""
+    agent_desktop, asked = _typed(monkeypatch, "")
+    assert agent_desktop.click("@s:e1")[0] and agent_desktop.type_text("@s:e1", "x" * 1000)[0]
+    allowed = [int(args[args.index("--timeout-ms") + 1]) for args, _ in asked]
+    assert allowed == [15_000, 45_000] and all(limit * 1000 > ms for (_, limit), ms in zip(asked, allowed))
+
+
+@pytest.mark.parametrize("code, said", [("TIMEOUT", "took too long to read"), ("APP_NOT_FOUND", "Check that it's open")])
+def test_appread_says_why_there_is_no_text(monkeypatch, code, said) -> None:
+    from pocket_desk_agent.handlers import desktop_apps
+
+    _typed(monkeypatch, code)
+    chat = Chat()
+    asyncio.run(desktop_apps.appread_command(SimpleNamespace(message=chat), SimpleNamespace(args=["Claude"])))
+    assert said in chat.said[0]
+
+
+def test_the_message_box_is_found_in_one_look(monkeypatch) -> None:
+    from pocket_desk_agent.integrations import app_chat
+
+    spec = app_chat.resolve("codex")
+    asked = _answers(monkeypatch, {"ok": True, "data": {"matches": [
+        {"role": "textfield", "name": name, "ref": f"@s:e{i}"}
+        for i, name in enumerate(["Search", spec.box_names[-1], "Other"])]}})
+    assert app_chat.find_chat_box(spec).ref == "@s:e1" and len(asked) == 1
+
+
+class _Watched:
+    """A window with an Allow prompt; ``fail`` makes agent-desktop unable to read it."""
+
+    def __init__(self, monkeypatch):
+        from pocket_desk_agent import agent_desktop
+        from pocket_desk_agent.handlers import scheduling
+
+        self.fail, self.text, self.clicked, self.sent, self.edits = "", "Run npm test?", [], [], []
+        self.after_find = lambda: None
+        monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
+        monkeypatch.setattr(agent_desktop, "run", self.run)
+        monkeypatch.setattr(scheduling, "_asked_permission_prompts", {})
+        self.look = lambda: scheduling._permission_ask_via_telegram(
+            SimpleNamespace(id="t", user_id=1), self, "claude", ["Allow"])
+
+    def run(self, args, **kw):
+        if self.fail:
+            return {"ok": False, "error": {"code": self.fail}}
+        if args[0] == "click":
+            self.clicked.append(args[1])
+            return {"ok": True}
+        if "statictext" in args:
+            return {"ok": True, "data": {"matches": [{"role": "statictext", "name": self.text}]}}
+        self.after_find()
+        return {"ok": True, "data": {"matches": [
+            {"role": "button", "name": "Allow", "ref": "@s:e1"}, {"role": "button", "name": "Deny", "ref": "@s:e2"}]}}
+
+    async def send_message(self, **kw):
+        self.sent.append(kw)
+        return SimpleNamespace(message_id=len(self.sent))
+
+    async def edit_message_text(self, **kw):
+        self.edits.append(kw["text"])
+
+    async def tap(self):
+        from pocket_desk_agent import async_utils
+        from pocket_desk_agent.integrations import approvals
+
+        data = self.sent[-1]["reply_markup"].inline_keyboard[0][0].callback_data
+        update = SimpleNamespace(callback_query=SimpleNamespace(data=data), effective_user=SimpleNamespace(id=1))
+        await approvals.handle_approval_callback(update, SimpleNamespace(bot=self))
+        await asyncio.gather(*async_utils._background_tasks)
+
+
+def test_a_prompt_stays_open_while_the_window_cannot_be_read(monkeypatch) -> None:
+    async def go():
+        window = _Watched(monkeypatch)
+        await window.look()
+        window.fail = "TIMEOUT"
+        await window.look()
+        await asyncio.sleep(0)
+        assert not window.edits, "not seen is not closed"
+        window.fail = ""
+        await window.look()
+        assert len(window.sent) == 1, "the same prompt isn't asked twice"
+        await window.tap()
+        assert window.clicked == ["@s:e1"]
+
+    asyncio.run(go())
+
+
+def test_a_tap_that_could_not_be_carried_out_can_be_asked_again(monkeypatch) -> None:
+    async def go():
+        window = _Watched(monkeypatch)
+        await window.look()
+        window.fail = "TIMEOUT"
+        await window.tap()
+        assert not window.clicked and "nothing was clicked" in window.edits[-1]
+        window.fail = ""
+        await window.look()
+        assert len(window.sent) == 2
+
+    asyncio.run(go())
+
+
+def test_a_prompt_that_changes_while_the_button_is_looked_up_is_not_clicked(monkeypatch) -> None:
+    async def go():
+        window = _Watched(monkeypatch)
+        await window.look()
+        window.after_find = lambda: setattr(window, "text", "Delete everything?")
+        await window.tap()
+        assert not window.clicked and "has changed" in window.edits[-1]
+
+    asyncio.run(go())
+
+
+def test_too_many_buttons_for_one_answer_are_looked_up_by_name(monkeypatch) -> None:
+    from pocket_desk_agent.handlers import scheduling
+
+    asked = _answers(monkeypatch, {"ok": False, "error": {"code": "TREE_TOO_LARGE"}},
+                     {"ok": True, "data": {"matches": [{"role": "button", "name": "Allow", "ref": "@s:e1"}]}},
+                     {"ok": True, "data": {"matches": []}})
+    approve, decline = scheduling._find_permission_buttons("claude", ["Allow"])
+    assert [b.ref for b in approve] == ["@s:e1"] and not decline and "--name" in asked[1][0]
+
+
+def test_a_window_that_cannot_be_read_for_a_moment_keeps_the_reply(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop
+    from pocket_desk_agent.integrations import app_chat
+
+    reads, now, shown = ["q\nHalf", "", "", "q\nHalf an answer"], [0.0], []
+    monkeypatch.setattr(agent_desktop, "last_text", lambda app, **kw: reads.pop(0) if len(reads) > 1 else reads[0])
+
+    async def sleep(secs):
+        now[0] += secs
+
+    async def on_text(text):
+        shown.append(text)
+
+    async def no_prompts():
+        return False
+
+    reply = asyncio.run(app_chat.follow_reply(
+        app_chat.any_app("Claude"), "q", on_text=on_text, check_prompts=no_prompts, sleep=sleep, clock=lambda: now[0],
+        quiet_secs=app_chat.POLL_SECS * 1.5))
+    assert reply == ("Half an answer", "completed") and shown == ["Half", "Half an answer"]
