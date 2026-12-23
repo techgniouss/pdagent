@@ -455,29 +455,47 @@ def safe_upload_name(name: str) -> str:
 
 
 async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Save a file sent to the bot (not a picture) into the current folder."""
-    if not update.message or not update.message.document or not update.effective_user:
+    """Save a file sent to the bot (not a picture) into the current folder.
+
+    Telegram delivers videos, music and voice notes as kinds of their own.
+    """
+    message = update.message
+    if not message or not update.effective_user:
         return
-    document = update.message.document
-    if str(document.mime_type or "").lower().startswith("image/"):
+    kinds = {"video": ".mp4", "audio": ".mp3", "voice": ".ogg", "video_note": ".mp4"}
+    document = message.document
+    fallback = "file"
+    for kind, suffix in kinds.items():
+        if document is None and getattr(message, kind, None):
+            document = getattr(message, kind)
+            fallback = f"{kind.replace('_', '-')}-{time.strftime('%Y%m%d-%H%M%S')}{suffix}"
+    if document is None:
+        return
+    if str(getattr(document, "mime_type", "") or "").lower().startswith("image/"):
         return  # pictures go to the AI, as before
-    from pocket_desk_agent.handlers._shared import file_manager
+    from pocket_desk_agent.handlers._shared import file_manager, run_beside
 
     user_id = update.effective_user.id
     if (document.file_size or 0) > _MAX_UPLOAD_BYTES:
         await update.message.reply_text("Telegram only lets bots download files up to 20 MB, so this one can't be saved.")
         return
     folder = file_manager.get_current_dir(user_id)
-    target = _free_name(folder, safe_upload_name(document.file_name))
+    target = _free_name(folder, safe_upload_name(getattr(document, "file_name", None) or fallback))
     if not file_manager._is_safe_path(target):
         await update.message.reply_text("Your current folder isn't an approved folder. Use /cd to pick one first.")
         return
     if file_manager.is_blocked_download_file(target):
         await update.message.reply_text("That kind of file can't be saved here.")
         return
-    telegram_file = await document.get_file()
-    await telegram_file.download_to_drive(custom_path=str(target))
-    await update.message.reply_text(f"💾 Saved to {target}")
+
+    async def save() -> None:
+        # Named here, so two files with one name sent together both survive.
+        final = _free_name(folder, target.name)
+        telegram_file = await document.get_file()
+        await telegram_file.download_to_drive(custom_path=str(final))
+        await update.message.reply_text(f"💾 Saved to {final}")
+
+    return run_beside(update, context, "saving the file", "files", save)
 
 
 # ── Media and lock ──────────────────────────────────────────────────────

@@ -13,8 +13,7 @@ from telegram.ext import ContextTypes
 
 from pocket_desk_agent.handlers._shared import (
     PYWINAUTO_AVAILABLE,
-    openfolder_options,
-    claudecli_options,
+    folder_lists,
 )
 from pocket_desk_agent.config import Config
 from pocket_desk_agent.window_utils import title_looks_like_browser_or_terminal
@@ -620,15 +619,12 @@ async def claudecli_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-        claudecli_options[user_id] = {
-            "paths": {i: p for i, p in enumerate(folders)},
-            "prompt": prompt,
-        }
+        list_id = folder_lists.add(user_id, [(path, prompt) for path in folders])
 
         keyboard = []
         for i, path in enumerate(folders):
             label = f"Folder: {os.path.basename(path) or path}"
-            keyboard.append([InlineKeyboardButton(label, callback_data=f"claudecli_{i}")])
+            keyboard.append([InlineKeyboardButton(label, callback_data=f"claudecli_{i}_{list_id}")])
 
         message_text = f"*Select a repo to open in Claude CLI:*\n\n_{len(folders)} folder(s) found_"
         if prompt:
@@ -699,12 +695,12 @@ async def antigravityopenfolder_command(update: Update, context: ContextTypes.DE
             )
             return
 
-        openfolder_options[user_id] = {i: p for i, p in enumerate(folders)}
+        list_id = folder_lists.add(user_id, folders)
 
         keyboard = []
         for i, path in enumerate(folders):
             label = f"Folder: {os.path.basename(path) or path}"
-            keyboard.append([InlineKeyboardButton(label, callback_data=f"openfolder_{i}")])
+            keyboard.append([InlineKeyboardButton(label, callback_data=f"openfolder_{i}_{list_id}")])
 
         await update.message.reply_text(
             f"*Select a folder to open in Antigravity:*\n\n_{len(folders)} folder(s) found_",

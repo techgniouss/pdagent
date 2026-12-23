@@ -46,6 +46,21 @@ async def savecommand_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
         return
     
+    from pocket_desk_agent.command_map import COMMAND_REGISTRY, RETIRED_COMMANDS
+    if command_name.lower() in {name for name, _, _ in (*COMMAND_REGISTRY, *RETIRED_COMMANDS)}:
+        await update.message.reply_text(
+            f"❌ /{command_name} is one of the bot's own commands, so a saved one with that name would never run. "
+            "Pick another name."
+        )
+        return
+
+    if user_id in recording_sessions:
+        await update.message.reply_text(
+            f"⚠️ You're still recording '{recording_sessions[user_id]['command_name']}'.\n\n"
+            "Send /done to save it or /cancelrecord to drop it first."
+        )
+        return
+
     # Check if command already exists
     from pocket_desk_agent.command_registry import get_registry
     registry = get_registry()
@@ -85,8 +100,7 @@ async def savecommand_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         "• /clicktext <x> <y>\n"
         "• /pasteenter\n"
         "• /typeenter <text>\n"
-        "• /scrollup [amount]\n"
-        "• /scrolldown [amount]\n\n"
+        "• /scroll up|down [amount]\n\n"
         "When done: /done\n"
         "To cancel: /cancelrecord"
     )
@@ -129,6 +143,8 @@ async def done_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"• {action.type}: {' '.join(str(a) for a in action.args) if action.args else '(no args)'}"
         for action in actions
     ])
+    if len(action_summary) > 3000:
+        action_summary = action_summary[:3000].rsplit("\n", 1)[0] + "\n…"
     
     if scheduled_at:
         # ── SCHEDULED SESSION: save to scheduler registry ──
@@ -253,6 +269,8 @@ async def listcommands_command(update: Update, context: ContextTypes.DEFAULT_TYP
         f"{idx}. /{name} ({count} actions)"
         for idx, (name, count) in enumerate(commands.items(), start=1)
     ])
+    if len(command_list) > 3500:
+        command_list = command_list[:3500].rsplit("\n", 1)[0] + "\n…"
     
     from pocket_desk_agent.handlers.list_buttons import saved_commands_markup
 
@@ -398,7 +416,8 @@ async def execute_custom_command(update: Update, context: ContextTypes.DEFAULT_T
                         pyautogui.click(match.x, match.y)
                         await update.message.reply_text(f"✅ Step {idx}/{len(actions)}: clicked '{search_text}' at ({match.x}, {match.y})")
                     else:
-                        await update.message.reply_text(f"❌ Step {idx}/{len(actions)}: '{search_text}' not found for click")
+                        # The next steps would click and type into whatever is there instead.
+                        raise RuntimeError(f"'{search_text}' isn't on the screen, so nothing was clicked")
                     
             elif action_type == "clicktext":
                 if len(args) >= 2:

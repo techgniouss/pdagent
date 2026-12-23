@@ -103,7 +103,9 @@ def format_window_inventory(windows: list[WindowInfo]) -> str:
         if window.is_minimized:
             flags.append("minimized")
         suffix = f" ({', '.join(flags)})" if flags else ""
-        lines.append(f"{index}. {window.title}{suffix}")
+        # A browser tab's title can be hundreds of characters long.
+        title = window.title if len(window.title) <= 80 else window.title[:79] + "…"
+        lines.append(f"{index}. {title}{suffix}")
     return "\n".join(lines)
 
 

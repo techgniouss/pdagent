@@ -397,6 +397,7 @@ def startup_update_check() -> UpdateInfo:
 async def update_checker_loop(
     interval_seconds: int = 3600,
     notify_callback=None,
+    already_told: Optional[str] = None,
 ):
     """
     Background coroutine that periodically checks for updates.
@@ -406,13 +407,14 @@ async def update_checker_loop(
         notify_callback:  async callable(UpdateInfo) called when a new update
                           is detected.  Receives the UpdateInfo so the caller
                           can send Telegram notifications.
+        already_told:     the version the user was told about at startup.
     """
     logger.info(
         f"[updater] Periodic update checker started "
         f"(interval: {interval_seconds}s / {interval_seconds // 60}min)"
     )
 
-    _last_notified_version: Optional[str] = None
+    _last_notified_version = already_told
 
     while True:
         await asyncio.sleep(interval_seconds)

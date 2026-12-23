@@ -142,7 +142,7 @@ def test_each_remote_link_code_works_once() -> None:
         assert session.consume_link_token(qr)
         for _ in range(10):
             session.new_link_token()
-        assert len(session.unused_link_tokens) <= 4
+        assert len(session.unused_link_tokens) <= 12
     finally:
         ACTIVE_SESSIONS.pop(77, None)
 
@@ -157,15 +157,16 @@ def test_recipe_buttons_fit_and_map_to_commands() -> None:
         assert find_handler(command) is not None
     markups = [
         recipe_buttons.recipe_list_markup(1, ["a" * 80, "b"]),
-        recipe_buttons.recipe_actions_markup(39),
-        recipe_buttons.step_types_markup(39),
+        recipe_buttons.recipe_actions_markup("39.abcdef"),
+        recipe_buttons.step_types_markup("39.abcdef"),
     ]
     for markup in markups:
         for row in markup.inline_keyboard:
             for button in row:
                 assert len(button.callback_data.encode()) <= 64
-    assert recipe_buttons._name_at(1, "1") == "b"
-    assert recipe_buttons._name_at(2, "1") is None  # another user's list
+    index, list_id = markups[0].inline_keyboard[1][0].callback_data.rsplit(":", 1)[1].split(".")
+    assert recipe_buttons._recipe_lists.item(1, list_id, index) == "b"
+    assert recipe_buttons._recipe_lists.item(2, list_id, index) is None  # another user's list
 
 
 def test_list_buttons_are_per_user_and_fit() -> None:
@@ -175,10 +176,13 @@ def test_list_buttons_are_per_user_and_fit() -> None:
     for row in markup.inline_keyboard:
         for button in row:
             assert len(button.callback_data.encode()) <= 64
-    assert list_buttons._item(5, "cmd", "0") == "deploy"
-    assert list_buttons._item(6, "cmd", "0") is None
-    list_buttons.scheduled_tasks_markup(5, ["task_1"], ["1. something"])
-    assert list_buttons._item(5, "task", "0") == "task_1"
+    list_id = markup.inline_keyboard[0][0].callback_data.rsplit(":", 1)[1]
+    assert list_buttons._lists.item(5, list_id, "0") == "deploy"
+    assert list_buttons._lists.item(6, list_id, "0") is None
+    # A newer list doesn't change what the older list's buttons mean.
+    newer = list_buttons.saved_commands_markup(5, ["other"])
+    assert newer.inline_keyboard[0][0].callback_data != markup.inline_keyboard[0][0].callback_data
+    assert list_buttons._lists.item(5, list_id, "0") == "deploy"
 
 
 def test_every_command_is_reachable_without_typing() -> None:

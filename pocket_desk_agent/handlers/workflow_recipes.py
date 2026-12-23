@@ -9,7 +9,7 @@ import re
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from pocket_desk_agent.async_utils import spawn_background_task
+from pocket_desk_agent.async_utils import reply_long_text, spawn_background_task
 from pocket_desk_agent.automation_utils import find_text_in_image, validate_command_name
 from pocket_desk_agent.command_registry import get_registry
 from pocket_desk_agent.desktop_adapters import (
@@ -308,7 +308,7 @@ async def recipeshow_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 f"interval={step.metadata.get('interval_seconds', '?')}s]"
             )
         lines.append(f"{index}. {step.kind}: {details}")
-    await update.message.reply_text("\n".join(lines))
+    await reply_long_text(update.message, "\n".join(lines))
 
 
 async def recipedelete_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

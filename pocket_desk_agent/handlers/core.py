@@ -13,6 +13,7 @@ from pocket_desk_agent.handlers._shared import (
     file_manager,
     record_action_if_active,
     register_media_group_item,
+    run_beside,
 )
 from pocket_desk_agent.updater import (
     get_version_string,
@@ -154,8 +155,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/screenshot - Capture current screen\n"
         "/hotkey <keys> [text] - Execute shortcuts & type text\n"
         "/clipboard <text> - Set PC clipboard content\n"
-        "/pasteimage - Paste a replied image into focused app\n"
-        "/pasteimages - Paste all images from a replied album\n"
+        "/pasteimage - Paste a replied picture, or its whole album, into the focused app\n"
         "/viewclipboard - View current PC clipboard"
         f"{auth_note}"
     )
@@ -168,12 +168,11 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/smartclick <text> - Find and click text via OCR\n"
         "/pasteenter - Paste clipboard and press Enter\n"
         "/typeenter <text> - Type text and press Enter\n"
-        "/scrollup [amount] - Scroll up\n"
-        "/scrolldown [amount] - Scroll down\n\n"
+        "/scroll up|down [amount] - Scroll the window under the mouse\n\n"
         "🖥️ Remote Desktop:\n"
         "/remote - Start live browser-based remote control (HTTPS URL + QR)\n"
-        "/remoteinfo - Show active remote session details\n"
-        "/stopremote - Stop the active remote desktop session\n\n"
+        "/remote status - Show active remote session details\n"
+        "/remote stop - Stop the active remote desktop session\n\n"
         "🎯 Custom Commands:\n"
         "/savecommand <name> - Start recording command sequence\n"
         "/done - Finish recording and save\n"
@@ -182,16 +181,16 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/deletecommand <name> - Delete a saved command\n"
         "/<custom_name> - Execute a saved custom command\n\n"
         "🧩 Workflow Recipes:\n"
-        "/recipecreate <name> - Create a workflow recipe\n"
-        "/recipeaddcommand <name> <cmd> - Add recorded command step\n"
-        "/recipeaddclaude <name> <prompt> - Add Claude prompt step\n"
-        "/recipeaddwait <name> <duration> - Add fixed wait step\n"
-        "/recipeaddwaittext <name> <text> - Add OCR wait step\n"
-        "/recipeaddnotify <name> <msg> - Add Telegram notification step\n"
-        "/recipelist - List recipes\n"
-        "/recipeshow <name> - Show recipe steps\n"
-        "/reciperun <name> [key=value ...] - Run recipe\n"
-        "/recipedelete <name> - Delete recipe"
+        "/recipe create <name> - Create a workflow recipe\n"
+        "/recipe add command <name> <cmd> - Add recorded command step\n"
+        "/recipe add claude <name> <prompt> - Add Claude prompt step\n"
+        "/recipe add wait <name> <duration> - Add fixed wait step\n"
+        "/recipe add waittext <name> <text> - Add OCR wait step\n"
+        "/recipe add notify <name> <msg> - Add Telegram notification step\n"
+        "/recipe list - List recipes\n"
+        "/recipe show <name> - Show recipe steps\n"
+        "/recipe run <name> [key=value ...] - Run recipe\n"
+        "/recipe delete <name> - Delete recipe"
     )
 
     part3 = (
@@ -214,12 +213,12 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/scheduleshutdown <time> - Schedule a one-shot shutdown\n"
         "/repeatschedule every <interval> for <duration> - Repeat automation\n"
         "/watchperm <target> every <interval> for <dur> - Auto-click approval prompts\n"
-        "/watchscreen <text> every <interval> press <key> - Watch screen for text\n"
-        "/watchnotify <text> every <interval> - Watch and notify only\n"
-        "/watchstatus - Show active watchers\n"
-        "/stopscreenwatch [task_id|all] - Stop screen watchers\n"
+        "/watch screen <text> every <interval> press <key> - Watch screen for text\n"
+        "/watch notify <text> every <interval> - Watch and notify only\n"
+        "/watch - Show active watchers\n"
+        "/watch stop [task_id|all] - Stop screen watchers\n"
         "/claudeschedule <time> <msg> - Schedule a Claude prompt\n"
-        "/listschedules - View all pending scheduled tasks\n"
+        "/schedules - View all pending scheduled tasks\n"
         "/cancelschedule <id> - Cancel a pending task\n\n"
         "💬 AI Chat:\n"
         "Just send a message or image to chat — Gemini by default, falling back to the other models you set up (see /aimodel and /aiprovider)."
@@ -398,16 +397,22 @@ Please enhance this prompt by:
 
 Provide ONLY the enhanced prompt, without any explanations or meta-commentary."""
 
-    try:
-        auth_mode, oauth = _get_gemini_auth_context(user_id)
-        # Get response from the configured AI provider
-        response = await ai_router.send_message(
+    async def enhance() -> None:
+        auth_mode, oauth = await asyncio.to_thread(_get_gemini_auth_context, user_id)
+        note, result = await ai_router.ask(
             user_id,
             enhancement_prompt,
             file_manager,
             auth_mode=auth_mode,
             oauth=oauth,
         )
+        if result.is_retryable_error:
+            # Only a real answer may replace what's on the PC's clipboard.
+            await reply_long_text(update.message, result.text)
+            return
+        response = result.text
+        if note:
+            await update.message.reply_text(note.strip())
 
         # Send enhanced prompt
         await reply_long_text(
@@ -439,9 +444,7 @@ Provide ONLY the enhanced prompt, without any explanations or meta-commentary.""
 
         logger.info(f"Enhanced prompt for user {user_id}")
 
-    except Exception as e:
-        await update.message.reply_text(f"❌ Error enhancing prompt: {str(e)}")
-        logger.error(f"Error in enhance_command: {e}")
+    return run_beside(update, context, "enhance", "ai", enhance)
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -465,17 +468,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     from pocket_desk_agent.handlers.filesystem import check_getfile_selection
     from pocket_desk_agent.handlers.custom_commands import execute_custom_command
 
-    # Check if this is part of build workflow
-    if await check_build_selection(update, context):
-        return
-
-    # Check if this is part of APK retrieval workflow
-    if await check_apk_retrieval_selection(update, context):
-        return
-
-    # Check if this is part of generic file retrieval workflow
-    if await check_getfile_selection(update, context):
-        return
+    # Answers to an open /build, /getapk or /getfile list. A saved command
+    # (typed with a slash) is never such an answer.
+    if not update.message.text.startswith("/"):
+        for check in (check_build_selection, check_apk_retrieval_selection, check_getfile_selection):
+            if await check(update, context):
+                return
 
     # A key pasted after its prompt ran out would otherwise go to the AI chat.
     from pocket_desk_agent.handlers.ai_models import looks_like_secret
@@ -558,19 +556,20 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         chat_id=update.effective_chat.id, action="typing"
     )
 
-    auth_mode, oauth = _get_gemini_auth_context(user_id)
+    async def answer() -> None:
+        # Resolving the sign-in may renew it over the network.
+        auth_mode, oauth = await asyncio.to_thread(_get_gemini_auth_context, user_id)
+        response = await ai_router.send_message(
+            user_id,
+            user_message,
+            file_manager,
+            tool_runtime={"bot": context.bot, "chat_id": update.effective_chat.id},
+            auth_mode=auth_mode,
+            oauth=oauth,
+        )
+        await reply_long_text(update.message, response)
 
-    response = await ai_router.send_message(
-        user_id,
-        user_message,
-        file_manager,
-        tool_runtime={"bot": context.bot, "chat_id": update.effective_chat.id},
-        auth_mode=auth_mode,
-        oauth=oauth,
-    )
-
-    # Send response
-    await reply_long_text(update.message, response)
+    return run_beside(update, context, "AI chat", "ai", answer)
 
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -598,14 +597,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Get the largest photo
     photo = update.message.photo[-1]
-    photo_file = await photo.get_file()
-    photo_bytes = bytes(await photo_file.download_as_bytearray())
-    await _reply_with_gemini_image_analysis(
-        update=update,
-        context=context,
-        user_id=user_id,
-        image_bytes=photo_bytes,
-    )
+    return _analyse_image(update, context, user_id, photo)
 
 
 async def handle_image_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -636,14 +628,20 @@ async def handle_image_document(update: Update, context: ContextTypes.DEFAULT_TY
         )
         return
 
-    document_file = await document.get_file()
-    image_bytes = bytes(await document_file.download_as_bytearray())
-    await _reply_with_gemini_image_analysis(
-        update=update,
-        context=context,
-        user_id=user_id,
-        image_bytes=image_bytes,
-    )
+    return _analyse_image(update, context, user_id, document)
+
+
+def _analyse_image(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: int, picture) -> "asyncio.Task":
+    async def analyse() -> None:
+        telegram_file = await picture.get_file()
+        await _reply_with_gemini_image_analysis(
+            update=update,
+            context=context,
+            user_id=user_id,
+            image_bytes=bytes(await telegram_file.download_as_bytearray()),
+        )
+
+    return run_beside(update, context, "picture", "ai", analyse)
 
 
 async def _reply_with_gemini_image_analysis(
@@ -663,7 +661,7 @@ async def _reply_with_gemini_image_analysis(
         chat_id=update.effective_chat.id, action="typing"
     )
 
-    auth_mode, oauth = _get_gemini_auth_context(user_id)
+    auth_mode, oauth = await asyncio.to_thread(_get_gemini_auth_context, user_id)
     response = await ai_router.send_message_with_image(
         user_id,
         caption,
@@ -924,17 +922,17 @@ async def update_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     from pocket_desk_agent.telegram_ux import ProgressMessage
 
-    progress = ProgressMessage(context.bot, update.effective_chat.id)
-    await progress.update("🔄 Checking PyPI and installing the update… this can take a minute.")
+    async def install() -> None:
+        progress = ProgressMessage(context.bot, update.effective_chat.id)
+        await progress.update("🔄 Checking PyPI and installing the update… this can take a minute.")
+        success, msg = await asyncio.to_thread(apply_update)
+        if success:
+            await progress.update(msg + "\n\n♻️ Restarting bot… it will say here when it's back.", parse_mode="Markdown")
+            spawn_background_task(restart_bot_after_delay(bot=context.bot, chat_id=update.effective_chat.id))
+        else:
+            await progress.update(msg, parse_mode="Markdown")
 
-    loop = asyncio.get_running_loop()
-    success, msg = await loop.run_in_executor(None, apply_update)
-
-    if success:
-        await progress.update(msg + "\n\n♻️ Restarting bot… it will say here when it's back.", parse_mode="Markdown")
-        spawn_background_task(restart_bot_after_delay(bot=context.bot, chat_id=update.effective_chat.id))
-    else:
-        await progress.update(msg, parse_mode="Markdown")
+    return run_beside(update, context, "update", "update", install)
 
 
 def get_bot_commands():

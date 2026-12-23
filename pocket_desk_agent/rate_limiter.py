@@ -89,6 +89,9 @@ rate_limiter.set_limit("enhance", calls=5, window=60)
 # "handle_message" and "handle_photo" are the handler function names
 # after stripping "_command" suffix in safe_command().
 rate_limiter.set_limit("handle_message", calls=15, window=60)
-rate_limiter.set_limit("handle_photo", calls=10, window=60)
+rate_limiter.set_limit("handle_photo", calls=20, window=60)
+# Each file of a multi-file send is a message of its own.
+rate_limiter.set_limit("handle_document_upload", calls=100, window=60)
+rate_limiter.set_limit("handle_image_document", calls=20, window=60)
 # Callback queries — generous limit since buttons generate many callbacks
 rate_limiter.set_limit("button_callback", calls=30, window=60)

@@ -44,6 +44,9 @@ class AIRouter:
         self.nvidia = nvidia
         self.clients: dict[str, Any] = {"nvidia": nvidia, **(others or {})}
         self._auth_client = auth_client
+        # How often each user cleared the chat: an answer that was still being
+        # written then must not bring the old conversation back.
+        self._cleared: dict[int, int] = {}
 
     def _openai_client(self, provider: str) -> Any:
         """The client for a provider other than Gemini."""
@@ -78,7 +81,21 @@ class AIRouter:
             f"answered via {_PROVIDER_LABELS.get(used, used)} fallback.\n\n"
         )
 
-    async def send_message(
+    async def send_message(self, user_id: int, message: str, file_manager: Any, **kwargs: Any) -> str:
+        """The text to show for ``message``, whether it worked or not (see :meth:`ask`)."""
+        note, result = await self.ask(user_id, message, file_manager, **kwargs)
+        return note + result.text
+
+    async def ask(self, user_id: int, message: str, file_manager: Any, **kwargs: Any) -> tuple[str, ProviderResult]:
+        """(note about a fallback, the answer). ``is_retryable_error`` is set when no AI answered."""
+        cleared = self._cleared.get(user_id, 0)
+        try:
+            return await self._ask(user_id, message, file_manager, **kwargs)
+        finally:
+            if self._cleared.get(user_id, 0) != cleared:
+                self.gemini.clear_session(user_id)
+
+    async def _ask(
         self,
         user_id: int,
         message: str,
@@ -86,10 +103,10 @@ class AIRouter:
         tool_runtime: Optional[dict[str, Any]] = None,
         auth_mode: Optional[str] = None,
         oauth: Optional[Any] = None,
-    ) -> str:
+    ) -> tuple[str, ProviderResult]:
         providers = self.configured_providers(user_id)
         if not providers:
-            return _NO_PROVIDER_MESSAGE
+            return "", ProviderResult(text=_NO_PROVIDER_MESSAGE, is_retryable_error=True)
 
         failures: list[tuple[str, str]] = []
         used_fallback = False
@@ -107,7 +124,7 @@ class AIRouter:
                 self.gemini.commit_session(user_id, history)
 
             if not result.is_retryable_error:
-                return self._prefix_if_fallback(providers[0], provider, used_fallback) + result.text
+                return self._prefix_if_fallback(providers[0], provider, used_fallback), result
 
             logger.warning(
                 "AIRouter.send_message: provider '%s' failed retryably for user %d: %s",
@@ -116,7 +133,7 @@ class AIRouter:
             failures.append((provider, result.text))
             used_fallback = True
 
-        return _all_failed(failures)
+        return "", ProviderResult(text=_all_failed(failures), is_retryable_error=True)
 
     async def send_message_with_image(
         self,
@@ -157,6 +174,7 @@ class AIRouter:
         return _all_failed(failures)
 
     def clear_session(self, user_id: int) -> None:
+        self._cleared[user_id] = self._cleared.get(user_id, 0) + 1
         self.gemini.clear_session(user_id)
 
     @property

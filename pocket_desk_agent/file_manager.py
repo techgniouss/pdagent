@@ -1,5 +1,6 @@
 """File system manager for repository access."""
 
+import fnmatch
 import os
 import logging
 import time
@@ -64,6 +65,13 @@ class FileManager:
             home / ".pypirc",
             home / ".netrc",
             home / "_netrc",
+            # Sign-ins of the coding agents, the tunnel and GitHub's own tool.
+            home / ".claude" / ".credentials.json",
+            home / ".codex" / "auth.json",
+            home / ".gemini" / "oauth_creds.json",
+            home / ".cloudflared",
+            home / ".config" / "gh",
+            roaming / "GitHub CLI",
             # Browser profiles hold saved passwords and session cookies.
             local / "Google" / "Chrome" / "User Data",
             local / "Microsoft" / "Edge" / "User Data",
@@ -284,7 +292,8 @@ class FileManager:
             current = self.get_current_dir(user_id)
             deadline = time.monotonic() + self._SEARCH_TIME_LIMIT_SECONDS
             timed_out = False
-            needle = (pattern or "").lower()
+            needle = (pattern or "").strip().lower()
+            by_glob = any(char in needle for char in "*?[")
 
             matches = []
             for root, dirs, files in os.walk(current):
@@ -299,7 +308,8 @@ class FileManager:
                 ]
 
                 for file in files:
-                    if needle in file.lower():
+                    name = file.lower()
+                    if fnmatch.fnmatchcase(name, needle) if by_glob else needle in name:
                         full_path = Path(root) / file
                         rel_path = full_path.relative_to(current)
                         matches.append(str(rel_path))
@@ -502,6 +512,7 @@ class FileManager:
                         item for item in items 
                         if not item.name.startswith('.') 
                         and item.name not in ['node_modules', '__pycache__', 'venv', 'env', 'dist', 'build']
+                        and self._is_safe_path(item)  # a link can lead out of the approved folders
                     ]
                     
                     for idx, item in enumerate(items):

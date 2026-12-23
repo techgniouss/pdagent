@@ -259,11 +259,13 @@ async def post_init(application: Application):
         logger.warning("[post_init] setup check not started: %s", exc)
 
     # ── Update check (run in thread so the event loop is never blocked) ─────
+    told_version = None
     try:
         loop = asyncio.get_running_loop()
         update_info = await loop.run_in_executor(None, startup_update_check)
         if Config.AUTO_UPDATE_ENABLED and not update_info.up_to_date and not update_info.error:
             msg = format_update_notification(update_info)
+            told_version = update_info.remote_sha
             for user_id in Config.AUTHORIZED_USER_IDS:
                 try:
                     await application.bot.send_message(
@@ -294,7 +296,7 @@ async def post_init(application: Application):
                 pass
 
     interval = Config.AUTO_UPDATE_INTERVAL_MINUTES * 60
-    spawn_background_task(update_checker_loop(interval, _notify_update))
+    spawn_background_task(update_checker_loop(interval, _notify_update, told_version))
 
     # ── Auto battery manager (resumes if previously enabled) ────────────────
     try:
@@ -588,7 +590,11 @@ def main():
     )
     # Any other file sent to the bot is saved into the current folder.
     application.add_handler(
-        MessageHandler(filters.Document.ALL & ~filters.Document.IMAGE, safe_command(handle_document_upload))
+        MessageHandler(
+            (filters.Document.ALL & ~filters.Document.IMAGE)
+            | filters.VIDEO | filters.AUDIO | filters.VOICE | filters.VIDEO_NOTE,
+            safe_command(handle_document_upload),
+        )
     )
     
     # Global error handler — catches anything that still slips through

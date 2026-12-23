@@ -14,11 +14,14 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TimedOut
 from telegram.ext import ContextTypes
 
+from pocket_desk_agent.async_utils import reply_long_text
+
 from pocket_desk_agent.handlers._shared import (
     build_state,
     build_monitor_state,
     build_screenshot_tasks,
-    large_file_upload_state,
+    run_beside,
+    upload_offers,
     apk_retrieval_state,
     file_manager,
     reset_selection_workflows,
@@ -26,6 +29,8 @@ from pocket_desk_agent.handlers._shared import (
 from pocket_desk_agent.config import Config
 
 logger = logging.getLogger(__name__)
+
+TEMPFILE_MAX_MB = 100
 
 
 def create_build_monitor_request(
@@ -122,6 +127,16 @@ def _load_repo_scripts(repo_path: str) -> dict[str, str]:
 
     normalized_scripts = {str(name): str(command) for name, command in scripts.items()}
     return _filter_build_scripts(normalized_scripts)
+
+
+def _match_name(selection: str, names: list[str]) -> int | None:
+    """The position of the named item: the exact name, else the only one that contains it."""
+    wanted = selection.strip().lower()
+    lowered = [name.lower() for name in names]
+    if wanted in lowered:
+        return lowered.index(wanted)
+    close = [index for index, name in enumerate(lowered) if wanted and wanted in name]
+    return close[0] if len(close) == 1 else None
 
 
 def prepare_build_workflow(
@@ -311,6 +326,16 @@ def _format_apk_folder_contents(folder_path: str) -> tuple[bool, str]:
     return True, message
 
 
+def _apk_folder_items(folder_path: str) -> list[str]:
+    """The folder's items in the order (and with the numbers) they are shown in."""
+    try:
+        items = os.listdir(folder_path)
+    except OSError:
+        return []
+    folders = sorted(item for item in items if os.path.isdir(os.path.join(folder_path, item)))
+    return folders + sorted(set(items) - set(folders))
+
+
 def prepare_apk_retrieval_workflow(
     user_id: int,
     current_dir: str,
@@ -396,6 +421,7 @@ def prepare_apk_retrieval_workflow(
             "selected_repo": selected_repo,
             "outputs_base": outputs_path,
             "current_path": outputs_path,
+            "items": _apk_folder_items(outputs_path),
             "step": "navigate",
             "timestamp": time.time(),
         }
@@ -645,7 +671,7 @@ def upload_large_file(file_path: str, service: str = 'tempfile') -> dict:
     
     elif service == 'tempfile':
         # Check file size for tempfile.org
-        if file_size_mb > 100:
+        if file_size_mb > TEMPFILE_MAX_MB:
             return {
                 'success': False,
                 'error': f'File too large ({file_size_mb:.2f} MB) for tempfile.org (max 100MB). Use Dropbox instead.',
@@ -679,7 +705,7 @@ async def build_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     current_dir = str(file_manager.get_current_dir(user_id))
     success, message = prepare_build_workflow(user_id, current_dir)
-    await update.message.reply_text(message)
+    await reply_long_text(update.message, message)
     if success:
         logger.info("Prepared build workflow for user %s in %s", user_id, current_dir)
     else:
@@ -716,16 +742,13 @@ async def check_build_selection(update: Update, context: ContextTypes.DEFAULT_TY
             if 1 <= position <= len(repos):
                 selected_repo = repos[position - 1]
         else:
-            # Try to match by name
-            for repo_path in repos:
-                repo_name = os.path.basename(repo_path)
-                if selection.lower() in repo_name.lower():
-                    selected_repo = repo_path
-                    break
+            position = _match_name(selection, [os.path.basename(path) for path in repos])
+            if position is not None:
+                selected_repo = repos[position]
         
         if not selected_repo:
             await update.message.reply_text(
-                f"❌ Invalid selection. Please reply with a number (1-{len(repos)}) or repository name."
+                f"❌ Invalid selection. Please reply with a number (1-{len(repos)}) or the full repository name."
             )
             return True
         
@@ -773,7 +796,7 @@ async def check_build_selection(update: Update, context: ContextTypes.DEFAULT_TY
             
             message += f"💡 Reply with the number or script name to execute.\n\nExample: 1 or android"
             
-            await update.message.reply_text(message)
+            await reply_long_text(update.message, message)
             logger.info(f"Showed {len(build_scripts)} scripts for {repo_name}")
             
         except Exception as e:
@@ -796,15 +819,13 @@ async def check_build_selection(update: Update, context: ContextTypes.DEFAULT_TY
             if 1 <= position <= len(script_list):
                 selected_script = script_list[position - 1]
         else:
-            # Try to match by script name
-            for script_name in script_list:
-                if selection.lower() in script_name.lower():
-                    selected_script = script_name
-                    break
+            position = _match_name(selection, script_list)
+            if position is not None:
+                selected_script = script_list[position]
         
         if not selected_script:
             await update.message.reply_text(
-                f"❌ Invalid selection. Please reply with a number (1-{len(script_list)}) or script name."
+                f"❌ Invalid selection. Please reply with a number (1-{len(script_list)}) or the full script name."
             )
             return True
         
@@ -1162,11 +1183,8 @@ async def check_apk_retrieval_selection(update: Update, context: ContextTypes.DE
         position = int(selection)
         
         try:
-            items = os.listdir(current_path)
-            folders = sorted([item for item in items if os.path.isdir(os.path.join(current_path, item))])
-            files = sorted([item for item in items if os.path.isfile(os.path.join(current_path, item))])
-            all_items = folders + files
-            
+            # As they were shown: a build may have added files since.
+            all_items = apk_retrieval_state[user_id].get("items") or _apk_folder_items(current_path)
             if position < 1 or position > len(all_items):
                 await update.message.reply_text(
                     f"❌ Invalid selection. Please choose 1-{len(all_items)}."
@@ -1209,7 +1227,10 @@ async def check_apk_retrieval_selection(update: Update, context: ContextTypes.DE
 async def show_folder_contents(update: Update, user_id: int, folder_path: str):
     """Show contents of a folder during APK retrieval."""
     success, message = _format_apk_folder_contents(folder_path)
-    await update.message.reply_text(message)
+    state = apk_retrieval_state.get(user_id)
+    if state is not None:
+        state["items"] = _apk_folder_items(folder_path)
+    await reply_long_text(update.message, message)
     if not success:
         logger.error("Error showing folder contents for %s: %s", folder_path, message)
 
@@ -1239,19 +1260,19 @@ async def send_apk_file(update: Update, context: ContextTypes.DEFAULT_TYPE, apk_
         success_message=f"✅ {artifact_label} file sent successfully!",
     )
 
-def _build_large_file_upload_markup(user_id: int) -> InlineKeyboardMarkup:
+def _build_large_file_upload_markup(offer_id: str) -> InlineKeyboardMarkup:
     """Create the inline keyboard used for large-file upload fallbacks."""
     keyboard = [
         [
             InlineKeyboardButton(
                 "⚡ TempFile (Auto-delete)",
-                callback_data=f"upload_tempfile_{user_id}",
+                callback_data=f"upload_tempfile_{offer_id}",
             ),
         ],
         [
             InlineKeyboardButton(
                 "☁️ Dropbox (Permanent)",
-                callback_data=f"upload_dropbox_{user_id}",
+                callback_data=f"upload_dropbox_{offer_id}",
             ),
         ],
     ]
@@ -1274,13 +1295,12 @@ async def send_document_with_upload_fallback(
 
     if file_size_mb > 50:
         user_id = update.effective_user.id
-        large_file_upload_state[user_id] = {
+        offer_id = upload_offers.add(user_id, [{
             "file_path": file_path,
             "file_size_mb": file_size_mb,
-            "timestamp": time.time(),
             "source": source,
             "file_kind": kind_label,
-        }
+        }])
 
         await update.message.reply_text(
             f"⚠️ {kind_label} is too large ({file_size_mb:.2f} MB) for Telegram (max 50 MB).\n\n"
@@ -1294,12 +1314,20 @@ async def send_document_with_upload_fallback(
             f"  • Permanent storage\n"
             f"  • Requires DROPBOX_ACCESS_TOKEN in .env\n\n"
             f"Select an option below:",
-            reply_markup=_build_large_file_upload_markup(user_id),
+            reply_markup=_build_large_file_upload_markup(offer_id),
         )
         return
 
     await update.message.reply_text("📤 Uploading to Telegram...")
+    run_beside(
+        update, context, "sending the file", "files",
+        lambda: _send_document(update, file_path, file_size_mb, caption, kind_label, success_message),
+    )
 
+
+async def _send_document(
+    update: Update, file_path: str, file_size_mb: float, caption: str, kind_label: str, success_message: str | None,
+) -> None:
     # Large uploads need generous per-call timeouts. The bot's default write
     # timeout is far shorter than the time it takes to push tens of MB over a
     # slow uplink. Without these, the upload completes but the client times out

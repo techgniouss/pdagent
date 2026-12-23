@@ -7,6 +7,7 @@ import sys
 import asyncio
 import time
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from pocket_desk_agent.gemini_actions import handle_gemini_confirmation_callback
@@ -21,10 +22,10 @@ from pocket_desk_agent.scheduler_registry import ScheduledTask, get_scheduler_re
 from pocket_desk_agent.scheduling_utils import parse_iso_datetime
 from pocket_desk_agent.handlers._shared import (
     recording_sessions,
-    openfolder_options,
-    claudecli_options,
-    large_file_upload_state,
-    window_switch_options,
+    folder_lists,
+    run_beside,
+    upload_offers,
+    window_lists,
     app_selection_options,
     app_forceclose_options,
     build_monitor_state,
@@ -63,7 +64,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not query or not query.data:
         return
 
-    await query.answer()
+    try:
+        await query.answer()
+    except TelegramError as exc:
+        # Telegram forgets a tap after a while (the PC slept, no network). The
+        # answer only stops the button's spinner, so do what was asked anyway.
+        logger.info("Couldn't answer a button tap: %s", exc)
 
     if await handle_gemini_confirmation_callback(update, context):
         return
@@ -151,10 +157,9 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         close_result = close_desktop_app(entry, force=False)
         if close_result.requires_force:
             app_selection_options.pop(user_id, None)
-            app_forceclose_options[user_id] = {"app_id": entry.app_id}
-            keyboard = InlineKeyboardMarkup(
-                [[InlineKeyboardButton("Force close", callback_data=f"appforceclose:{entry.app_id}")]]
-            )
+            from pocket_desk_agent.handlers.system import offer_force_close
+
+            keyboard = offer_force_close(user_id, entry.app_id)
             await query.edit_message_text(
                 f"{close_result.message}\n\n"
                 "Tap below to force close the remaining process.",
@@ -169,12 +174,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if query.data.startswith("appforceclose"):
         user_id = update.effective_user.id
         state = app_forceclose_options.get(user_id, {})
-        requested_app_id = query.data.partition(":")[2] if ":" in query.data else ""
-        app_id = requested_app_id or state.get("app_id")
-        if not app_id:
-            await query.edit_message_text("The force-close request expired. Run /closeapp again.")
-            return
-        if state.get("app_id") != app_id:
+        app_id = state.get("app_id")
+        if not app_id or state.get("token") != query.data.partition(":")[2]:
             await query.edit_message_text("The force-close request expired. Run /closeapp again.")
             return
 
@@ -273,8 +274,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         if update.effective_user.id != requester_id:
-            await query.answer(
-                "Only the user who requested this can confirm.", show_alert=True
+            await context.bot.send_message(
+                chat_id=query.message.chat_id, text="Only the user who requested this can confirm."
             )
             return
 
@@ -317,8 +318,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         if update.effective_user.id != requester_id:
-            await query.answer(
-                "Only the user who requested this can cancel.", show_alert=True
+            await context.bot.send_message(
+                chat_id=query.message.chat_id, text="Only the user who requested this can cancel."
             )
             return
         await query.edit_message_text(
@@ -352,22 +353,16 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     )
                     logger.info(f"Smart click executed at ({x}, {y})")
                 else:
-                    await query.answer("Invalid selection data", show_alert=True)
+                    await query.edit_message_caption(caption="That button is out of date. Run /smartclick again.", reply_markup=None)
             except Exception as e:
-                await query.answer(f"Click failed: {str(e)}", show_alert=True)
+                await query.edit_message_caption(caption=f"Click failed: {str(e)[:800]}", reply_markup=None)
                 logger.error(f"Error in smartclick callback: {e}", exc_info=True)
 
     elif query.data.startswith("windowfocus_"):
         user_id = update.effective_user.id
-        try:
-            selection = int(query.data.replace("windowfocus_", ""))
-        except ValueError:
-            await query.edit_message_text(
-                "Invalid window selection. Run /windows again."
-            )
-            return
-
-        selected = window_switch_options.get(user_id, {}).get(selection)
+        raw_index, _, list_id = query.data.replace("windowfocus_", "").partition("_")
+        selected = window_lists.item(user_id, list_id, raw_index)
+        selection = int(raw_index) + 1 if raw_index.isdigit() else 0
         if not selected:
             await query.edit_message_text("Selection expired. Run /windows again.")
             return
@@ -397,7 +392,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data.startswith("upload_tempfile_") or query.data.startswith(
         "upload_dropbox_"
     ):
-        await handle_upload_choice(update, context, query)
+        # An upload can take minutes; the bot goes on beside it.
+        run_beside(update, context, "upload", "files", lambda: handle_upload_choice(update, context, query))
 
     # Handle Dropbox file deletion
     elif query.data.startswith("delete_dropbox_"):
@@ -407,6 +403,13 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data.startswith("overwrite_cmd_"):
         command_name = query.data.replace("overwrite_cmd_", "")
         user_id = update.effective_user.id
+
+        if user_id in recording_sessions:
+            await query.edit_message_text(
+                f"You're still recording '{recording_sessions[user_id]['command_name']}'. "
+                "Send /done or /cancelrecord first."
+            )
+            return
 
         # Initialize recording session - include all required fields so
         # record_action_if_active never hits a KeyError on 'started_at' / 'scheduled_at'
@@ -474,16 +477,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data.startswith("claudecli_"):
         user_id = update.effective_user.id
         try:
-            idx = int(query.data.replace("claudecli_", ""))
-            options_data = claudecli_options.get(user_id, {})
-            folder_path = options_data.get("paths", {}).get(idx)
-            initial_prompt = options_data.get("prompt", "")
-
-            if not folder_path:
-                await query.answer(
-                    "Selection expired. Run /claudecli again.", show_alert=True
-                )
+            raw_index, _, list_id = query.data.replace("claudecli_", "").partition("_")
+            choice = folder_lists.item(user_id, list_id, raw_index)
+            if not choice:
+                await query.edit_message_text("This list expired. Run /claudecli again.")
                 return
+            folder_path, initial_prompt = choice
 
             await query.edit_message_text(
                 f"Opening Claude CLI in `{folder_path}`...", parse_mode="Markdown"
@@ -495,24 +494,19 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode="Markdown",
             )
             if success:
-                claudecli_options.pop(user_id, None)
+                folder_lists.drop(list_id)
         except Exception as e:
             logger.error(f"Error handling claudecli callback: {e}", exc_info=True)
-            await query.answer(f"Error: {str(e)}", show_alert=True)
+            await context.bot.send_message(chat_id=query.message.chat_id, text=f"Error: {str(e)}")
 
     # Handle open folder selection
     elif query.data.startswith("openfolder_"):
         user_id = update.effective_user.id
         try:
-            idx = int(query.data.replace("openfolder_", ""))
-            options = openfolder_options.get(user_id, {})
-            folder_path = options.get(idx)
-
+            raw_index, _, list_id = query.data.replace("openfolder_", "").partition("_")
+            folder_path = folder_lists.item(user_id, list_id, raw_index)
             if not folder_path:
-                await query.answer(
-                    "Selection expired. Run /antigravityopenfolder again.",
-                    show_alert=True,
-                )
+                await query.edit_message_text("This list expired. Run /antigravityopenfolder again.")
                 return
 
             await query.edit_message_text(
@@ -525,10 +519,10 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode="Markdown",
             )
             if success:
-                openfolder_options.pop(user_id, None)
+                folder_lists.drop(list_id)
 
         except Exception as e:
-            await query.answer(f"Error: {str(e)}", show_alert=True)
+            await context.bot.send_message(chat_id=query.message.chat_id, text=f"Error: {str(e)}")
             logger.error(f"Error in openfolder callback: {e}", exc_info=True)
 
     # Handle cloudflared auto-install approval from /remote
@@ -652,7 +646,9 @@ async def handle_dropbox_delete(
         owner_id, dropbox_path = request
         if update.effective_user and update.effective_user.id != owner_id:
             _dropbox_delete_requests[token] = request
-            await query.answer("This request belongs to a different user.", show_alert=True)
+            await context.bot.send_message(
+                chat_id=query.message.chat_id, text="This request belongs to a different user."
+            )
             return
 
         await query.edit_message_text(
@@ -738,23 +734,31 @@ async def handle_upload_choice(
     try:
         user_id = update.effective_user.id
 
-        # Check if we have state for this user
-        if user_id not in large_file_upload_state:
-            await query.edit_message_text("Upload session expired. Please try again.")
-            return
-
-        # Check if state is too old (10 minutes)
-        if time.time() - large_file_upload_state[user_id]["timestamp"] > 600:
-            del large_file_upload_state[user_id]
+        # Which file this message is about: "upload_<service>_<offer id>"
+        offer_id = query.data.rsplit("_", 1)[-1]
+        offer = upload_offers.item(user_id, offer_id, "0")
+        if offer is None:
             await query.edit_message_text(
-                "Upload session expired (10 minutes). Please try again."
+                "This upload choice expired (10 minutes). Ask for the file again."
             )
             return
 
-        file_path = large_file_upload_state[user_id]["file_path"]
-        file_size_mb = large_file_upload_state[user_id]["file_size_mb"]
-        file_kind = large_file_upload_state[user_id].get("file_kind", "APK")
+        file_path = offer["file_path"]
+        file_size_mb = offer["file_size_mb"]
+        file_kind = offer.get("file_kind", "APK")
         file_kind_lower = str(file_kind).lower()
+
+        from pocket_desk_agent.handlers.build import TEMPFILE_MAX_MB
+
+        # Said before the buttons go away, so the other service can still be picked.
+        if query.data.startswith("upload_tempfile_") and file_size_mb > TEMPFILE_MAX_MB:
+            await context.bot.send_message(
+                chat_id=query.message.chat_id,
+                text=f"TempFile.org takes files up to {TEMPFILE_MAX_MB} MB, and this one has {file_size_mb:.0f} MB. "
+                "Tap Dropbox above instead.",
+            )
+            return
+        upload_offers.drop(offer_id)
 
         # Determine which service was chosen
         if query.data.startswith("upload_tempfile_"):
@@ -843,9 +847,6 @@ async def handle_upload_choice(
                 f"Please retrieve it manually or try another upload method.",
             )
             logger.error(f"Upload to {service_name} failed: {upload_result['error']}")
-
-        # Clear state
-        del large_file_upload_state[user_id]
 
     except Exception as e:
         logger.error(f"Error in handle_upload_choice: {e}")

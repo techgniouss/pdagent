@@ -14,8 +14,8 @@ import re
 _REDACTED = "***REDACTED***"
 
 _SECRET_PATTERNS = (
-    # Telegram bot token: <numeric id>:<35-char secret>
-    re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b"),
+    # Telegram bot token: <numeric id>:<35-char secret>, also right after "bot" in an API address
+    re.compile(r"(?<!\d)\d{6,12}:[A-Za-z0-9_-]{30,}\b"),
     # NVIDIA NIM API key
     re.compile(r"\bnvapi-[A-Za-z0-9_-]{10,}"),
     # Google API key

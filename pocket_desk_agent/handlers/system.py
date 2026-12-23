@@ -6,6 +6,7 @@ import subprocess
 import asyncio
 import time
 import io
+import secrets
 import uuid
 import hashlib
 import psutil
@@ -19,6 +20,7 @@ from pocket_desk_agent.app_control import close_desktop_app, launch_desktop_app
 from pocket_desk_agent.handlers._shared import (
     get_media_group_file_ids,
     record_action_if_active,
+    window_lists,
     window_switch_options,
     app_selection_options,
     app_forceclose_options,
@@ -261,11 +263,15 @@ def _build_app_picker_keyboard(
     )
 
 
-def _build_force_close_keyboard(app_id: str) -> InlineKeyboardMarkup:
-    """Return the inline keyboard for one force-close confirmation."""
-    return InlineKeyboardMarkup(
-        [[InlineKeyboardButton("Force close", callback_data=f"appforceclose:{app_id}")]]
-    )
+def offer_force_close(user_id: int, app_id: str) -> InlineKeyboardMarkup:
+    """The Force close button for one app.
+
+    It carries a short token: an app's own id can be longer than the 64 bytes
+    Telegram allows, and then the whole message was refused.
+    """
+    token = secrets.token_hex(4)
+    app_forceclose_options[user_id] = {"app_id": app_id, "token": token}
+    return InlineKeyboardMarkup([[InlineKeyboardButton("Force close", callback_data=f"appforceclose:{token}")]])
 
 
 def _popular_app_entries():
@@ -403,11 +409,10 @@ async def closeapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     close_result = close_desktop_app(result.selected, force=False)
     if close_result.requires_force:
-        app_forceclose_options[user_id] = {"app_id": result.selected.app_id}
         await update.message.reply_text(
             f"{close_result.message}\n\n"
             "If you want, I can force close the remaining process now.",
-            reply_markup=_build_force_close_keyboard(result.selected.app_id),
+            reply_markup=offer_force_close(user_id, result.selected.app_id),
         )
         return
 
@@ -780,6 +785,9 @@ async def hotkey_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 
+_MAX_LISTED_WINDOWS = 40
+
+
 async def windows_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle /windows command - list switchable desktop windows."""
     if not update.message or not update.effective_user:
@@ -797,7 +805,7 @@ async def windows_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             list_open_windows,
         )
 
-        windows = list_open_windows()
+        windows = list_open_windows()[:_MAX_LISTED_WINDOWS]
         if not windows:
             await update.message.reply_text("No open application windows were found.")
             return
@@ -810,11 +818,12 @@ async def windows_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         keyboard = []
         row = []
+        list_id = window_lists.add(user_id, list(window_switch_options[user_id].values()))
         for index in range(1, len(windows) + 1):
             row.append(
                 InlineKeyboardButton(
                     str(index),
-                    callback_data=f"windowfocus_{index}",
+                    callback_data=f"windowfocus_{index - 1}_{list_id}",
                 )
             )
             if len(row) == 4:
