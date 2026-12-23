@@ -30,6 +30,9 @@ jobs:
         run: |
           cargo build --locked --release
           Get-FileHash target/release/*.exe -Algorithm SHA256 | Format-List
+      - name: Lock like a PC at home does
+        # Windows Server wants Ctrl+Alt+Delete first; Windows 11 doesn't.
+        run: Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System DisableCAD 1 -Type DWord
       - name: Try the lock screen test
         continue-on-error: true
         run: |
