@@ -498,6 +498,13 @@ KEY_MAPPING.update({
     "ctrlleft": "ctrlleft", "ctrlright": "ctrlright", "shiftleft": "shiftleft", "shiftright": "shiftright",
 })
 KEY_MAPPING.update({f"num{number}": f"num{number}" for number in range(10)})
+# The rest of what pyautogui can press, under its own names.
+KEY_MAPPING.update({name: name for name in (
+    "accept", "add", "browserfavorites", "browserhome", "browsersearch", "browserstop", "clear", "convert",
+    "decimal", "divide", "execute", "final", "fn", "hanguel", "hangul", "hanja", "help", "junja", "kana", "kanji",
+    "launchapp1", "launchapp2", "launchmail", "launchmediaselect", "modechange", "multiply", "nonconvert",
+    "optionleft", "optionright", "print", "prntscrn", "select", "separator", "sleep", "stop", "subtract", "yen",
+)})
 
 
 def map_keys_to_pyautogui(hotkey_str: str) -> List[str]:

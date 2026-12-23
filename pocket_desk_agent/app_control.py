@@ -129,13 +129,31 @@ def _find_matching_window_handles(entry: DesktopAppEntry, process_ids: list[int]
         return []
 
     names = {name.strip().lower() for name in (entry.display_name, *entry.aliases) if name.strip()}
+    is_web_app = any(hint.lower().endswith("_proxy") for hint in entry.process_hints)
     handles: list[int] = []
     for window in windows:
         title = window.title.strip().lower()
+        if is_web_app and _is_web_app_window(window, names):
+            handles.append(window.handle)
+            continue
         titled = any(title == name or re.search(r"\s[-\u2013\u2014|]\s" + re.escape(name) + r"$", title) for name in names)
         if _window_process_id(window.handle) in process_ids or titled:
             handles.append(window.handle)
     return handles
+
+
+def _is_web_app_window(window, names: set[str]) -> bool:
+    """A website installed as an app: its window says "YouTube - what's on the page"."""
+    from pocket_desk_agent.window_utils import (
+        WEB_APP_BROWSERS, title_looks_like_browser_or_terminal, window_process_name,
+    )
+
+    title = window.title.strip().lower()
+    return (
+        any(title.startswith(f"{name} - ") for name in names)
+        and not title_looks_like_browser_or_terminal(title)
+        and window_process_name(window.handle) in WEB_APP_BROWSERS
+    )
 
 
 def _window_process_id(handle: int) -> int:
@@ -154,7 +172,8 @@ def _window_process_id(handle: int) -> int:
 _SHARED_PROGRAMS = frozenset({
     "explorer", "cmd", "conhost", "openconsole", "powershell", "pwsh", "python", "pythonw", "py", "pyw",
     "java", "javaw", "node", "electron", "rundll32", "mmc", "wscript", "cscript", "svchost", "msiexec",
-    "applicationframehost", "control", "update", "msedgewebview2", "windows", "system",
+    "launcher", "chrome_proxy", "msedge_proxy", "brave_proxy", "applicationframehost", "control", "update",
+    "msedgewebview2", "windows", "system",
 })
 _MIN_NAME_HINT_LENGTH = 3
 

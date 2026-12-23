@@ -172,6 +172,12 @@ def note_env_from_file(name: str, value: str) -> None:
         _env_from_files.add(name)
 
 
+def set_saved_env(**settings: str) -> None:
+    """Use settings right away that were just saved to the config files."""
+    os.environ.update(settings)
+    _env_from_files.update(settings)
+
+
 def read_ini(path: Path) -> configparser.ConfigParser:
     """Read a config or credentials file someone may have edited by hand.
 

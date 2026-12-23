@@ -32,8 +32,14 @@ NON_APP_TITLE_MARKERS = (
 
 def title_looks_like_browser_or_terminal(title: str) -> bool:
     """True when ``title`` belongs to a browser/terminal rather than a desktop app."""
-    lowered = (title or "").lower()
+    # Edge writes "Microsoft\u200b Edge", with an invisible mark in the middle.
+    lowered = (title or "").replace("\u200b", "").lower()
     return any(marker in lowered for marker in NON_APP_TITLE_MARKERS)
+
+
+# A website installed as an app runs in its browser's program, in a window
+# whose title doesn't name the browser.
+WEB_APP_BROWSERS = ("chrome", "msedge", "brave")
 
 
 @dataclass(frozen=True)
@@ -129,19 +135,32 @@ def activate_window(handle: int) -> bool:
     user32.BringWindowToTop(handle)
     user32.SetActiveWindow(handle)
     user32.SetForegroundWindow(handle)
-    if user32.GetForegroundWindow() == handle:
+    if _is_in_front(user32, handle):
         return True
 
     _nudge_foreground_lock(user32)
     user32.BringWindowToTop(handle)
     user32.SetForegroundWindow(handle)
-    if user32.GetForegroundWindow() == handle:
+    if _is_in_front(user32, handle):
         return True
 
     if not _activate_window_with_pygetwindow(handle):
         return False
 
-    return user32.GetForegroundWindow() == handle
+    return _is_in_front(user32, handle)
+
+
+_FRONT_WAIT_SECS = 0.4
+
+
+def _is_in_front(user32, handle: int) -> bool:
+    """Whether the window gets the focus. Windows switches a moment after it was asked."""
+    deadline = time.monotonic() + _FRONT_WAIT_SECS
+    while user32.GetForegroundWindow() != handle:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+    return True
 
 
 def foreground_window_handle() -> Optional[int]:

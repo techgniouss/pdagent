@@ -150,7 +150,7 @@ class ClaudeCodeBackend:
             resume=session_id or None,
             # The SDK adds these to the bot's own environment, so the bot's
             # keys can only be blanked, not left out.
-            env={name: "" for name in tools.secret_names() if os.environ.get(name)},
+            env={name: "" for name in tools.secret_names(from_bot_files=True) if os.environ.get(name)},
             continue_conversation=bool(continue_last and not session_id),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keep_stream_open])]},
         )

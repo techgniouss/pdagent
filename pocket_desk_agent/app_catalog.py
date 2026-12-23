@@ -343,6 +343,9 @@ def _derive_process_hints(name: str, target: str = "") -> list[str]:
     hints = []
     if target.lower().endswith(".exe"):
         hints.append(target.replace("/", "\\").rsplit("\\", 1)[-1][:-4])
+    if hints and hints[0].lower() == "launcher":
+        # Only a starter; the program itself has the app's name ("Opera Browser" runs opera.exe).
+        hints.append(name.split()[0])
     collapsed = normalize_app_name(name).replace(" ", "")
     if collapsed:
         hints.append(collapsed)

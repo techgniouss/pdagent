@@ -361,10 +361,10 @@ def approvedirs_list_text() -> str:
 def apply_approved_dirs(new_dirs: list[Path]) -> None:
     """Apply a new approved-directory list at runtime and persist it to disk."""
     from pocket_desk_agent.config import Config
-    from pocket_desk_agent.configure import persist_approved_directories
+    from pocket_desk_agent.configure import persist_approved_directories, set_saved_env
 
     raw = ",".join(str(d) for d in new_dirs)
-    os.environ["APPROVED_DIRECTORIES"] = raw
+    set_saved_env(APPROVED_DIRECTORIES=raw)
     Config.APPROVED_DIRECTORIES = new_dirs
 
     # Mirror FileManager.__init__'s implicit-append logic so the live

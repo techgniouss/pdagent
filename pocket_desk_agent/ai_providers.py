@@ -255,7 +255,7 @@ def save_provider(
 
         # The user's own choice: no automatic look-up changes it.
         model_state.set_picked(f"{spec.prefix}_MODEL", model.strip() or None)
-    os.environ.update(env)
+    configure_module.set_saved_env(**env)
     Config.load()
 
     order = list(Config.AI_PROVIDER_ORDER)
@@ -373,7 +373,7 @@ def _save_bot_setting(key: str, value: str, *env: str) -> None:
         cfg["bot"] = {}
     cfg["bot"][key] = value
     configure_module.write_config_file(cfg_path, cfg)
-    os.environ.update({name: value for name in env})
+    configure_module.set_saved_env(**{name: value for name in env})
     Config.load()
 
 

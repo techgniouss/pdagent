@@ -124,7 +124,7 @@ def _save_feature(key: str, env_name: str, value: str) -> None:
         parser["features"] = {}
     parser["features"][key] = value
     configure.write_config_file(path, parser)
-    os.environ[env_name] = value
+    configure.set_saved_env(**{env_name: value})
     Config.load()
 
 

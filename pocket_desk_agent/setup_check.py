@@ -133,7 +133,7 @@ def _check_packages(report: Report, state: dict[str, Any], version: str) -> None
 # ── Saved AI models that no longer exist ────────────────────────────────
 _MODEL_SETTINGS = {
     # Config setting: (name for the user, key in the config file, where to change it)
-    "GEMINI_MODEL": ("Gemini", "gemini_model", "pdagent configure on the PC"),
+    "GEMINI_MODEL": ("Gemini", "gemini_model", "/aimodel gemini model <name>"),
     "NVIDIA_MODEL": ("NVIDIA", "nvidia_model", "/aimodel nvidia"),
     "OPENAI_MODEL": ("OpenAI", "openai_model", "/aimodel openai"),
     "ANTHROPIC_MODEL": ("Claude", "anthropic_model", "/aimodel claude"),

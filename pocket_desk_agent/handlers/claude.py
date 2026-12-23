@@ -35,7 +35,12 @@ def _load_win_deps():
     gw = _gw
     ImageGrab = _ig
 
-from pocket_desk_agent.window_utils import NON_APP_TITLE_MARKERS, bring_window_to_front, window_is_from
+from pocket_desk_agent.window_utils import (
+    WEB_APP_BROWSERS,
+    bring_window_to_front,
+    title_looks_like_browser_or_terminal,
+    window_is_from,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -165,12 +170,8 @@ async def openclaude_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 # Windows whose title merely *contains* "Claude" but which are not the Claude
-# desktop app: browsers, IDEs, and the terminal the bot itself opens for
-# /claudecli. Typing a prompt into any of these would send keystrokes to the
-# wrong application.
-_NON_CLAUDE_TITLE_MARKERS = NON_APP_TITLE_MARKERS + ("visual studio code",)
-
-
+# desktop app (browsers, IDEs, the terminal the bot itself opens for /claudecli)
+# are left out: a prompt typed into one would go to the wrong application.
 def pick_claude_window_title(titles) -> str | None:
     """Choose the Claude desktop window title from all open window titles.
 
@@ -182,7 +183,7 @@ def pick_claude_window_title(titles) -> str | None:
         title for title in titles
         # "Claude", "Claude (Beta)", "Claude - a chat", but not "CLAUDE.md - Notepad".
         if title and re.match(r"claude(?![\w.])", title.strip(), re.IGNORECASE)
-        and not any(marker in title.lower() for marker in _NON_CLAUDE_TITLE_MARKERS)
+        and not title_looks_like_browser_or_terminal(title) and "visual studio code" not in title.lower()
     ]
     for title in candidates:
         if title.strip() == "Claude":
@@ -203,7 +204,7 @@ def find_claude_window():
             # getWindowsWithTitle matches by substring, so re-check equality.
             matching = [
                 w for w in gw.getWindowsWithTitle(chosen_title)
-                if w.title == chosen_title and window_is_from(w, "claude")
+                if w.title == chosen_title and window_is_from(w, "claude", *WEB_APP_BROWSERS)
             ]
             if matching:
                 window = matching[0]

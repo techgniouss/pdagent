@@ -43,12 +43,20 @@ def which(name: str) -> Optional[str]:
     return shutil.which(name)
 
 
-def secret_names() -> set[str]:
-    """The environment variables that hold the bot's own keys."""
-    from pocket_desk_agent.configure import _INI_ENV_MAP
+def secret_names(from_bot_files: bool = False) -> set[str]:
+    """The environment variables that hold the bot's keys.
 
-    secret = {env for (ftype, _section, _key), env in _INI_ENV_MAP.items() if ftype == "credentials"}
-    return secret | {
+    ``from_bot_files`` is for the coding agents: a key such as GOOGLE_API_KEY
+    then counts only when the bot read it from its own files. One that the user
+    set in Windows is for their projects too, and the agent gets it as it would
+    in any terminal.
+    """
+    from pocket_desk_agent.configure import _INI_ENV_MAP, env_from_files
+
+    keys = {env for (ftype, _section, _key), env in _INI_ENV_MAP.items() if ftype == "credentials"}
+    if from_bot_files:
+        keys = keys & env_from_files() | {name for name in keys if name.startswith("PDAGENT_")}
+    return keys | {
         "TELEGRAM_BOT_TOKEN", "PDAGENT_OPENAI_API_KEY", "PDAGENT_ANTHROPIC_API_KEY", "PDAGENT_OPENROUTER_API_KEY",
     }
 
@@ -73,14 +81,14 @@ async def end_process(process: "asyncio.subprocess.Process", timeout: float = 5.
             process.kill()
 
 
-def child_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
+def child_env(extra: Optional[dict[str, str]] = None, *, coding_agent: bool = False) -> dict[str, str]:
     """The environment for a program the bot starts, without the bot's own secrets.
 
     The bot loads its keys (Telegram token, AI keys, Dropbox, smart plug…) into
     its own environment; another program has no reason to see them. Only the
     ones a run needs are added back through ``extra``.
     """
-    secret = secret_names()
+    secret = secret_names(from_bot_files=coding_agent)
     env = {name: value for name, value in os.environ.items() if name not in secret}
     env.update(extra or {})
     return env

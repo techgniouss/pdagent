@@ -76,7 +76,7 @@ class StdioJsonRpc:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=_STREAM_LIMIT,
-            env=tools.child_env(),  # without the bot's own keys
+            env=tools.child_env(coding_agent=True),  # without the bot's own keys
             **kwargs,
         )
         self._reader = asyncio.create_task(self._read_loop())

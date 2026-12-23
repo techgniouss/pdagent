@@ -437,8 +437,6 @@ async def setnvidiakey_command(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         return
 
-    import os
-
     from pocket_desk_agent import configure as configure_module
     from pocket_desk_agent.config import Config
 
@@ -450,7 +448,7 @@ async def setnvidiakey_command(update: Update, context: ContextTypes.DEFAULT_TYP
     cred_parser["default"]["nvidia_api_key"] = key
     configure_module.write_credentials(cred_path, cred_parser)
 
-    os.environ["NVIDIA_API_KEY"] = key
+    configure_module.set_saved_env(NVIDIA_API_KEY=key)
     Config.load()
 
     await update.message.reply_text(

@@ -412,15 +412,23 @@ def _look_for(provider: str, setting: str, offers: list[Offer]) -> bool:
             _change(lambda state, name=offer.name: state["failed"].update({name: time.time()}))
             continue
         _change(lambda state, name=offer.name: state["latest"].update({setting: name}))
+        cost = " On a paid plan it can cost more." if _may_cost_more(provider) else ""
         what = "looks at pictures with" if setting == "NVIDIA_VISION_MODEL" else "uses"
         _tell(
             f"🔄 {LABELS[provider]} now {what} {offer.name}, the newest of its kind (it was {current}). "
-            f"I tested it first. To go back: /aimodel {provider} model {current}"
+            f"I tested it first.{cost} To go back: /aimodel {provider} model {current}"
             if setting != "NVIDIA_VISION_MODEL" else
             f"🔄 {LABELS[provider]} now {what} {offer.name}, the newest of its kind (it was {current}). I tested it first."
         )
         break
     return True
+
+
+def _may_cost_more(provider: str) -> bool:
+    """Whether messages are paid for one by one, at a price the list doesn't give."""
+    if provider == "gemini":
+        return Config.GEMINI_AUTH_MODE == AUTH_MODE_APIKEY
+    return provider in ("openai", "anthropic")
 
 
 def look_at_all(force: bool = False) -> None:

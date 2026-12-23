@@ -107,7 +107,7 @@ def _env_bool(name: str, default: bool, legacy: str = "") -> bool:
     value = (os.getenv(name) or (os.getenv(legacy) if legacy else "") or "").strip().lower()
     if value in ("true", "1", "yes", "y", "on"):
         return True
-    if value in ("false", "0", "no", "n", "off"):
+    if value in ("false", "0", "no", "n", "off", "none", "never", "disable", "disabled"):
         return False
     return default
 

@@ -338,8 +338,7 @@ async def aiprovider_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     configure_module.write_config_file(cfg_path, cfg_parser)
 
-    import os
-    os.environ["AI_PROVIDER_ORDER"] = ",".join(new_order)
+    configure_module.set_saved_env(AI_PROVIDER_ORDER=",".join(new_order))
     Config.load()
 
     await update.message.reply_text(f"✅ AI provider order updated — now: {', '.join(new_order)}")
