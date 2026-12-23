@@ -24,6 +24,13 @@ _NO_PROVIDER_MESSAGE = (
 )
 
 
+def _model_news() -> str:
+    """A line for each model that was swapped while this message was answered."""
+    from pocket_desk_agent.model_lookup import take_notices
+
+    return "".join(f"{text}\n\n" for text in take_notices())
+
+
 def _all_failed(failures: list[tuple[str, str]]) -> str:
     """One message for providers that all failed; each says its own reason."""
     if len(failures) == 1:
@@ -124,7 +131,7 @@ class AIRouter:
                 self.gemini.commit_session(user_id, history)
 
             if not result.is_retryable_error:
-                return self._prefix_if_fallback(providers[0], provider, used_fallback), result
+                return _model_news() + self._prefix_if_fallback(providers[0], provider, used_fallback), result
 
             logger.warning(
                 "AIRouter.send_message: provider '%s' failed retryably for user %d: %s",
@@ -162,7 +169,7 @@ class AIRouter:
                 self.gemini.commit_session(user_id, history)
 
             if not result.is_retryable_error:
-                return self._prefix_if_fallback(providers[0], provider, used_fallback) + result.text
+                return _model_news() + self._prefix_if_fallback(providers[0], provider, used_fallback) + result.text
 
             logger.warning(
                 "AIRouter.send_message_with_image: provider '%s' failed retryably for user %d: %s",

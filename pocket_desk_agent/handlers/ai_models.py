@@ -5,6 +5,8 @@
 * ``/aimodel openai <key> [model]`` (also ``openrouter``, ``claude``, ``nvidia``)
 * ``/aimodel local <address> [model] [key]`` for Ollama, LM Studio and the like
 * ``/aimodel <provider> model <name>``, ``models``, ``test``, ``first``, ``off``
+* ``/aimodel <provider> model auto`` lets the bot pick the model again
+* ``/aimodel auto on|off|now``: move to each provider's newest model by itself
 * ``/aimodel signin claudecode|codex|openrouter``: sign in from the phone
 
 Every step also has a button. A message that carries a key or a sign-in code
@@ -45,6 +47,8 @@ USAGE = (
     "/aimodel nvidia <key> [model]\n"
     "/aimodel local <address> [model] [key]   e.g. /aimodel local ollama qwen3.8:27b\n"
     "/aimodel <provider> model <name> | models | test | first | off\n"
+    "/aimodel <provider> model auto   the bot picks the newest one\n"
+    "/aimodel auto on | off | now   newest models by itself\n"
     "/aimodel signin claudecode | codex | openrouter\n\n"
     "Gemini signs in with /login. /aiprovider sets the order they're tried in. "
     "Or just send /aimodel and use the buttons."
@@ -63,6 +67,14 @@ def looks_like_secret(text: str) -> bool:
     return bool(text) and bool(_SECRET_RE.match(text))
 
 
+def _picked_for_you(provider: str) -> str:
+    from pocket_desk_agent import model_lookup
+
+    if provider == "local":
+        return ""
+    return " (kept newest for you)" if model_lookup.is_automatic(providers.model_setting(provider)) else ""
+
+
 def _status_line(provider: str) -> str:
     spec = providers.PROVIDERS[provider]
     current = providers.settings(provider)
@@ -72,16 +84,22 @@ def _status_line(provider: str) -> str:
     if provider == "local":
         detail = f"{current['model']} at {current['base_url']}" if ok else "not set"
     else:
-        detail = current["model"] if ok else "no key"
+        detail = current["model"] + _picked_for_you(provider) if ok else "no key"
     return f"{'✅' if ok else '➖'} {spec.label}: {detail}{where}"
 
 
 def overview_text() -> str:
-    lines = ["AI providers (tried in this order: " + ", ".join(Config.AI_PROVIDER_ORDER) + ")\n", "🔑 Gemini: sign in with /login"]
+    lines = ["AI providers (tried in this order: " + ", ".join(Config.AI_PROVIDER_ORDER) + ")\n", 
+             f"🔑 Gemini: sign in with /login. Model: {Config.GEMINI_MODEL}{_picked_for_you('gemini')}"]
     lines += [_status_line(p) for p in providers.PROVIDERS]
     lines.append(
         "\nYour Claude or ChatGPT plan: sign in to Claude Code or Codex below, then use /claudecode or /codex. "
         "Claude and OpenAI only allow their plans in their own apps, so the bot's chat uses an API key for them."
+    )
+    lines.append(
+        "\nNewest models: on. Once a day I look for a newer version of each model, test it, and move to it. "
+        "A model you picked yourself stays." if Config.AI_AUTO_MODELS else
+        "\nNewest models: off. I keep the models set here."
     )
     lines.append("\nPick one to set it up, test it or move it first.")
     return "\n".join(lines)
@@ -101,6 +119,11 @@ def overview_markup() -> InlineKeyboardMarkup:
         InlineKeyboardButton("⚫ Sign in: ChatGPT plan", callback_data=f"{AIM_PREFIX}:sub:codex"),
     ])
     rows.append([InlineKeyboardButton("⬆️ Try Gemini first", callback_data=f"{AIM_PREFIX}:gemini:first")])
+    on = Config.AI_AUTO_MODELS
+    rows.append([InlineKeyboardButton(
+        f"🔄 Newest models: turn {'off' if on else 'on'}", callback_data=f"{AIM_PREFIX}:auto:{'off' if on else 'on'}")])
+    if on:
+        rows[-1].append(InlineKeyboardButton("🔎 Look now", callback_data=f"{AIM_PREFIX}:auto:now"))
     return InlineKeyboardMarkup(rows)
 
 
@@ -119,7 +142,8 @@ def provider_text(provider: str) -> str:
         how = f"Tap Paste API key, or send: /aimodel {provider} <API key> [model]\nGet a key at {spec.key_url}"
         if provider == "openrouter":
             how += "\nOr tap Sign in with OpenRouter: it makes a key for this bot from your phone."
-    return f"{_status_line(provider)}\n\n{how}\n\nModel now: {current['model'] or '(not set)'}"
+    model = f"Model now: {current['model'] or '(not set)'}{_picked_for_you(provider) if current['model'] else ''}"
+    return f"{_status_line(provider)}\n\n{how}\n\n{model}"
 
 
 def provider_markup(provider: str) -> InlineKeyboardMarkup:
@@ -135,6 +159,8 @@ def provider_markup(provider: str) -> InlineKeyboardMarkup:
          InlineKeyboardButton("🧪 Test", callback_data=f"{AIM_PREFIX}:{provider}:test")],
         [InlineKeyboardButton("⬆️ Try it first", callback_data=f"{AIM_PREFIX}:{provider}:first"),
          InlineKeyboardButton("⏹ Turn off", callback_data=f"{AIM_PREFIX}:{provider}:off")],
+        *([] if provider == "local" or _picked_for_you(provider) or not Config.AI_AUTO_MODELS else [
+            [InlineKeyboardButton("🔄 Let the bot pick the newest", callback_data=f"{AIM_PREFIX}:{provider}:newest")]]),
         [InlineKeyboardButton("⬅️ All providers", callback_data=f"{AIM_PREFIX}:all")],
     ]
     return InlineKeyboardMarkup(buttons)
@@ -184,6 +210,32 @@ async def _models_markup(user_id: int, provider: str) -> tuple[str, Optional[Inl
     return f"Models on {providers.PROVIDERS[provider].label}:{more}", InlineKeyboardMarkup(rows)
 
 
+async def look_for_newer(provider: Optional[str] = None) -> str:
+    """Look for newer models now, and say what came of it."""
+    from pocket_desk_agent import model_lookup
+
+    if provider is None:
+        await asyncio.to_thread(model_lookup.look_at_all, True)
+    else:
+        await asyncio.to_thread(model_lookup.look, provider)
+    news = model_lookup.take_notices()
+    if news:
+        return "\n\n".join(news)
+    lines = [
+        f"• {label}: {getattr(Config, providers.model_setting(name))}"
+        for name, label in model_lookup.LABELS.items()
+        if (name == provider or provider is None) and model_lookup.is_set_up(name)
+    ]
+    if not lines:
+        return "No AI provider with a list of models is set up yet. /aimodel shows them all."
+    return "✅ Nothing newer to move to right now. In use:\n" + "\n".join(lines)
+
+
+def _look_beside(message, provider: Optional[str] = None) -> None:
+    """The look-up asks each provider, so it runs beside the bot's other work."""
+    reply_later(message, look_for_newer(provider))
+
+
 def _move_first(provider: str) -> list[str]:
     order = [provider] + [p for p in Config.AI_PROVIDER_ORDER if p != provider]
     return providers.set_order(order)
@@ -199,7 +251,13 @@ async def aimodel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if args[0].lower() in {"signin", "login"}:
         await _signin_command(update, context, args[1:])
         return
+    if args[0].lower() == "auto" and len(args) == 2 and args[1].lower() in {"on", "off", "now"}:
+        await _auto(update.message, args[1].lower())
+        return
     provider = providers.resolve(args[0])
+    if provider == "gemini" and len(args) == 3 and args[1].lower() == "model":
+        await _set_model(update.message, provider, args[2])
+        return
     if provider is None or provider == "gemini":
         await update.message.reply_text("Gemini signs in with /login.\n\n" + USAGE if provider == "gemini" else USAGE)
         return
@@ -212,8 +270,7 @@ async def aimodel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await update.message.reply_text(provider_text(provider), reply_markup=provider_markup(provider))
         return
     if sub == "model" and len(rest) == 2:
-        providers.save_provider(provider, model=rest[1])
-        await update.message.reply_text(f"✅ {spec.label} will use {rest[1]}. /aimodel {provider} test checks it.")
+        await _set_model(update.message, provider, rest[1])
         return
     if sub == "models" and len(rest) == 1:
         text, markup = await _models_markup(user_id, provider)
@@ -265,6 +322,40 @@ async def aimodel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         order = providers.save_provider(provider, api_key=key, model=model)
         text = f"✅ {spec.label} key saved (model {providers.settings(provider)['model']}).\nOrder: {', '.join(order)}"
     await update.message.reply_text(text + f"\n\nTest it: /aimodel {provider} test. Move it first: /aimodel {provider} first")
+
+
+async def _set_model(message, provider: str, name: str) -> None:
+    label = "Gemini" if provider == "gemini" else providers.PROVIDERS[provider].label
+    if name.lower() != "auto":
+        providers.set_model(provider, name)
+        check = "" if provider == "gemini" else f" /aimodel {provider} test checks it."
+        await message.reply_text(f"✅ {label} will use {name}.{check}")
+        return
+    if provider == "local":
+        await message.reply_text("Your own server has no newest model to follow. Name one: /aimodel local model <name>")
+        return
+    model = providers.set_model(provider, None)
+    if not Config.AI_AUTO_MODELS:
+        await message.reply_text(f"✅ {label} uses {model}. Newest models are off; /aimodel auto on turns them on.")
+        return
+    await message.reply_text(f"✅ I pick {label}'s model from now on. It's {model}; looking for a newer one…")
+    _look_beside(message, provider)
+
+
+async def _auto(message, action: str) -> None:
+    if action == "now":
+        if not Config.AI_AUTO_MODELS:
+            await message.reply_text("Newest models are off. /aimodel auto on turns them on.")
+            return
+        await message.reply_text("🔎 Asking your AI providers for their models…")
+        _look_beside(message)
+        return
+    providers.set_auto_models(action == "on")
+    if action == "on":
+        await message.reply_text("✅ I'll move to the newest suitable models by myself. Looking now…")
+        _look_beside(message)
+    else:
+        await message.reply_text("✅ Newest models are off. I use the models from your settings, and only replace one that was turned off.")
 
 
 # ── Sign-ins from the phone ─────────────────────────────────────────────
@@ -415,6 +506,11 @@ async def handle_aimodel_callback(update: Update, context: ContextTypes.DEFAULT_
     if parts[1] == "all":
         await query.edit_message_text(overview_text(), reply_markup=overview_markup())
         return True
+    if parts[1] == "auto" and len(parts) == 3 and parts[2] in ("on", "off", "now"):
+        await _auto(query.message, parts[2])
+        if parts[2] != "now":
+            await query.edit_message_text(overview_text(), reply_markup=overview_markup())
+        return True
     if parts[1] == "gemini" and parts[2:] == ["first"]:
         order = _move_first("gemini")
         await query.edit_message_text(overview_text(), reply_markup=overview_markup())
@@ -467,6 +563,8 @@ async def handle_aimodel_callback(update: Update, context: ContextTypes.DEFAULT_
     elif action == "signin" and provider == "openrouter":
         text, markup = await start_openrouter_signin(user_id)
         await query.message.reply_text(text, reply_markup=markup)
+    elif action == "newest":
+        await _set_model(query.message, provider, "auto")
     elif action == "test":
         await query.message.reply_text(await test_provider(provider))
     elif action == "first":

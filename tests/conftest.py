@@ -30,3 +30,21 @@ def _fresh_provider_limits():
     gemini_client._gemini_limiter.__init__(1000)
     nvidia_client._nvidia_limiter.__init__(nvidia_client.NVIDIA_REQUESTS_PER_MINUTE)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_saved_model_choices(monkeypatch):
+    """A model one test picked or looked up must not be in use in the next one."""
+    from pocket_desk_agent import model_lookup
+    from pocket_desk_agent.app_paths import app_path
+
+    path = app_path("models.json")
+    path.unlink(missing_ok=True)
+    model_lookup._recover_tried.clear()
+    model_lookup.take_notices()
+    # No test asks a real provider; test_model_lookup.py puts its own answers in.
+    monkeypatch.setattr(model_lookup, "_get", lambda *args, **kwargs: (None, "no network in tests"))
+    yield
+    if path.exists():
+        path.unlink(missing_ok=True)
+        model_lookup._apply()

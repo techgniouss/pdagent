@@ -152,7 +152,21 @@ class NvidiaClient:
         )
 
     def _call_raw(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """One chat request. ``rate_limited`` is set when the provider's limit stopped it.
+        """One chat request; when its model stopped working, the answer of another one."""
+        data = self._request(payload)
+        if data.get("error") and not data.get("rate_limited"):
+            from pocket_desk_agent import model_lookup
+
+            other = model_lookup.step_back(
+                self.provider, str(payload.get("model") or ""), data["error"],
+                lambda name: self._request({**payload, "model": name}),
+            )
+            if other is not None:
+                return other
+        return data
+
+    def _request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """One chat request to the model it names. ``rate_limited`` is set when the provider's limit stopped it.
 
         Models differ in the settings they take (newer OpenAI ones refuse
         ``max_tokens`` and ``temperature``). When a model refuses a setting,
@@ -620,7 +634,7 @@ class AnthropicClient(OpenAICompatibleClient):
             "accept": "application/json",
         }
 
-    def _call_raw(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _request(self, payload: dict[str, Any]) -> dict[str, Any]:
         url = f"{self._base_url().rstrip('/')}/messages"
         body = openai_to_anthropic(payload)
         # Newer Claude models think before they answer, and that counts toward

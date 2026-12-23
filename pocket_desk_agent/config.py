@@ -14,6 +14,7 @@ from typing import Mapping
 
 from dotenv import dotenv_values, load_dotenv
 
+from pocket_desk_agent import model_state
 from pocket_desk_agent.constants import (
     DEFAULT_ANTHROPIC_MODEL,
     DEFAULT_GEMINI_MODEL,
@@ -173,6 +174,10 @@ class Config:
     ALLOW_GROUP_CHATS: bool = False
     GOOGLE_API_KEY: str = ""
     GEMINI_MODEL: str = DEFAULT_GEMINI_MODEL
+    # Move to a provider's newest suitable model by itself (see model_lookup).
+    AI_AUTO_MODELS: bool = True
+    # {setting: model} as configured, before model_state's choices are applied.
+    CONFIGURED_MODELS: dict[str, str] = {}
     GOOGLE_OAUTH_ENABLED: bool = True
     GEMINI_AUTH_MODE: str = "antigravity"
     MAX_TOKENS_PER_REQUEST: int = 8000
@@ -299,6 +304,11 @@ class Config:
                 f"{prefix}_MODEL",
             ))
             setattr(cls, f"{prefix}_BASE_URL", os.getenv(f"PDAGENT_{prefix}_BASE_URL", "").strip() or default_url)
+        cls.AI_AUTO_MODELS = _env_bool("AI_AUTO_MODELS", True)
+        cls.CONFIGURED_MODELS = {name: getattr(cls, name) for name in model_state.DEFAULTS}
+        choices = model_state.read()
+        for name, configured in cls.CONFIGURED_MODELS.items():
+            setattr(cls, name, model_state.effective(name, configured, cls.AI_AUTO_MODELS, choices))
         cls.AI_PROVIDER_ORDER = _parse_provider_order(
             os.getenv("AI_PROVIDER_ORDER", ",".join(_DEFAULT_AI_PROVIDER_ORDER))
         )

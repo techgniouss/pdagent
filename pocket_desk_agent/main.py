@@ -259,6 +259,18 @@ async def post_init(application: Application):
     except Exception as exc:
         logger.warning("[post_init] setup check not started: %s", exc)
 
+    # ── Newest AI models (asked for once a day, beside the bot) ─────────────
+    from pocket_desk_agent.model_lookup import model_lookup_loop
+
+    async def _tell_users(text: str) -> None:
+        for user_id in Config.AUTHORIZED_USER_IDS:
+            try:
+                await application.bot.send_message(chat_id=user_id, text=text)
+            except Exception as exc:
+                logger.warning("[models] could not tell user %s: %s", user_id, exc)
+
+    spawn_background_task(model_lookup_loop(_tell_users))
+
     # ── Update check (run in thread so the event loop is never blocked) ─────
     told_version = None
     try:

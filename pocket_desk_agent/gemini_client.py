@@ -204,6 +204,15 @@ def _candidate_model_names(requested_model: str) -> list[str]:
     return candidates
 
 
+def _same_model(one: str, other: str) -> bool:
+    """Whether two names are one model, apart from the backend's prefix and thinking level."""
+    def plain(name: str) -> str:
+        name = re.sub(r"^antigravity-", "", name.strip().lower())
+        return re.sub(r"-(minimal|low|medium|high)$", "", name)
+
+    return plain(one) == plain(other)
+
+
 def _is_model_not_found_error(response_data: dict) -> bool:
     """Return True when the backend rejected the requested model lookup.
 
@@ -585,7 +594,6 @@ class GeminiClient:
     """Telegram bot Gemini client with Tool support."""
 
     def __init__(self):
-        self.model = Config.GEMINI_MODEL
         self.sessions: Dict[int, list] = {}
         self._working_model_cache: Dict[str, str] = {}
         self._auth_mode = Config.GEMINI_AUTH_MODE
@@ -625,6 +633,15 @@ class GeminiClient:
                     "starting unauthenticated. Use /login to reconnect.",
                     type(exc).__name__, exc,
                 )
+
+    @property
+    def model(self) -> str:
+        """The model in use now; ``model_lookup`` can change it while the bot runs."""
+        return getattr(self, "_fixed_model", None) or Config.GEMINI_MODEL
+
+    @model.setter
+    def model(self, name: str) -> None:
+        self._fixed_model = name
 
     def _resolve_auth_context(
         self,
@@ -840,23 +857,25 @@ class GeminiClient:
         build_request: Callable[[str], Tuple[dict, ResolvedModel]],
     ) -> dict:
         """Send a request, retrying when the backend rejects the selected model."""
+        from pocket_desk_agent import model_lookup
+
+        wanted = self.model
+        first_gone = False
+
+        async def ask(name: str) -> tuple[dict, ResolvedModel]:
+            wrapped, resolved = build_request(name)
+            attempted_actual_models.add(resolved.actual_model)
+            answer = await loop.run_in_executor(
+                None, self._call_api_raw, auth_mode, token, project, wrapped, resolved)
+            return answer, resolved
+
         last_response = {"error": "Failed to connect: no model candidates available"}
         attempted_actual_models: set[str] = set()
 
         for requested_model in self._get_request_model_candidates():
-            wrapped, resolved = build_request(requested_model)
-            if resolved.actual_model in attempted_actual_models:
+            if resolve_model(requested_model).actual_model in attempted_actual_models:
                 continue
-            attempted_actual_models.add(resolved.actual_model)
-            response_data = await loop.run_in_executor(
-                None,
-                self._call_api_raw,
-                auth_mode,
-                token,
-                project,
-                wrapped,
-                resolved,
-            )
+            response_data, resolved = await ask(requested_model)
 
             if _is_model_not_found_error(response_data):
                 logger.warning(
@@ -865,10 +884,21 @@ class GeminiClient:
                     resolved.actual_model,
                 )
                 last_response = response_data
+                first_gone = first_gone or requested_model == wanted
                 continue
 
             if not response_data.get("error"):
-                self._working_model_cache[self.model] = requested_model
+                self._working_model_cache[wanted] = requested_model
+                if first_gone and wanted == Config.GEMINI_MODEL and not _same_model(requested_model, wanted):
+                    model_lookup.note_replaced("gemini", "GEMINI_MODEL", wanted, requested_model)
+            elif requested_model == wanted and not _is_auth_error(response_data["error"], auth_mode):
+                # Perhaps only the newer model the bot moved to refuses this.
+                before = model_lookup.model_before("GEMINI_MODEL", wanted, response_data["error"])
+                if before:
+                    answer, _ = await ask(before)
+                    if not answer.get("error"):
+                        model_lookup.drop_newer("gemini", "GEMINI_MODEL", wanted, before)
+                        return answer
             return response_data
 
         return last_response

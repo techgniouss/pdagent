@@ -250,6 +250,11 @@ def save_provider(
         cred["default"][f"{spec.ini_prefix}_api_key"] = api_key.strip()
         configure_module.write_credentials(cred_path, cred)
         env[f"{spec.env}_API_KEY"] = api_key.strip()
+    if model is not None and provider != "local":
+        from pocket_desk_agent import model_state
+
+        # The user's own choice: no automatic look-up changes it.
+        model_state.set_picked(f"{spec.prefix}_MODEL", model.strip() or None)
     os.environ.update(env)
     Config.load()
 
@@ -350,6 +355,14 @@ def remove_provider(provider: str) -> list[str]:
 
 
 def set_order(order: list[str]) -> list[str]:
+    from pocket_desk_agent.config import Config
+
+    _save_bot_setting("ai_provider_order", ",".join(order), "AI_PROVIDER_ORDER")
+    return list(Config.AI_PROVIDER_ORDER)
+
+
+def _save_bot_setting(key: str, value: str, *env: str) -> None:
+    """Save one line of the config file's [bot] part and use it right away."""
     from pocket_desk_agent import configure as configure_module
     from pocket_desk_agent.config import Config
 
@@ -358,11 +371,39 @@ def set_order(order: list[str]) -> list[str]:
     cfg = configure_module.read_ini(cfg_path)
     if not cfg.has_section("bot"):
         cfg["bot"] = {}
-    cfg["bot"]["ai_provider_order"] = ",".join(order)
+    cfg["bot"][key] = value
     configure_module.write_config_file(cfg_path, cfg)
-    os.environ["AI_PROVIDER_ORDER"] = ",".join(order)
+    os.environ.update({name: value for name in env})
     Config.load()
-    return list(Config.AI_PROVIDER_ORDER)
+
+
+def set_auto_models(on: bool) -> None:
+    """Whether the bot moves to a provider's newest suitable model by itself."""
+    _save_bot_setting("ai_auto_models", "true" if on else "false", "AI_AUTO_MODELS")
+
+
+def model_setting(provider: str) -> str:
+    return "GEMINI_MODEL" if provider == "gemini" else f"{PROVIDERS[provider].prefix}_MODEL"
+
+
+def set_model(provider: str, model: Optional[str]) -> str:
+    """Use ``model`` for a provider, or with None the one the bot picks. Returns the model in use."""
+    from pocket_desk_agent import model_state
+    from pocket_desk_agent.config import Config
+
+    setting = model_setting(provider)
+    name = model.strip() if model else model_state.DEFAULTS[setting]
+    if provider == "gemini":
+        # An older name for the same setting wins when it's there.
+        env = ["GEMINI_MODEL"] + (["ANTIGRAVITY_MODEL"] if os.getenv("ANTIGRAVITY_MODEL") else [])
+        model_state.set_picked(setting, name)
+        _save_bot_setting("gemini_model", name, *env)
+    else:
+        save_provider(provider, model=name, add_to_order=False)
+    if not model:
+        model_state.set_picked(setting, None)
+        Config.load()
+    return str(getattr(Config, setting))
 
 
 

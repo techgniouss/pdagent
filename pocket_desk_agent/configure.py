@@ -107,6 +107,7 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("config", "bot", "google_oauth_enabled"):  "GOOGLE_OAUTH_ENABLED",
     ("config", "bot", "gemini_auth_mode"):       "GEMINI_AUTH_MODE",
     ("config", "bot", "gemini_model"):          "GEMINI_MODEL",
+    ("config", "bot", "ai_auto_models"):        "AI_AUTO_MODELS",
     ("config", "bot", "nvidia_model"):          "NVIDIA_MODEL",
     ("config", "bot", "nvidia_vision_model"):   "NVIDIA_VISION_MODEL",
     ("config", "bot", "nvidia_base_url"):       "NVIDIA_BASE_URL",
