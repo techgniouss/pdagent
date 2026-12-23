@@ -8,7 +8,7 @@ import logging
 import platform
 import re
 import time
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
@@ -1294,6 +1294,36 @@ _ANSWERED = "answered"
 _PERMISSION_FIND_LIMIT = 50
 
 
+def _buttons_called(elements: list, label: str) -> list:
+    """The buttons named ``label``, or ``label`` and more words, except the ones never to click."""
+    wanted = label.strip().lower()
+    names = [(element, element.name.strip().lower()) for element in elements]
+    return [
+        element for element, name in names
+        if (name == wanted or name.startswith(wanted + " ")) and not name.startswith(_NEVER_CLICK_PREFIXES)
+    ]
+
+
+def _all_buttons(app: str, labels: list[str]) -> list:
+    """Every button in ``app``, in one look: in a long chat each look takes seconds.
+
+    Raises ``agent_desktop.SearchFailed`` when the window couldn't be read.
+    """
+    from pocket_desk_agent import agent_desktop
+
+    try:
+        return agent_desktop.find_elements(app, role="button", limit=0, strict=True)
+    except agent_desktop.SearchFailed as exc:
+        if exc.code != "TREE_TOO_LARGE":
+            raise
+    # Too many buttons for one answer. The name is matched as a part of a name
+    # ("Run" also finds "Rerun"), so the limit leaves room for those.
+    return [
+        element for label in labels
+        for element in agent_desktop.find_elements(app, role="button", name=label, limit=_PERMISSION_FIND_LIMIT, strict=True)
+    ]
+
+
 def _permission_click_via_agent_desktop(target: str, labels: list[str]) -> Optional[str]:
     """Click one approval button through agent-desktop.
 
@@ -1306,20 +1336,11 @@ def _permission_click_via_agent_desktop(target: str, labels: list[str]) -> Optio
     app = _AGENT_DESKTOP_APP_NAMES.get(target)
     if not app or not agent_desktop.is_available():
         return None
-    candidates = {}
-    for label in labels:
-        wanted = label.strip().lower()
-        # agent-desktop's --name is a case-insensitive substring match, so
-        # "Run" also hits e.g. "Rerun" or a title containing "run"; a small
-        # limit could cut the real button off before the filter below sees it.
-        for element in agent_desktop.find_elements(
-            app, role="button", name=label, limit=_PERMISSION_FIND_LIMIT
-        ):
-            name = element.name.strip().lower()
-            if name.startswith(_NEVER_CLICK_PREFIXES):
-                continue
-            if name == wanted or name.startswith(wanted + " "):
-                candidates[element.ref] = element
+    try:
+        buttons = _all_buttons(app, labels)
+    except agent_desktop.SearchFailed:
+        return None
+    candidates = {element.ref: element for label in labels for element in _buttons_called(buttons, label)}
     if not candidates:
         return None
     if len(candidates) != 1:
@@ -1371,25 +1392,18 @@ _ask_mode_warned: set[str] = set()
 def _find_permission_buttons(target: str, labels: list[str]) -> tuple[list, list]:
     """(approve buttons, decline buttons) agent-desktop sees in the target app.
 
-    "Always allow" and the like are never returned as approve buttons.
+    "Always allow" and the like are never returned as approve buttons. Raises
+    ``agent_desktop.SearchFailed`` when the window couldn't be read.
     """
-    from pocket_desk_agent import agent_desktop
-
     app = _AGENT_DESKTOP_APP_NAMES.get(target)
-    approve: dict = {}
-    decline: dict = {}
     if not app:
         return [], []
-    for wanted_labels, found in ((labels, approve), (DECLINE_PERMISSION_LABELS, decline)):
-        for label in wanted_labels:
-            wanted = label.strip().lower()
-            for element in agent_desktop.find_elements(app, role="button", name=label, limit=_PERMISSION_FIND_LIMIT):
-                name = element.name.strip().lower()
-                if name.startswith(_NEVER_CLICK_PREFIXES):
-                    continue
-                if name == wanted or name.startswith(wanted + " "):
-                    found[element.ref] = element
-    return list(approve.values()), list(decline.values())
+    buttons = _all_buttons(app, [*labels, *DECLINE_PERMISSION_LABELS])
+
+    def called(wanted: list[str]) -> list:
+        return list({element.ref: element for label in wanted for element in _buttons_called(buttons, label)}.values())
+
+    return called(labels), called(list(DECLINE_PERMISSION_LABELS))
 
 
 _MORE_ALLOW_PREFIX = "more allow options"
@@ -1404,14 +1418,23 @@ def _find_more_allow_button(target: str):
     if not app:
         return None
     found = [
-        e for e in agent_desktop.find_elements(app, role="button", name="More allow options", limit=_PERMISSION_FIND_LIMIT)
+        e for e in agent_desktop.find_elements(
+            app, role="button", name="More allow options", limit=_PERMISSION_FIND_LIMIT, strict=True)
         if e.name.strip().lower().startswith(_MORE_ALLOW_PREFIX)
     ]
     return found[0] if len(found) == 1 else None
 
 
-def _click_allow_once_from_menu(target: str) -> str:
-    """Open "More allow options" and click "Allow once" in it, nothing else."""
+_PROMPT_CHANGED = "The prompt on the PC has changed since this message, so nothing was clicked."
+_MENU_WAIT_SECS = 20
+
+
+def _click_allow_once_from_menu(target: str, unchanged: Callable[[], bool]) -> str:
+    """Open "More allow options" and click "Allow once" in it, nothing else.
+
+    ``unchanged`` says whether the prompt is still the one the user answered; it
+    is asked last, as close to the click as it gets.
+    """
     import time as _time
 
     from pocket_desk_agent import agent_desktop
@@ -1420,10 +1443,13 @@ def _click_allow_once_from_menu(target: str) -> str:
     more = _find_more_allow_button(target)
     if more is None:
         return "The prompt has changed or closed on the PC, so nothing was clicked."
+    if not unchanged():
+        return _PROMPT_CHANGED
     ok, error = agent_desktop.click(more.ref)
     if not ok:
         return f"Couldn't open the allow options: {error}"
-    for _ in range(6):
+    end = _time.monotonic() + _MENU_WAIT_SECS
+    while _time.monotonic() < end:
         _time.sleep(0.25)
         matches = [
             e for e in agent_desktop.find_elements(app, name="Allow once", limit=_PERMISSION_FIND_LIMIT)
@@ -1438,7 +1464,7 @@ def _click_allow_once_from_menu(target: str) -> str:
     )
 
 
-def _click_permission_button(target: str, labels, exact_name: str) -> str:
+def _click_permission_button(target: str, labels, exact_name: str, unchanged: Callable[[], bool]) -> str:
     """Find the button named ``exact_name`` again and click it. Returns a result line."""
     from pocket_desk_agent import agent_desktop
 
@@ -1446,6 +1472,8 @@ def _click_permission_button(target: str, labels, exact_name: str) -> str:
     matches = [e for e in approve + decline if e.name.strip().lower() == exact_name.strip().lower()]
     if len(matches) != 1:
         return "The prompt has changed or closed on the PC, so nothing was clicked."
+    if not unchanged():
+        return _PROMPT_CHANGED
     ok, error = agent_desktop.click(matches[0].ref)
     return f"Clicked '{matches[0].name}' in {target.title()}." if ok else f"The click failed: {error}"
 
@@ -1467,12 +1495,21 @@ async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, la
             )
         return True, None
 
-    approve, decline = await asyncio.to_thread(_find_permission_buttons, target, labels)
+    app_name = _AGENT_DESKTOP_APP_NAMES.get(target, target)
     via_menu = False
-    if not approve and len(decline) == 1:
-        more = await asyncio.to_thread(_find_more_allow_button, target)
-        if more is not None:
-            approve, via_menu = [more], True
+    context_text = ""
+    try:
+        approve, decline = await asyncio.to_thread(_find_permission_buttons, target, labels)
+        if not approve and len(decline) == 1:
+            more = await asyncio.to_thread(_find_more_allow_button, target)
+            if more is not None:
+                approve, via_menu = [more], True
+        if len(approve) == 1:
+            context_text = await asyncio.to_thread(agent_desktop.last_text, app_name, max_chars=700, strict=True)
+    except agent_desktop.SearchFailed as exc:
+        # Not seen is not gone: what was asked before stays open until the next look.
+        logger.info("Permission watcher (ask) couldn't read %s: %s", target, exc.code or "no answer")
+        return True, None
     if not approve:
         previous = _asked_permission_prompts.pop(target, None)
         if previous and previous[1] != _ANSWERED:
@@ -1484,8 +1521,6 @@ async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, la
 
     approve_button = approve[0]
     decline_button = decline[0] if len(decline) == 1 else None
-    app_name = _AGENT_DESKTOP_APP_NAMES.get(target, target)
-    context_text = await asyncio.to_thread(agent_desktop.last_text, app_name, max_chars=700)
     signature = (approve_button.name, decline_button.name if decline_button else "", context_text[-300:])
     previous = _asked_permission_prompts.get(target)
     if previous and previous[0] == signature and (previous[1] == _ANSWERED or approvals.is_open(previous[1])):
@@ -1494,21 +1529,27 @@ async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, la
         # A different prompt is showing now: the old buttons must not click it.
         approvals.withdraw(previous[1], bot, "A newer prompt replaced this one, so nothing was clicked.")
 
-    async def still_same_prompt() -> bool:
-        now_text = await asyncio.to_thread(agent_desktop.last_text, app_name, max_chars=700)
-        return now_text[-300:] == signature[2]
+    def still_same_prompt() -> bool:
+        return agent_desktop.last_text(app_name, max_chars=700, strict=True)[-300:] == signature[2]
 
     async def on_choice(choice: str) -> str:
         # Don't ask again about this prompt, whatever the answer.
         _asked_permission_prompts[target] = (signature, _ANSWERED)
         if choice != approvals.APPROVE and decline_button is None:
             return "There's no Deny button to press, so nothing was clicked. The prompt is still open on the PC."
-        if not await still_same_prompt():
-            return "The prompt on the PC has changed since this message, so nothing was clicked."
-        if choice == approvals.APPROVE and via_menu:
-            return await asyncio.to_thread(_click_allow_once_from_menu, target)
         button = approve_button if choice == approvals.APPROVE else decline_button
-        return await asyncio.to_thread(_click_permission_button, target, labels, button.name)
+        try:
+            if choice == approvals.APPROVE and via_menu:
+                return await asyncio.to_thread(_click_allow_once_from_menu, target, still_same_prompt)
+            return await asyncio.to_thread(_click_permission_button, target, labels, button.name, still_same_prompt)
+        except agent_desktop.SearchFailed:
+            # Nothing was clicked yet, so the prompt may be asked about again.
+            if _asked_permission_prompts.get(target) == (signature, _ANSWERED):
+                del _asked_permission_prompts[target]
+            return (
+                f"I couldn't read the {app_name} window in time, so nothing was clicked. "
+                "While I'm watching it, I'll ask again if the prompt is still open."
+            )
 
     approve_label = "Allow once" if via_menu else approve_button.name
     options = [(approvals.APPROVE, f"✅ {approve_label}"[:40])]

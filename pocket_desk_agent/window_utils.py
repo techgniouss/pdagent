@@ -189,6 +189,26 @@ def window_process_name(handle: Optional[int]) -> str:
         return ""
 
 
+def window_program(window: object) -> str:
+    """The program a window belongs to ("claude" for claude.exe), or "" when it can't be told."""
+    return window_process_name(_window_handle(window))
+
+
+def is_console_window(window: object) -> bool:
+    """True for a classic console. Windows names the program running in it as its owner."""
+    handle = _window_handle(window)
+    if handle is None or platform.system() != "Windows":
+        return False
+    try:
+        from ctypes import wintypes
+
+        name = ctypes.create_unicode_buffer(64)
+        ctypes.windll.user32.GetClassNameW(wintypes.HWND(handle), name, 64)
+        return name.value == "ConsoleWindowClass"
+    except Exception:
+        return False
+
+
 def window_is_from(window: object, *programs: str) -> bool:
     """False when the window is known to belong to a program other than ``programs``.
 

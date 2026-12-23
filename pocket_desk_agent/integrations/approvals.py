@@ -27,12 +27,12 @@ import secrets
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Optional, Sequence
+from typing import Any, Awaitable, Callable, Optional, Sequence
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from pocket_desk_agent.async_utils import split_message
+from pocket_desk_agent.async_utils import spawn_background_task, split_message
 
 logger = logging.getLogger(__name__)
 
@@ -324,12 +324,19 @@ async def handle_approval_callback(update: Update, context: ContextTypes.DEFAULT
             pending.future.set_result(key)
         await _edit(context.bot, pending, f"You chose: {label}")
         return True
+    # Finding and pressing a button in a long chat can take half a minute, and
+    # the bot handles updates one at a time.
+    spawn_background_task(_act_on_choice(context.bot, pending, key, label))
+    return True
+
+
+async def _act_on_choice(bot: Any, pending: _Pending, key: str, label: str) -> None:
     result = ""
     if pending.on_choice is not None:
+        await _edit(bot, pending, f"You chose: {label}\n⏳ Doing it on the PC…")
         try:
             result = await pending.on_choice(key)
         except Exception as exc:
             logger.exception("Approval action failed")
             result = f"Could not do that: {exc}"
-    await _edit(context.bot, pending, f"You chose: {label}" + (f"\n{result}" if result else ""))
-    return True
+    await _edit(bot, pending, f"You chose: {label}" + (f"\n{result}" if result else ""))

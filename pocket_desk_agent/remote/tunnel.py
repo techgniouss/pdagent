@@ -183,8 +183,8 @@ def explain_output(lines: list[str]) -> str:
     if _is_limited(lines):
         return (
             "Cloudflare isn't giving your network another quick link right now, because it asked for many in a "
-            "short time (error 429). Wait about 10 minutes, then send /remote once. Each new try can make the wait "
-            "longer. A fixed address of your own doesn't have this limit: /remote setup."
+            "short time (error 429). That can last an hour or more. Wait, then send /remote once: each new try can "
+            "make the wait longer. A fixed address of your own doesn't have this limit: /remote setup."
         )
     # Not just "certificate": every start prints a harmless line about a
     # missing origin certificate.

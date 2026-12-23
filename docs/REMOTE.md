@@ -287,8 +287,8 @@ behind it. When one fails, the message names the step and what to do.
 - A fixed link of your own (above) doesn't have this wait.
 
 **"Cloudflare isn't giving your network another quick link" (error 429)**
-- Your network asked for many quick links in a short time. Wait about 10
-  minutes, then send `/remote` once.
+- Your network asked for many quick links in a short time. Cloudflare can
+  refuse new ones for an hour or more. Wait, then send `/remote` once.
 
 **URL never arrives, or the PC never connects to it**
 - Cloudflare's connection uses port 7844. The bot tries UDP first and then

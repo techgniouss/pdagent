@@ -60,15 +60,12 @@ def find_chat_box(spec: AppSpec):
     """The app's message box: a known name first, else the only text field."""
     from pocket_desk_agent import agent_desktop
 
-    wanted = {n.lower() for n in spec.box_names}
+    # One look for all of them: in a long chat each look takes seconds.
+    fields = agent_desktop.find_elements(spec.app, role="textfield", limit=0)
     for name in spec.box_names:
-        exact = [
-            f for f in agent_desktop.find_elements(spec.app, role="textfield", name=name, limit=5)
-            if f.name.strip().lower() in wanted
-        ]
+        exact = [f for f in fields if f.name.strip().lower() == name.lower()]
         if len(exact) == 1:
             return exact[0]
-    fields = agent_desktop.find_elements(spec.app, role="textfield", limit=3)
     return fields[0] if len(fields) == 1 else None
 
 
@@ -150,13 +147,14 @@ async def follow_reply(
         if stop is not None and stop.is_set():
             return shown, "interrupted"
         now_text = await asyncio.to_thread(agent_desktop.last_text, spec.app, max_chars=6000)
-        reply = new_text(before, now_text)
+        # An empty answer means the window couldn't be read just now, not that the reply is gone.
+        reply = new_text(before, now_text) if now_text else shown
         waiting_on_prompt = await check_prompts()
         if reply != shown:
             shown = reply
             last_change = clock()
             await on_text(reply)
-        elif waiting_on_prompt:
+        elif waiting_on_prompt or not now_text:
             last_change = clock()
         if shown and clock() - last_change >= quiet_secs:
             return shown, "completed"
