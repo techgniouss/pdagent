@@ -109,7 +109,8 @@ def test_a_bot_started_by_an_older_version_lets_go_of_its_log(tmp_path) -> None:
     """Older versions send the console into bot.log, which blocks its rotation on Windows."""
     log, console = tmp_path / "bot.log", tmp_path / "bot-console.log"
     code = (
-        "import sys, os, logging, logging.handlers\n"
+        "import sys, os, time, logging, logging.handlers\n"
+        "time.sleep(1)\n"  # the older bot ends first and lets go of its own handle
         "from pathlib import Path\n"
         "from pocket_desk_agent.bot_launch import release_log_file\n"
         f"log, console = Path({str(log)!r}), Path({str(console)!r})\n"
@@ -123,9 +124,9 @@ def test_a_bot_started_by_an_older_version_lets_go_of_its_log(tmp_path) -> None:
         "os.write(2, b'raw error')\n"
     )
     with open(log, "ab") as out:
-        done = subprocess.run([sys.executable, "-c", code], stdout=out, stderr=out, timeout=60,
-                              cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    assert done.returncode == 0, log.read_text() + console.read_text()
+        started = subprocess.Popen([sys.executable, "-c", code], stdout=out, stderr=out,
+                                   cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert started.wait(60) == 0, log.read_text() + console.read_text()
     assert (tmp_path / "bot.log.1").exists() and log.stat().st_size < 400
     assert "console text" in console.read_text() and "raw error" in console.read_text()
 

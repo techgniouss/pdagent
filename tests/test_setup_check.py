@@ -18,6 +18,9 @@ def _own_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(setup_check, "missing_requirements", lambda: [])
     monkeypatch.setattr(config_module, "REPLACED_MODELS", {})
     monkeypatch.setattr(Config, "APPROVED_DIRECTORIES", [tmp_path])
+    # The PC running the tests must not decide the result; tests that need Windows say so.
+    monkeypatch.setattr(setup_check.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(startup_manager.StartupManager, "is_supported", lambda self: False)
     return tmp_path
 
 
