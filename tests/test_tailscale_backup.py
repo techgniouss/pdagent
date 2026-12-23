@@ -214,6 +214,24 @@ def test_when_both_links_work_the_first_one_opened_stays(both, opened, stays) ->
     both.run(scenario)
 
 
+def test_cloudflares_link_keeps_its_address_when_tailscale_is_quicker(both, monkeypatch) -> None:
+    """The Tailscale link can be out before the wait for Cloudflare's gets its first turn."""
+    usual = asyncio.to_thread
+
+    async def at_once(work, *args, **kwargs):
+        return work(*args, **kwargs)
+
+    async def scenario(world):
+        monkeypatch.setattr(asyncio, "to_thread", at_once)
+        await remote.start_remote_session(7, 7, world.bot)
+        monkeypatch.setattr(asyncio, "to_thread", usual)
+        world.look = OPEN
+        await _until(lambda: world.bot.sent)
+        assert f"Open: {LINK}?t=" in world.bot.sent[0][0] and remote.get_for_user(7).base_url == LINK
+
+    both.run(scenario)
+
+
 def test_a_link_that_never_comes_leaves_the_tailscale_one_alone(both, monkeypatch) -> None:
     monkeypatch.setattr(remote, "_LINK_WAIT_SECS", 0.05)
 

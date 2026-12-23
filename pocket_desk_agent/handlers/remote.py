@@ -598,7 +598,7 @@ async def _start_remote_session(user_id: int, chat_id: int, bot) -> tuple[bool, 
                 session.waiting_url = url
                 session.waiting_since = time.time()
                 session.watchdog_task = asyncio.create_task(_idle_watchdog(session, bot))
-                session.link_task = asyncio.create_task(_wait_for_link(session, bot))
+                session.link_task = asyncio.create_task(_wait_for_link(session, bot, url))
                 logger.info("[remote] link for user %s isn't online yet; waiting for it", user_id)
                 return True, await _backup_or_wait(session, bot)
             if not check.ok:
@@ -837,11 +837,14 @@ async def _open_session(session: RemoteSession, url: str, bot, link_warning: str
     return "\n".join(lines)
 
 
-async def _wait_for_link(session: RemoteSession, bot) -> None:
-    """Keep the tunnel open until Cloudflare puts its address online, then send the link."""
+async def _wait_for_link(session: RemoteSession, bot, url: str) -> None:
+    """Keep the tunnel open until Cloudflare puts its address online, then send the link.
+
+    ``url`` is passed in, because the Tailscale link can be out, and
+    ``waiting_url`` cleared, before this task gets its first turn.
+    """
     from pocket_desk_agent.remote import health
 
-    url = session.waiting_url
     started = asked_twice = time.monotonic()
     fault_since: Optional[float] = None
 
