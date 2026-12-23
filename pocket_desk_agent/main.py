@@ -53,7 +53,8 @@ LOG_FILE = app_path("bot.log")
 # keeps Windows from rotating the log.
 _was_log_file = release_log_file(LOG_FILE, app_path(CONSOLE_LOG))
 
-_has_console = sys.stderr is not None and os.getenv(BACKGROUND_ENV) != "1" and not _was_log_file
+_background = os.environ.pop(BACKGROUND_ENV, "") == "1"  # not for the programs the bot starts
+_has_console = sys.stderr is not None and not _background and not _was_log_file
 
 # Configure logging to both console and file; in the background there is no
 # console to read.

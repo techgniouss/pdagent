@@ -49,6 +49,7 @@ def test_persist_approved_directories_is_atomic_and_literal(tmp_path, monkeypatc
     "\ufeff[bot]\nnvidia_model = kept\n",  # saved by Notepad with its invisible mark
     "CLOUDFLARED_PATH = C:/cf.exe\n[bot]\nnvidia_model = kept\n",  # as docs/REMOTE.md used to show it
     "[bot]\nnvidia_model = kept\n[features]\nlog_level = INFO\nCLOUDFLARED_PATH = C:/cf.exe\n",
+    "[bot]\nnvidia_model = first\nnvidia_model = kept\n",
 ])
 def test_a_small_mistake_does_not_switch_off_the_whole_config(tmp_path, monkeypatch, text) -> None:
     path = tmp_path / "config"

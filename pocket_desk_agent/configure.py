@@ -181,7 +181,8 @@ def _load_file(file_type: str, path: Path) -> None:
     if not path.exists():
         return
     # interpolation=None: values are literal (passwords/prompts may contain '%').
-    parser = configparser.ConfigParser(interpolation=None)
+    # strict=False: a line typed twice by hand counts once instead of failing the file.
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
     try:
         # utf-8-sig: Notepad can put an invisible mark at the start of the file.
         text = path.read_text(encoding="utf-8-sig")
@@ -190,7 +191,7 @@ def _load_file(file_type: str, path: Path) -> None:
         except configparser.MissingSectionHeaderError:
             # A setting typed above the first [section] must not switch off
             # every other setting in the file.
-            parser = configparser.ConfigParser(interpolation=None)
+            parser = configparser.ConfigParser(interpolation=None, strict=False)
             parser.read_string("[top]\n" + text)
     except (configparser.Error, OSError, UnicodeDecodeError) as exc:
         # This runs at import time, before any error reporting exists: a bad
