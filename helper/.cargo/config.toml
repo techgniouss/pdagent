@@ -1,0 +1,7 @@
+# One file without a C runtime to install. DEPENDENTLOADFLAG makes Windows load
+# the libraries it links to from System32 only, never from the folder that the
+# program was downloaded to.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]

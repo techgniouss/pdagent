@@ -1,0 +1,50 @@
+name: Unlock helper
+
+# Builds and tests the small Windows program in helper/ (see helper/README.md),
+# including on a real lock screen: the one of the test computer.
+
+on:
+  pull_request:
+    paths: ["helper/**", ".github/workflows/helper.yml", "pocket_desk_agent/remote/unlock.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: helper
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the code
+        run: |
+          rustc --version
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build
+        run: |
+          cargo build --locked --release
+          Get-FileHash target/release/*.exe -Algorithm SHA256 | Format-List
+      - name: Try the lock screen test
+        continue-on-error: true
+        run: |
+          query session
+          mkdir try
+          copy target/release/pdagent-lock-test.exe try/
+          $test = Start-Process try/pdagent-lock-test.exe -ArgumentList "run","--without-asking" -Wait -PassThru
+          "Exit code $($test.ExitCode)"
+          Get-Content try/lock-test-result-*/report.txt
+          Get-Service PocketDeskLockTest -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unlock-helper
+          path: |
+            helper/target/release/pdagent-unlock.exe
+            helper/target/release/pdagent-lock-test.exe
+            helper/try/lock-test-result-*
