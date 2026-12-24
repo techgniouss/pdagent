@@ -58,6 +58,7 @@ pocket-desk-agent/
 │   │   ├── health.py           # Checks from the PC that the link reaches the viewer
 │   │   ├── session.py          # Per-user RemoteSession state object
 │   │   ├── tunnel.py           # cloudflared quick-tunnel lifecycle
+│   │   ├── tailscale.py        # What Tailscale on the PC can do now, and its setup steps
 │   │   └── web_server.py       # aiohttp WebSocket server + HTML/JS viewer
 │   ├── cli.py                  # Entry point for `pdagent` CLI
 │   ├── main.py                 # Application bootstrap, scheduler loop

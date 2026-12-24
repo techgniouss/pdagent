@@ -97,13 +97,15 @@ class TailscaleMissingError(TunnelSetupError):
     """Raised when the tailscale command cannot be found."""
 
 
-_TS_URL_PATTERN = re.compile(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net", re.IGNORECASE)
+_TS_URL_PATTERN = re.compile(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net(?::\d+)?", re.IGNORECASE)
 _TS_ADMIN_PATTERN = re.compile(r"https://login\.tailscale\.com/[^\s\"'<>]+")
 _TS_CANDIDATE_PATHS = (
     r"C:\Program Files\Tailscale\tailscale.exe",
     r"C:\Program Files (x86)\Tailscale\tailscale.exe",
 )
 _FIXED_WAIT_SECS = 20.0
+# Used when something else on this PC already uses the PC's usual Tailscale address.
+_TS_OTHER_PORT = 8443
 CLOUDFLARE_DEFAULT_PORT = 8765
 
 
@@ -132,8 +134,8 @@ def resolve_tailscale() -> str:
         if Path(candidate).is_file():
             return candidate
     raise TailscaleMissingError(
-        "Tailscale isn't installed on this PC. Install it from tailscale.com, sign in, "
-        "then try again, or switch back to the quick link with /remote setup."
+        "Tailscale isn't installed on this PC. Tap Set up Tailscale in /remote setup, "
+        "or switch back to the quick link there."
     )
 
 
@@ -276,13 +278,38 @@ async def start_named_cloudflare_tunnel(port: int) -> tuple[asyncio.subprocess.P
     return proc, url
 
 
+def serve_address(line: str) -> str:
+    """The address in a line of ``tailscale serve`` or ``funnel``, or ""."""
+    match = _TS_URL_PATTERN.search(line)
+    return match.group(0).lower() if match else ""
+
+
 async def start_tailscale(port: int, public: bool) -> tuple[asyncio.subprocess.Process, str]:
-    """Run ``tailscale funnel|serve <port>`` in the foreground and return its address."""
+    """Run ``tailscale funnel|serve <port>`` in the foreground and return its address.
+
+    When the user already serves something of their own at the PC's address,
+    the viewer goes next to it, on another port of the same address.
+    """
+    try:
+        return await _start_tailscale(port, public)
+    except _TailscalePortTaken:
+        logger.info("[remote] the PC's Tailscale address is in use; using port %d there", _TS_OTHER_PORT)
+        return await _start_tailscale(port, public, _TS_OTHER_PORT)
+
+
+class _TailscalePortTaken(RuntimeError):
+    """Something else is already served at this port of the PC's Tailscale address."""
+
+
+async def _start_tailscale(
+    port: int, public: bool, at: Optional[int] = None
+) -> tuple[asyncio.subprocess.Process, str]:
     binary = resolve_tailscale()
     verb = "funnel" if public else "serve"
     proc = await asyncio.create_subprocess_exec(
         binary,
         verb,
+        *([f"--https={at}"] if at else []),
         str(int(port)),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
@@ -296,15 +323,15 @@ async def start_tailscale(port: int, public: bool) -> tuple[asyncio.subprocess.P
         if admin:
             found["admin"] = admin.group(0)
             return True
-        match = _TS_URL_PATTERN.search(line)
-        if match:
-            found["url"] = match.group(0).lower()
+        address = serve_address(line)
+        if address:
+            found["url"] = address
             return True
         return False
 
     try:
         await _wait_for(proc, _scan, _FIXED_WAIT_SECS)
-    except Exception:
+    except BaseException:
         await stop_tunnel(proc)
         raise
     if "admin" in found and "url" not in found:
@@ -314,10 +341,15 @@ async def start_tailscale(port: int, public: bool) -> tuple[asyncio.subprocess.P
             f"Tailscale asks you to turn on {what} for this PC first. Open this page, "
             f"turn it on, then send /remote again:\n{found['admin']}"
         )
-    if proc.returncode is not None or "url" not in found:
+    if "url" not in found or proc.returncode is not None:
+        # Older versions say "foreground already exists under this port", newer ones "listener already exists".
+        taken = any("already exists" in line or "already serving" in line for line in output_tail(proc))
         await stop_tunnel(proc)
+        if taken and at is None:
+            raise _TailscalePortTaken()
         raise RuntimeError(
-            f"tailscale {verb} didn't start. Check that Tailscale is running and signed in on this PC."
+            f"tailscale {verb} didn't start. Check that Tailscale is running and signed in on this PC: "
+            "tap Set up Tailscale in /remote setup."
         )
     _start_log_drain(proc)
     return proc, found["url"]

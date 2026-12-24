@@ -117,7 +117,7 @@ To drive Claude Code through the SDK, install the extra: `pip install "pocket-de
 | Claude Code CLI | `/claudecode remote` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) |
 | Antigravity CLI (`agy`) | `/agy` | [antigravity.google](https://antigravity.google) |
 | cloudflared | `/remote` | Offered by `/remote` (winget) |
-| Tailscale (optional) | A fixed `/remote` address on your own Tailscale account | [tailscale.com](https://tailscale.com), then `/remote setup` |
+| Tailscale (optional) | The backup for `/remote` when the quick link is late or fails, or a fixed address on your own account | `/remote setup` → Set up Tailscale |
 | Remote extras (optional) | The PC's sound in the remote viewer, faster screen capture | `pip install "pocket-desk-agent[remote]"` |
 | An AI model | AI chat, `/enhance` | `/aimodel`: a Gemini API key, or for NVIDIA, OpenAI, Claude, OpenRouter or your own model |
 | Ollama, LM Studio or another OpenAI-compatible server | Your own model, offline | [ollama.com](https://ollama.com) or [lmstudio.ai](https://lmstudio.ai), then `/aimodel` |
@@ -570,7 +570,7 @@ Build reusable multi-step workflows with optional template variables (`{repo}`, 
 | `/remote` | Start a live remote desktop session: a one-time link, a QR code and Open, New link, Status and Stop buttons. While it runs, a Remote button sits next to the message box |
 | `/remote status` | Show the session (address, idle time, FPS, quality) with buttons for a fresh link |
 | `/remote stop` | Stop the active remote desktop session |
-| `/remote setup` | Choose the link: the quick link (default), your own Cloudflare tunnel, or Tailscale, for a fixed address that opens faster |
+| `/remote setup` | Choose the link: the quick link (default), your own Cloudflare tunnel, or Tailscale, for a fixed address that opens faster. Set up Tailscale here too: it takes over by itself when the quick link is late or fails |
 
 The viewer's bottom bar has Keys (including F1 to F12, window snapping, Close app and Task Manager), Touchpad, Apps (switch apps, or show only the app in front), Files (download, send to your chat, add from the phone) and Sound (needs `pip install "pocket-desk-agent[remote]"`). It says when Windows ignores taps, for example in an administrator app or on the lock screen.
 

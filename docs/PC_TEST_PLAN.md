@@ -90,7 +90,9 @@ Open `/remote` on the phone (once in the browser, once with "Open inside Telegra
 18. **More keys:** F5 refreshes a browser, Snap ← / → snap a window, Task Mgr opens Task Manager, Close app closes Notepad.
 19. **Sound (after `pip install soundcard`):** Sound plays a YouTube video's audio on the phone within about a second; Sound off stops it. Without the add-on the viewer says what to install.
 20. **Fixed link:** in `/remote setup` choose your Cloudflare tunnel (token and address) and check `/remote` opens at your address; then Tailscale Funnel; then back to Quick link.
-21. **dxcam (optional):** with `REMOTE_CAPTURE=dxcam` and `pip install dxcam`, the picture works and capture_ms in the log is lower.
+21. **Tailscale from Telegram:** on a PC without Tailscale, `/remote setup` → Set up Tailscale. Go through the four steps from the phone (one Yes at the PC). The sign-in page and its address must not be in the bot log. Afterwards the page says Tailscale is ready and sees the phone.
+22. **Tailscale as the backup:** with the quick link chosen, block cloudflared (rename it back afterwards, or use a moment when Cloudflare is late) and send `/remote`: a Tailscale link comes by itself and opens on the phone with Tailscale on. With Tailscale off on the phone the message says so. After opening one of two links, `/remote status` shows only that one.
+23. **dxcam (optional):** with `REMOTE_CAPTURE=dxcam` and `pip install dxcam`, the picture works and capture_ms in the log is lower.
 
 ## 6. Coding agents and approvals (PR: app control)
 

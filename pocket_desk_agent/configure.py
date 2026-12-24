@@ -141,6 +141,7 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("config", "remote", "capture"):         "REMOTE_CAPTURE",
     ("config", "remote", "upload_max_mb"):   "REMOTE_UPLOAD_MAX_MB",
     ("config", "remote", "tailscale_path"):  "TAILSCALE_PATH",
+    ("config", "remote", "tailscale_backup"): "REMOTE_TAILSCALE_BACKUP",
     ("config", "remote", "cloudflared_path"): "CLOUDFLARED_PATH",
     ("config", "remote", "enabled"):          "REMOTE_ENABLED",
     ("config", "remote", "ai_tools_enabled"): "REMOTE_AI_TOOLS_ENABLED",
@@ -577,7 +578,7 @@ _KEPT_BY_FULL_WIZARD = {
         "anthropic_model", "anthropic_base_url", "local_ai_vision_model",
     ),
     "features": ("approval_timeout_minutes",),
-    "remote": ("tunnel", "public_url", "port", "menu_button", "capture", "upload_max_mb", "tailscale_path", "cloudflared_path"),
+    "remote": ("tunnel", "public_url", "port", "menu_button", "capture", "upload_max_mb", "tailscale_path", "tailscale_backup", "cloudflared_path"),
 }
 
 

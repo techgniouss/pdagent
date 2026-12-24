@@ -98,7 +98,48 @@ never its command line. Use `[remote] port` to pick another local port.
 **Tailscale:** the bot runs `tailscale funnel <port>` (or `tailscale serve
 <port>` for private) in the foreground, so the address goes away when the
 session ends. The first time, Tailscale may ask you to turn on Funnel or
-HTTPS for the PC; the bot passes on the page it names.
+HTTPS for the PC; the bot passes on the page it names. If you already serve
+something of your own at the PC's address, the viewer uses port 8443 there.
+
+---
+
+## Tailscale as the backup
+
+With the quick link, Tailscale is also the second way in. When Cloudflare's
+link isn't online after about half a minute, or can't be made, the bot gives
+you a private Tailscale link by itself and says why.
+
+- It only happens when Tailscale is already set up on the PC. The bot never
+  installs it, starts it, signs in or turns anything on without your tap.
+- The link is private (`tailscale serve`, never Funnel): it opens only on
+  devices in your own Tailscale network with the Tailscale app on.
+- If Cloudflare's link comes online before you open the Tailscale one, you get
+  that too. The first one you open stays; the other is closed at once. The
+  idle limit starts when the bot stops waiting for Cloudflare's link.
+- It also steps in when cloudflared is missing or doesn't start on the PC. The
+  bot still offers to install cloudflared.
+- `/remote status` shows which links are open. Stop closes all of them.
+- Someone who chose another link in `/remote setup` keeps it; the backup
+  belongs to the quick link only.
+
+**Set it up from Telegram:** `/remote setup` → **Set up Tailscale**. Each page
+shows the one step that is missing:
+
+1. **Install** on the PC (winget). Windows asks for permission on the PC's
+   screen, so someone has to press Yes there.
+2. **Sign in:** the bot sends you Tailscale's sign-in page. Open it only
+   yourself: whoever signs in there gets the PC in their account, and the page
+   can go on working for days. The bot names the account as soon as somebody
+   signed in, also up to an hour after it stopped waiting (until a restart), with a button to sign
+   the PC out again. The pages for the next steps show the account too.
+3. **Secure links:** approve one page of Tailscale's. The PC's name then goes
+   into the public list of web certificates; the bot offers a plain name first.
+4. **Your phone:** the Tailscale app, signed in to the same account and on.
+   A phone runs one VPN at a time.
+
+All of this works in your private chat with the bot only, one person at a time.
+
+Turn the backup off on the last page, or with `[remote] tailscale_backup = false`.
 
 ---
 
@@ -197,6 +238,7 @@ All variables live in `~/.pdagent/config` (INI) or as environment variables.
 | `cloudflare_tunnel_token` (credentials file) | `""` | token | Your Cloudflare tunnel token. |
 | `REMOTE_PORT` (`[remote] port`) | `0` | 1024..65535 | Local port; `0` picks a free one (8765 for a Cloudflare tunnel). |
 | `TAILSCALE_PATH` (`[remote] tailscale_path`) | `""` | path | Where `tailscale.exe` is, when not on `PATH`. |
+| `REMOTE_TAILSCALE_BACKUP` (`[remote] tailscale_backup`) | `true` | bool | Also give a private Tailscale link when the quick link is late or fails (only if Tailscale is set up on the PC). |
 | `REMOTE_MENU_BUTTON` (`[remote] menu_button`) | `true` | bool | The Remote button next to the message box while a session runs. |
 | `REMOTE_CAPTURE` (`[remote] capture`) | `mss` | `mss`, `dxcam` | `dxcam` uses Windows' faster Desktop Duplication (install `pocket-desk-agent[remote]`). |
 | `REMOTE_UPLOAD_MAX_MB` (`[remote] upload_max_mb`) | `100` | 1..2048 | Largest file the viewer can add to the PC. |

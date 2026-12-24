@@ -170,7 +170,7 @@ Stream your desktop to a mobile browser and control mouse + keyboard from anywhe
 | `/remote` | Start a live remote-control session. Returns a public HTTPS URL and a QR code. The first browser that opens the link is bound to the session. | `/remote` |
 | `/remote status` | Show the active session (address, open connections, idle time, FPS, quality, start time) with buttons for a fresh link. | `/remote status` |
 | `/remote stop` | Stop the active remote session for this user. | `/remote stop` |
-| `/remote setup` | Choose the link: the quick link (default), your own Cloudflare tunnel, or Tailscale. Paste the tunnel token and address here. A quick link can take minutes to come online at Cloudflare; the bot keeps it open and sends it as soon as it works. | `/remote setup` |
+| `/remote setup` | Choose the link: the quick link (default), your own Cloudflare tunnel, or Tailscale. Paste the tunnel token and address here. A quick link can take minutes to come online at Cloudflare; the bot keeps it open and sends it as soon as it works. **Set up Tailscale** adds a second way in that takes over by itself when the quick link is late or fails. | `/remote setup` |
 
 The message has **Open inside Telegram**, **New link**, **Status** and **Stop** buttons, and while a session runs a **Remote** button sits next to the message box.
 

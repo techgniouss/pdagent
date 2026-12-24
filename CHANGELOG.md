@@ -4,6 +4,10 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Added
+- `/remote` has a second way in. When Cloudflare's link is late or fails, you get a private Tailscale link by itself, if Tailscale is set up on the PC. The link you open first stays and the other one closes.
+- Set up Tailscale from Telegram, step by step, with the Set up Tailscale button in `/remote setup`. Only the install needs someone at the PC to press Yes.
+
 ## [3.11.0] - 2026-12-23
 
 ### Added
