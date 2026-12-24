@@ -46,6 +46,21 @@ async def savecommand_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
         return
     
+    from pocket_desk_agent.command_map import COMMAND_REGISTRY, RETIRED_COMMANDS
+    if command_name.lower() in {name for name, _, _ in (*COMMAND_REGISTRY, *RETIRED_COMMANDS)}:
+        await update.message.reply_text(
+            f"❌ /{command_name} is one of the bot's own commands, so a saved one with that name would never run. "
+            "Pick another name."
+        )
+        return
+
+    if user_id in recording_sessions:
+        await update.message.reply_text(
+            f"⚠️ You're still recording '{recording_sessions[user_id]['command_name']}'.\n\n"
+            "Send /done to save it or /cancelrecord to drop it first."
+        )
+        return
+
     # Check if command already exists
     from pocket_desk_agent.command_registry import get_registry
     registry = get_registry()
@@ -85,8 +100,7 @@ async def savecommand_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         "• /clicktext <x> <y>\n"
         "• /pasteenter\n"
         "• /typeenter <text>\n"
-        "• /scrollup [amount]\n"
-        "• /scrolldown [amount]\n\n"
+        "• /scroll up|down [amount]\n\n"
         "When done: /done\n"
         "To cancel: /cancelrecord"
     )
@@ -129,7 +143,35 @@ async def done_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"• {action.type}: {' '.join(str(a) for a in action.args) if action.args else '(no args)'}"
         for action in actions
     ])
+    if len(action_summary) > 3000:
+        action_summary = action_summary[:3000].rsplit("\n", 1)[0] + "\n…"
     
+    if scheduled_at and interval_seconds and repeat_until:
+        # "every 1m for 15m" starts now, not when the recording began.
+        from pocket_desk_agent.scheduling_utils import local_now, parse_iso_datetime
+
+        start = local_now()
+        window = parse_iso_datetime(repeat_until) - parse_iso_datetime(scheduled_at)
+        scheduled_at, repeat_until = start.isoformat(), (start + window).isoformat()
+    elif scheduled_at:
+        from pocket_desk_agent.scheduling_utils import local_now, parse_iso_datetime, parse_schedule_time
+
+        wanted = " ".join(context.args or []).strip().lower()
+        if wanted == "now":
+            scheduled_at = local_now().isoformat()
+        elif wanted:
+            new_time = parse_schedule_time(wanted)
+            if new_time is None or new_time <= local_now():
+                await update.message.reply_text("Send /done with a time that is still to come, like /done 21:30.")
+                return
+            scheduled_at = new_time.isoformat()
+        elif parse_iso_datetime(scheduled_at) <= local_now():
+            await update.message.reply_text(
+                "The time you picked has passed while you were recording. Your steps are still here: "
+                "send /done now to run them right away, or /done with a new time, like /done 21:30."
+            )
+            return
+
     if scheduled_at:
         # ── SCHEDULED SESSION: save to scheduler registry ──
         from pocket_desk_agent.scheduler_registry import get_scheduler_registry, ScheduledTask
@@ -149,7 +191,9 @@ async def done_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         # Also persist the actions under the temp command name so scheduler can run them
         from pocket_desk_agent.command_registry import get_registry as get_cmd_registry
-        get_cmd_registry().add_command(command_name, actions)
+        if not get_cmd_registry().add_command(command_name, actions):
+            await update.message.reply_text("❌ Your steps couldn't be saved on the PC. Send /done to try again.")
+            return
         
         sched_registry.add_task(task)
         del recording_sessions[user_id]
@@ -253,6 +297,8 @@ async def listcommands_command(update: Update, context: ContextTypes.DEFAULT_TYP
         f"{idx}. /{name} ({count} actions)"
         for idx, (name, count) in enumerate(commands.items(), start=1)
     ])
+    if len(command_list) > 3500:
+        command_list = command_list[:3500].rsplit("\n", 1)[0] + "\n…"
     
     from pocket_desk_agent.handlers.list_buttons import saved_commands_markup
 
@@ -324,6 +370,7 @@ async def execute_custom_command(update: Update, context: ContextTypes.DEFAULT_T
         map_keys_to_pyautogui,
         press_key,
         send_hotkey,
+        wheel_delta,
         write_text,
     )
     
@@ -364,6 +411,11 @@ async def execute_custom_command(update: Update, context: ContextTypes.DEFAULT_T
                             
                         await update.message.reply_text(f"✅ Step {idx}/{len(actions)}: hotkey {args[0]}")
                     
+            elif action_type == "typetext":
+                if args:
+                    await asyncio.to_thread(write_text, pyautogui, args[0], interval=0.02)
+                    await update.message.reply_text(f"✅ Step {idx}/{len(actions)}: typed the text")
+
             elif action_type == "clipboard":
                 if args:
                     pyperclip.copy(args[0])
@@ -398,7 +450,8 @@ async def execute_custom_command(update: Update, context: ContextTypes.DEFAULT_T
                         pyautogui.click(match.x, match.y)
                         await update.message.reply_text(f"✅ Step {idx}/{len(actions)}: clicked '{search_text}' at ({match.x}, {match.y})")
                     else:
-                        await update.message.reply_text(f"❌ Step {idx}/{len(actions)}: '{search_text}' not found for click")
+                        # The next steps would click and type into whatever is there instead.
+                        raise RuntimeError(f"'{search_text}' isn't on the screen, so nothing was clicked")
                     
             elif action_type == "clicktext":
                 if len(args) >= 2:
@@ -443,7 +496,7 @@ async def execute_custom_command(update: Update, context: ContextTypes.DEFAULT_T
                 
                 pyautogui.moveTo(target_x, target_y, duration=0.1)
                 pyautogui.click()  # Ensure chat pane takes window scroll focus
-                pyautogui.scroll(amount)
+                pyautogui.scroll(wheel_delta(amount))
                 await update.message.reply_text(f"✅ Step {idx}/{len(actions)}: scrollup {amount}")
                 
             elif action_type == "scrolldown":
@@ -459,7 +512,7 @@ async def execute_custom_command(update: Update, context: ContextTypes.DEFAULT_T
                 
                 pyautogui.moveTo(target_x, target_y, duration=0.1)
                 pyautogui.click()  # Ensure chat pane takes window scroll focus
-                pyautogui.scroll(-amount)
+                pyautogui.scroll(wheel_delta(-amount))
                 await update.message.reply_text(f"✅ Step {idx}/{len(actions)}: scrolldown {amount}")
             
             # Small delay between actions

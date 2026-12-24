@@ -70,7 +70,7 @@ You start a coding agent on your PC, walk away, and it stops to ask "may I run t
 - **Build and fetch Android APKs** from React Native and Gradle projects.
 
 ### Optional extras
-- **AI chat and computer use:** chat, image analysis and natural-language PC control, with a confirmation button before anything changes. Use Gemini, NVIDIA, OpenAI, Claude, OpenRouter or your own model (Ollama, LM Studio and others), set up from Telegram with `/aimodel`, and pick the order they're tried in.
+- **AI chat and computer use:** chat, image analysis and natural-language PC control, with a confirmation button before it types, opens or closes apps, or changes files. Clicks and scrolling on the screen happen as you ask. Use Gemini, NVIDIA, OpenAI, Claude, OpenRouter or your own model (Ollama, LM Studio and others), set up from Telegram with `/aimodel`, and pick the order they're tried in.
 - **Battery care** with a Qubo smart plug, and **auto-update** with `/update`, which tells you what's new.
 
 ## Screenshots
@@ -93,11 +93,14 @@ The remote desktop from `/remote`, in a phone-sized browser: tap an app, type fr
 
 ```bash
 pip install pocket-desk-agent
-pdagent setup     # Tesseract OCR, agent-desktop and the coding agents, each only after you say yes
-pdagent           # first run opens the setup wizard, then starts the bot
+pdagent           # the first run guides you through the setup, then starts the bot
 ```
 
-3. Message your bot from your phone and send `/menu`.
+   It checks the token, finds your Telegram ID, and offers Tesseract OCR and agent-desktop, each only after you say yes.
+
+3. On your phone, open your bot and send `/setup`. It shows what is ready and helps with the rest, step by step. `/menu` has everything else.
+
+`pdagent setup` looks for the programs again later, the coding agents included.
 
 To drive Claude Code through the SDK, install the extra: `pip install "pocket-desk-agent[claude]"`.
 
@@ -108,7 +111,7 @@ To drive Claude Code through the SDK, install the extra: `pip install "pocket-de
 | Windows 10 or 11, Python 3.11+ | Everything (files, AI chat and schedules also run on macOS and Linux) | [python.org](https://www.python.org/downloads/) |
 | A Telegram bot token and your user ID | Everything | [@BotFather](https://t.me/BotFather), [@userinfobot](https://t.me/userinfobot) |
 | Tesseract OCR | Click-by-text, screen watchers | `pdagent setup` (winget) |
-| agent-desktop (Node.js) | `/appsend`, `/appread`, `/appbuttons`, approvals from app windows | `pdagent setup` (npm) |
+| agent-desktop (recommended) | `/appsend`, `/appread`, `/appbuttons`, approvals from app windows | One tap in `/setup` in Telegram, or `pdagent setup` |
 | Codex app or Codex CLI | `/codex` | Codex app, or `npm install -g @openai/codex` |
 | Claude Agent SDK | `/claudecode` | `pip install "pocket-desk-agent[claude]"` |
 | Claude Code CLI | `/claudecode remote` | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) |
@@ -116,11 +119,11 @@ To drive Claude Code through the SDK, install the extra: `pip install "pocket-de
 | cloudflared | `/remote` | Offered by `/remote` (winget) |
 | Tailscale (optional) | A fixed `/remote` address on your own Tailscale account | [tailscale.com](https://tailscale.com), then `/remote setup` |
 | Remote extras (optional) | The PC's sound in the remote viewer, faster screen capture | `pip install "pocket-desk-agent[remote]"` |
-| An AI model | AI chat, `/enhance` | Gemini with `/login`, or `/aimodel` for NVIDIA, OpenAI, Claude, OpenRouter or your own model |
+| An AI model | AI chat, `/enhance` | `/aimodel`: a Gemini API key, or for NVIDIA, OpenAI, Claude, OpenRouter or your own model |
 | Ollama, LM Studio or another OpenAI-compatible server | Your own model, offline | [ollama.com](https://ollama.com) or [lmstudio.ai](https://lmstudio.ai), then `/aimodel` |
 | DeskDive, T3 Code | `/deskdive`, `/t3` (optional, separate projects) | See [AGENTS_CONTROL.md](docs/AGENTS_CONTROL.md) |
 
-The bot never installs anything by itself; `pdagent setup` asks first.
+The bot never installs other programs by itself; `pdagent setup` and the buttons in Telegram ask first. It only adds missing Python packages of its own after an update.
 
 ## How Pocket Desk Agent compares
 
@@ -189,13 +192,11 @@ Only needed if you want AI chat, image analysis, or the `/enhance` command. All 
 
 Choose one option:
 
-Provider note: **Gemini CLI OAuth** needs no project setup. **Antigravity OAuth** uses Google's internal code-assist API, usually auto-fetches a project, and supports `GOOGLE_PROJECT_ID` override if needed.
+**Option A — API key (recommended):** Google's free tier is enough to start.
+1. Go to [Google AI Studio](https://aistudio.google.com/app/apikey) and create an API key
+2. Paste it in the setup on the PC, or later from your phone: `/aimodel gemini`, then Paste API key. The bot deletes your message, tests the key and uses it at once
 
-**Option A — OAuth (Recommended, zero config):** The bot includes built-in OAuth support — no separate GCP project or API key required for the recommended browser-login flow. During setup, choose **Antigravity OAuth** or **Gemini CLI OAuth**, or choose **Setup Later** and authenticate anytime via `/login` in Telegram.
-
-**Option B — API Key:** No login flow, just paste a key.
-1. Go to [Google AI Studio](https://aistudio.google.com/app/apikey)
-2. Create an API key — this is your `GOOGLE_API_KEY`
+**Option B — Google sign-in (Antigravity or Gemini CLI):** it may not answer. Google's terms for Antigravity don't allow its sign-in in other apps, and Google now refuses such requests. The bot keeps the option for accounts where it still works, says so when it doesn't, and leads you to a key.
 
 > **Custom OAuth app:** If you want to use your own GCP OAuth credentials instead of the built-in ones, set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in your config. The redirect URI to register is `http://localhost:51121/oauth-callback`.
 
@@ -250,7 +251,7 @@ For the full local development guide (virtual environment setup, live reloader, 
 pdagent configure
 ```
 
-On the **first run**, `pdagent configure` walks through all three sections (Telegram, Gemini auth, and optional settings) and saves everything to `~/.pdagent/config`.
+On the **first run**, `pdagent configure` checks your bot's token with Telegram, reads your user ID from a message you send to the bot, walks through all three sections (Telegram, Gemini auth, and optional settings) and saves everything to `~/.pdagent/config`.
 
 On **subsequent runs** (when a config already exists), it shows your current values and presents a **selective update menu** — you can change a single field (e.g. Authorized User IDs or Approved Directories) without re-entering everything else.
 
@@ -260,22 +261,24 @@ The Gemini authentication step offers four choices:
 
 | Choice | Description | Best for |
 | :--- | :--- | :--- |
-| `1) Antigravity OAuth` | Opens browser immediately for sign-in using built-in credentials. Token auto-refreshes. | Most users — zero config, longest session lifetime |
-| `2) Gemini CLI OAuth` | Browser login against the public Gemini API. No GCP project required. Token auto-refreshes. | Users already on the Gemini CLI ecosystem |
-| `3) API Key` | Paste a Google AI Studio key. No login flow or browser needed. | Automation, headless servers, or API key preference |
-| `4) Setup Later` | Skips Gemini setup. Start the bot and authenticate via `/login` in Telegram at any time. | Trying the bot without AI first |
+| `1) Gemini API key` | Paste a Google AI Studio key. Press Enter to skip it for now. | Most users (recommended) |
+| `2) Antigravity OAuth` | Signs in with your browser. Google may refuse to answer other apps with this sign-in. | Accounts where it still works |
+| `3) Gemini CLI OAuth` | Browser login against the public Gemini API. No GCP project required. | Users already on the Gemini CLI ecosystem |
+| `4) Later` | Skips Gemini setup. Add a key any time with `/aimodel gemini` in Telegram. | Trying the bot without AI first |
 
-> **Token refresh:** OAuth tokens (options 1 and 2) are stored locally under `~/.pdagent/auth/` and refresh automatically in the background. You will only need to re-authenticate if you explicitly log out or if the refresh token expires (typically after 7 days of inactivity).
+> **Token refresh:** OAuth tokens (options 2 and 3) are stored locally under `~/.pdagent/auth/` and refresh automatically in the background. You will only need to re-authenticate if you explicitly log out or if the refresh token expires (typically after 7 days of inactivity).
 
-> **Switching providers:** You can switch between auth modes at any time. Run `pdagent auth` and choose "Switch Provider", or use `/logout` then `/login` in Telegram to start a fresh auth flow.
+> **Switching providers:** You can switch between auth modes at any time. Send `/aimodel gemini` in Telegram to use a key or go back to your Google sign-in, or run `pdagent configure` on the PC and choose "Gemini Auth Mode".
 
 ### Manual Configuration
 
-Copy the template and edit it:
+The wizard (`pdagent configure`) writes these for you. To set them by hand instead, copy the template to the bot's own folder and edit it there (a `.env` in the project folder isn't read):
 
 ```bash
-cp .env.example .env
+mkdir -p ~/.pdagent && cp .env.example ~/.pdagent/.env
 ```
+
+Put Windows paths in single quotes, because `\n` or `\t` inside double quotes becomes a line break or a tab.
 
 **Required variables:**
 
@@ -283,24 +286,22 @@ cp .env.example .env
 TELEGRAM_BOT_TOKEN="your_telegram_bot_token"
 TELEGRAM_BOT_USERNAME="your_bot_username"
 AUTHORIZED_USER_IDS="123456789"
-APPROVED_DIRECTORIES="C:\Users\YourName\Documents"
+APPROVED_DIRECTORIES='C:\Users\YourName\Documents'
 ```
 
 **Google/Gemini authentication — optional, required only for AI chat and `/enhance`:**
 
 ```ini
-# Option 1: OAuth (recommended — built-in credentials, no GCP setup needed)
-# Use /login in Telegram to authenticate after starting the bot
-GOOGLE_OAUTH_ENABLED=true
-
-# Set GEMINI_AUTH_MODE=antigravity for the internal code-assist API
-# or GEMINI_AUTH_MODE=gemini-cli for the public Gemini API.
-# If Antigravity project auto-detection fails, set GOOGLE_PROJECT_ID.
-
-# Option 2: Direct API key
-# GEMINI_AUTH_MODE=apikey
+# Option 1: API key (recommended)
+GEMINI_AUTH_MODE=apikey
 GOOGLE_OAUTH_ENABLED=false
 GOOGLE_API_KEY="your_google_ai_studio_key"
+
+# Option 2: Google sign-in, which Google may refuse for other apps
+# GOOGLE_OAUTH_ENABLED=true
+# GEMINI_AUTH_MODE=gemini-cli    # or antigravity
+# If Antigravity project auto-detection fails, set GOOGLE_PROJECT_ID.
+# Then use /login in Telegram after starting the bot.
 
 # Optional override: bring your own GCP OAuth client
 # Register redirect URI: http://localhost:51121/oauth-callback
@@ -312,7 +313,8 @@ GOOGLE_OAUTH_CLIENT_SECRET="your_client_secret"
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model to use |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model to use. The bot moves from its default to newer Flash models by itself (see `AI_AUTO_MODELS`); a model you set here is kept |
+| `AI_AUTO_MODELS` | `true` | Keep each AI provider on the newest suitable version of its model: looked up once a day, tested before use. Only the bot's own defaults move. `false` keeps the models set here |
 | `GEMINI_AUTH_MODE` | `antigravity` | Auth provider: `antigravity`, `gemini-cli`, or `apikey` |
 | `ALLOW_GROUP_CHATS` | `false` | Serve commands from group chats. Off by default so screenshots, clipboard text and remote-viewer links are never posted where other people can read them |
 | `GOOGLE_PROJECT_ID` | `(unset)` | Optional Antigravity project override if auto-detection fails |
@@ -398,7 +400,7 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/schedules` | Scheduled tasks and watchers together |
 | `/help` | Show the help menu |
 | `/status` | Check Gemini API and session status |
-| `/aimodel` | Set up AI providers with buttons: paste a key, set your own server, pick a model, test it, sign in from your phone |
+| `/aimodel` | Set up AI providers with buttons: paste a key, set your own server, pick a model or let the bot keep the newest, test it, sign in from your phone |
 | `/aiprovider [order]` | View or set the order AI providers are tried in (`gemini`, `nvidia`, `openai`, `claude`, `openrouter`, `local`) |
 | `/login` | Choose an authentication method and start the OAuth login flow |
 | `/authcode <code>` | Enter an OAuth verification code |
@@ -408,7 +410,8 @@ If you are upgrading from an earlier version of Pocket Desk Agent, the following
 | `/new` | Clear chat history and start fresh |
 | `/enhance <prompt>` | Let Gemini improve a prompt |
 | `/update` | Upgrade the installed package and restart; says what's new |
-| `/settings` | Start with Windows, update notices and the approval wait as buttons, with the bot log |
+| `/setup` | What is ready on this PC and what is left, with a button for each step. `/setup agent-desktop` installs agent-desktop |
+| `/settings` | Start with Windows, update notices and the approval wait as buttons, with Check setup and the bot log |
 | `/sync` | Force-sync the command list with Telegram's bot menu |
 | `/selftest` | Run non-GUI functional checks for command wiring |
 | *(any text/photo)* | Chat with Gemini |
@@ -604,6 +607,15 @@ Pocket Desk Agent runs **entirely on your local machine**. Besides Telegram's me
 
 ## Troubleshooting
 
+**Something stopped working after an update, or on an older setup**
+- The bot checks the PC's setup each time it starts and repairs what it can: its own packages, AI models their provider turned off, and Start with Windows after a Python change. It tells you in Telegram what it fixed and what needs you
+- To run the check again: `/settings`, then **Check setup**
+- If `/update` itself fails: `pdagent stop`, then `py -m pip install -U pocket-desk-agent`, then `pdagent start`
+
+**`pdagent start` says the bot stopped**
+- It shows the reason. For a wrong token or missing user ID run `pdagent configure`
+- The full details are in `~/.pdagent/bot.log` and `~/.pdagent/bot-console.log`
+
 **Bot starts but doesn't respond to messages**
 - Confirm your Telegram user ID is in `AUTHORIZED_USER_IDS` (get it from [@userinfobot](https://t.me/userinfobot))
 - Check `~/.pdagent/bot.log` for errors
@@ -616,6 +628,7 @@ Pocket Desk Agent runs **entirely on your local machine**. Besides Telegram's me
 - After installing, restart your terminal before running the bot again
 
 **Gemini authentication fails**
+- "Google doesn't answer this bot with an Antigravity sign-in any more": use an API key instead. Send `/aimodel gemini` in Telegram
 - Run `pdagent auth` and choose "Login" to re-authenticate, or use `/login` in Telegram
 - For OAuth: make sure port `51121` is not blocked by a firewall or in use by another process; the bot starts a local HTTP server on that port to receive the OAuth callback
 - For API key mode: check your key is valid at [Google AI Studio](https://aistudio.google.com/app/apikey)

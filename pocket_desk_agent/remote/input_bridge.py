@@ -14,10 +14,11 @@ Besides input, the dispatcher answers a few viewer requests: ``ping`` (round
 trip time plus capture stats for the on-screen meter), ``clipboard_get`` and
 ``clipboard_set`` (copy text between the phone and the PC).
 
-Exceptions are swallowed: a bad event must never kill the input loop. A
-rate limiter caps at 200 events/sec to defeat a spammy client. pyautogui
-fail-safe (cursor in corner) is caught and surfaced via ``last_failsafe``
-so the handler can notify the user once without flooding chat.
+Exceptions are swallowed: a bad event must never kill the input loop. Pointer
+moves are capped at 200 a second; clicks, keys and releases are never dropped
+for that, because a lost release would leave a button held down. pyautogui's
+fail-safe (pointer in the top-left corner) would lock the phone out, since every
+later event is refused too, so an event it stops is done again without it.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from pocket_desk_agent.remote.session import RemoteSession
 logger = logging.getLogger(__name__)
 
 _RATE_LIMIT_PER_SEC = 200
+_LIMITED_EVENTS = {"move", "relmove", "scroll"}
 
 _MOUSE_BUTTONS = {"left", "right", "middle"}
 
@@ -80,6 +82,10 @@ class InputDispatcher:
         self._count = 0
         self._screen_size: Optional[tuple[int, int]] = None
         self.last_failsafe_at: float = 0.0
+        # Mouse buttons this phone holds down right now.
+        self.held: set[str] = set()
+        # What a slow touchpad move left over (the PC only takes whole pixels).
+        self._move_rest = (0.0, 0.0)
 
     def _check_rate(self) -> bool:
         now = time.time()
@@ -110,10 +116,9 @@ class InputDispatcher:
         """
         if not isinstance(event, dict):
             return None
-        if not self._check_rate():
-            return None
-
         etype = str(event.get("type", "")).lower()
+        if etype in _LIMITED_EVENTS and not self._check_rate():
+            return None
 
         try:
             if etype == "ping":
@@ -152,83 +157,106 @@ class InputDispatcher:
             logger.warning("[remote] pyautogui import failed: %s", exc)
             return "pyautogui unavailable"
 
+        fail_safe = getattr(pyautogui, "FailSafeException", None)
         try:
-            if etype == "clipboard_set":
-                return self._clipboard_set(pyautogui, event)
-
-            if etype == "move":
-                x, y = self._coords(event)
-                pyautogui.moveTo(x, y, _pause=False)
-            elif etype == "relmove":
-                gain = float(event.get("gain", 1.0))
-                dx = float(event.get("dx", 0.0)) * gain
-                dy = float(event.get("dy", 0.0)) * gain
-                # Clamp large jumps from noisy touch hardware.
-                dx = max(-300.0, min(300.0, dx))
-                dy = max(-300.0, min(300.0, dy))
-                pyautogui.moveRel(int(dx), int(dy), _pause=False)
-            elif etype == "down":
-                button = self._button(event)
-                if "x" in event and "y" in event:
-                    x, y = self._coords(event)
-                    pyautogui.mouseDown(x, y, button=button, _pause=False)
-                else:
-                    # Mouse-pad drag: press where the pointer already is.
-                    pyautogui.mouseDown(button=button, _pause=False)
-            elif etype == "up":
-                button = self._button(event)
-                if "x" in event and "y" in event:
-                    x, y = self._coords(event)
-                    pyautogui.mouseUp(x, y, button=button, _pause=False)
-                else:
-                    pyautogui.mouseUp(button=button, _pause=False)
-            elif etype == "click":
-                x, y = self._coords(event)
-                button = self._button(event)
-                pyautogui.click(x, y, button=button, _pause=False)
-            elif etype == "pointer_click":
-                button = self._button(event)
-                pyautogui.click(button=button, _pause=False)
-            elif etype == "scroll":
-                dy = max(-_MAX_SCROLL_UNITS, min(_MAX_SCROLL_UNITS, int(event.get("dy", 0))))
-                dx = max(-_MAX_SCROLL_UNITS, min(_MAX_SCROLL_UNITS, int(event.get("dx", 0))))
-                if dy:
-                    pyautogui.scroll(dy, _pause=False)
-                if dx:
-                    _horizontal_scroll(pyautogui, dx)
-            elif etype == "key":
-                key = str(event.get("key", "")).strip()
-                if not key:
-                    return None
-                pyautogui.press(key, _pause=False)
-            elif etype == "hotkey":
-                keys = event.get("keys") or []
-                if not isinstance(keys, list) or not keys:
-                    return None
-                pyautogui.hotkey(*[str(k) for k in keys[:_MAX_HOTKEY_KEYS]], _pause=False)
-            elif etype == "text":
-                text = str(event.get("text", ""))[:_MAX_TEXT_CHARS]
-                if text and text.isascii():
-                    pyautogui.write(text, interval=0.0, _pause=False)
-                elif text:
-                    # pyautogui.write silently drops anything it can't type with a
-                    # US keyboard (accents, Cyrillic, emoji); paste those instead.
-                    from pocket_desk_agent.automation_utils import write_text
-
-                    write_text(pyautogui, text, interval=0.0)
-            else:
-                return None
-
-            self.session.touch()
-            return None
-
-        except getattr(__import__("pyautogui"), "FailSafeException", Exception) as exc:  # noqa: BLE001
-            self.last_failsafe_at = time.time()
-            logger.info("[remote] pyautogui fail-safe triggered: %s", exc)
-            return "failsafe"
+            return self._drive(pyautogui, etype, event)
         except Exception as exc:
-            logger.debug("[remote] input event %s failed: %s", etype, exc)
+            if fail_safe is None or not isinstance(exc, fail_safe):
+                logger.debug("[remote] input event %s failed: %s", etype, exc)
+                return None
+        # The pointer sits in the top-left corner. pyautogui refuses every
+        # event there, the move out of the corner included.
+        before = getattr(pyautogui, "FAILSAFE", True)
+        pyautogui.FAILSAFE = False
+        try:
+            return self._drive(pyautogui, etype, event)
+        except Exception as exc:
+            self.last_failsafe_at = time.time()
+            logger.info("[remote] input event %s stopped in the screen corner: %s", etype, exc)
+            return "failsafe"
+        finally:
+            pyautogui.FAILSAFE = before
+
+    def release_held(self) -> None:
+        """Let go of mouse buttons a phone was holding when it went away. Blocking."""
+        for button in sorted(self.held):
+            self.apply({"type": "up", "button": button})
+        self.held.clear()
+
+    def _drive(self, pyautogui: Any, etype: str, event: dict[str, Any]) -> Reply:
+        """Do one mouse, keyboard or clipboard event."""
+        if etype == "clipboard_set":
+            return self._clipboard_set(pyautogui, event)
+
+        if etype == "move":
+            x, y = self._coords(event)
+            pyautogui.moveTo(x, y, _pause=False)
+        elif etype == "relmove":
+            gain = float(event.get("gain", 1.0))
+            dx = float(event.get("dx", 0.0)) * gain
+            dy = float(event.get("dy", 0.0)) * gain
+            # Clamp large jumps from noisy touch hardware.
+            dx = max(-300.0, min(300.0, dx))
+            dy = max(-300.0, min(300.0, dy))
+            dx, dy = dx + self._move_rest[0], dy + self._move_rest[1]
+            self._move_rest = (dx - int(dx), dy - int(dy))
+            pyautogui.moveRel(int(dx), int(dy), _pause=False)
+        elif etype == "down":
+            button = self._button(event)
+            self.held.add(button)
+            if "x" in event and "y" in event:
+                x, y = self._coords(event)
+                pyautogui.mouseDown(x, y, button=button, _pause=False)
+            else:
+                # Mouse-pad drag: press where the pointer already is.
+                pyautogui.mouseDown(button=button, _pause=False)
+        elif etype == "up":
+            button = self._button(event)
+            if "x" in event and "y" in event:
+                x, y = self._coords(event)
+                pyautogui.mouseUp(x, y, button=button, _pause=False)
+            else:
+                pyautogui.mouseUp(button=button, _pause=False)
+            self.held.discard(button)
+        elif etype == "click":
+            x, y = self._coords(event)
+            button = self._button(event)
+            pyautogui.click(x, y, button=button, _pause=False)
+        elif etype == "pointer_click":
+            button = self._button(event)
+            pyautogui.click(button=button, _pause=False)
+        elif etype == "scroll":
+            dy = max(-_MAX_SCROLL_UNITS, min(_MAX_SCROLL_UNITS, int(event.get("dy", 0))))
+            dx = max(-_MAX_SCROLL_UNITS, min(_MAX_SCROLL_UNITS, int(event.get("dx", 0))))
+            if dy:
+                pyautogui.scroll(dy, _pause=False)
+            if dx:
+                _horizontal_scroll(pyautogui, dx)
+        elif etype == "key":
+            key = str(event.get("key", "")).strip()
+            if not key:
+                return None
+            pyautogui.press(key, _pause=False)
+        elif etype == "hotkey":
+            keys = event.get("keys") or []
+            if not isinstance(keys, list) or not keys:
+                return None
+            pyautogui.hotkey(*[str(k) for k in keys[:_MAX_HOTKEY_KEYS]], _pause=False)
+        elif etype == "text":
+            text = str(event.get("text", ""))[:_MAX_TEXT_CHARS]
+            if text and text.isascii():
+                pyautogui.write(text, interval=0.0, _pause=False)
+            elif text:
+                # pyautogui.write silently drops anything it can't type with a
+                # US keyboard (accents, Cyrillic, emoji); paste those instead.
+                from pocket_desk_agent.automation_utils import write_text
+
+                write_text(pyautogui, text, interval=0.0)
+        else:
             return None
+
+        self.session.touch()
+        return None
 
     def _pong(self, event: dict[str, Any]) -> dict:
         stats = dict(self.session.stats or {})
@@ -237,6 +265,8 @@ class InputDispatcher:
             "t": event.get("t"),
             "stats": stats,
             "fps": self.session.fps,
+            "quality": self.session.target_quality,
+            "width": self.session.max_width,
             "monitor": self.session.monitor_index,
             "monitors": self.session.monitor_count,
             # Host pixels of the streamed monitor, so the viewer can move its

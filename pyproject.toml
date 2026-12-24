@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pocket-desk-agent"
-version = "3.10.1"
+version = "3.11.0"
 description = "Self-hosted Telegram bot to control your Windows PC and its AI coding agents (Claude Code, Codex, Antigravity) with approvals as buttons, plus remote desktop, app control and automation."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -60,7 +60,7 @@ classifiers = [
     "Environment :: Win32 (MS Windows)",
 ]
 dependencies = [
-    "python-telegram-bot>=21.0",
+    "python-telegram-bot>=21.11",
     "python-dotenv>=1.0.0",
     "requests>=2.31.0",
     "pillow>=10.0.0",

@@ -15,6 +15,7 @@ from pocket_desk_agent.remote.session import RemoteSession, ACTIVE_SESSIONS  # n
 class _RecordingDispatcher:
     events: list = []
     last_failsafe_at = 0.0
+    held: set = set()
 
     def __init__(self, session):
         self.session = session

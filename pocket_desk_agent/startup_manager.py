@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -86,7 +87,7 @@ class StartupManager:
 
         query = self._run_schtasks("/Query", "/TN", TASK_NAME, "/XML")
         if query.returncode != 0:
-            if self._task_missing(query):
+            if self._task_is_missing(query):
                 return StartupStatus(
                     supported=True,
                     configured=False,
@@ -208,6 +209,32 @@ class StartupManager:
             message += "\n" + "\n".join(f"- {detail}" for detail in status.details)
         return False, message
 
+    def repair(self) -> tuple[bool, str] | None:
+        """Write the task again when it is the bot's but can't start this bot.
+
+        That is a task whose Python is gone (a newer Python replaced it, or
+        its environment was deleted), or one an older version wrote for this
+        same Python with other settings. A task that is off, or that starts
+        another working Python, is the user's choice and stays. None when
+        there was nothing to repair.
+        """
+        query = self._run_schtasks("/Query", "/TN", TASK_NAME, "/XML")
+        if query.returncode != 0:
+            return None
+        try:
+            task_info = self._parse_task_xml(query.stdout)
+        except ValueError:
+            return None
+        if not task_info["settings_enabled"] or not task_info["trigger_enabled"]:
+            return None
+        if not self._validate_task_configuration(task_info):
+            return None
+        command = str(task_info["command"])
+        same_python = command.lower() == self._resolve_python_command().lower()
+        if not same_python and Path(command).exists():
+            return None
+        return self.enable_startup()
+
     def disable_startup(self) -> tuple[bool, str]:
         """Remove the autorun task."""
         if self._platform_name != "win32":
@@ -219,7 +246,7 @@ class StartupManager:
             )
 
         delete = self._run_schtasks("/Delete", "/TN", TASK_NAME, "/F")
-        if delete.returncode != 0 and not self._task_missing(delete):
+        if delete.returncode != 0 and not self._task_is_missing(delete):
             return False, (
                 "Could not disable automatic startup.\n"
                 + (self._combined_output(delete) or "Task Scheduler returned an error.")
@@ -409,10 +436,12 @@ class StartupManager:
 
     def _get_current_user(self) -> str:
         """Return the current Windows user in DOMAIN\\User form."""
+        name = os.environ.get("USERNAME", "").strip()
+        if name:
+            domain = os.environ.get("USERDOMAIN", "").strip()
+            return f"{domain}\\{name}" if domain else name
         result = self._runner(["whoami"])
-        if result.returncode != 0:
-            return ""
-        return result.stdout.strip()
+        return result.stdout.strip() if result.returncode == 0 else ""
 
     def _resolve_python_command(self) -> str:
         """Return the preferred interpreter path for background startup."""
@@ -445,6 +474,14 @@ class StartupManager:
             part.strip() for part in (result.stdout, result.stderr) if part and part.strip()
         ).strip()
 
+    def _task_is_missing(self, result: subprocess.CompletedProcess[str]) -> bool:
+        """True when the failed command failed because there is no such task."""
+        if self._task_missing(result):
+            return True
+        # The message above is in the PC's own language; the list of tasks isn't.
+        listing = self._run_schtasks("/Query", "/FO", "CSV", "/NH")
+        return listing.returncode == 0 and f"\\{TASK_NAME}".lower() not in (listing.stdout or "").lower()
+
     @staticmethod
     def _task_missing(result: subprocess.CompletedProcess[str]) -> bool:
         """Return True when schtasks reports that the task does not exist."""
@@ -461,6 +498,12 @@ class StartupManager:
         return subprocess.run(
             command,
             capture_output=True,
+            # Console programs answer in the "oem" encoding, not in Python's
+            # default one: a user name like "José" would come back changed.
+            encoding="oem" if sys.platform == "win32" else None,
             text=True,
+            errors="replace",
             check=False,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

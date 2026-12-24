@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from pocket_desk_agent.app_paths import app_path
+from pocket_desk_agent.bot_launch import child_env, detached_flags, no_window_flags, start_bot
 
 logger = logging.getLogger(__name__)
 
@@ -106,57 +107,53 @@ def cleanup_old_launchers() -> int:
     return removed
 
 
-def install_version(version: str, timeout_secs: int = 180) -> tuple[bool, str]:
-    """``pip install pocket-desk-agent==<version>``; returns (ok, pip's error text)."""
-    if not is_valid_version(version):
-        return False, f"Invalid version string: {version!r}"
-    moved = move_launchers_aside()
+# Long enough for a slow connection: a release can bring new versions of
+# other packages with it.
+_PIP_TIMEOUT_SECS = 600
+
+
+def _pip_install(wanted: list[str], timeout_secs: int) -> tuple[bool, str]:
+    """``pip install <wanted>``; returns (ok, pip's error text)."""
     try:
         result = subprocess.run(
-            [
-                sys.executable, "-m", "pip", "install",
-                f"{PACKAGE_NAME}=={version}",
-                "--disable-pip-version-check", "--quiet",
-            ],
+            [sys.executable, "-m", "pip", "install", *wanted, "--disable-pip-version-check", "--quiet"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_secs,
+            stdin=subprocess.DEVNULL,
+            creationflags=no_window_flags(),
         )
     except subprocess.TimeoutExpired:
-        restore_launchers(moved)
         return False, f"pip did not finish within {timeout_secs} seconds."
     except OSError as exc:
-        restore_launchers(moved)
         return False, str(exc)
     if result.returncode != 0:
-        restore_launchers(moved)
         return False, (result.stderr or result.stdout or "").strip()
     return True, ""
 
 
+def install_version(version: str, timeout_secs: int = _PIP_TIMEOUT_SECS) -> tuple[bool, str]:
+    """``pip install pocket-desk-agent==<version>``; returns (ok, pip's error text)."""
+    if not is_valid_version(version):
+        return False, f"Invalid version string: {version!r}"
+    moved = move_launchers_aside()
+    ok, detail = _pip_install([f"{PACKAGE_NAME}=={version}"], timeout_secs)
+    if not ok:
+        restore_launchers(moved)
+    return ok, detail
+
+
+def install_requirements(requirements: list[str], timeout_secs: int = _PIP_TIMEOUT_SECS) -> tuple[bool, str]:
+    """Install packages this version declares and that are missing (see setup_check)."""
+    return _pip_install(requirements, timeout_secs)
+
+
 def spawn_bot_process() -> bool:
-    """Start the bot as a detached ``python -m pocket_desk_agent.main``."""
-    creationflags = 0
-    if os.name == "nt":
-        creationflags = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
-        )
-    env = dict(os.environ)
-    env["PDAGENT_ENABLE_RELOADER"] = "0"
-    log_file = app_path("bot.log")
-    log_file.parent.mkdir(parents=True, exist_ok=True)
+    """Start the bot in the background; False when it couldn't be started."""
     try:
-        with open(log_file, "ab") as log:
-            subprocess.Popen(
-                [sys.executable, "-m", "pocket_desk_agent.main"],
-                stdout=log,
-                stderr=log,
-                stdin=subprocess.DEVNULL,
-                env=env,
-                creationflags=creationflags,
-                close_fds=True,
-            )
+        start_bot()
         return True
     except OSError as exc:
         logger.error("Could not start the bot: %s", exc)
@@ -167,12 +164,6 @@ def spawn_update_helper(version: str, wait_pid: int) -> bool:
     """Start ``update_helper`` detached so it can finish after this process exits."""
     if not is_valid_version(version):
         return False
-    creationflags = 0
-    if os.name == "nt":
-        creationflags = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
-        )
     try:
         subprocess.Popen(
             [
@@ -182,7 +173,8 @@ def spawn_update_helper(version: str, wait_pid: int) -> bool:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
+            env=child_env(),
+            creationflags=detached_flags(),
             close_fds=True,
         )
         return True

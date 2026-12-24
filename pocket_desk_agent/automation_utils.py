@@ -1,5 +1,6 @@
 """Utility functions for Windows automation commands."""
 
+import io
 import os
 import platform
 import re
@@ -104,6 +105,44 @@ def find_text_in_image(image: Image.Image, search_text: str) -> List[OCRMatch]:
     except Exception as e:
         logger.error(f"OCR failed: {e}", exc_info=True)
         raise
+
+
+_PHOTO_MAX_BYTES = 9_500_000  # Telegram takes photos up to 10 MB
+
+
+def photo_bytes(image: Image.Image) -> io.BytesIO:
+    """A picture as Telegram accepts it: PNG, or JPEG where the PNG is too big.
+
+    A busy 4K screen or several monitors easily pass 10 MB as PNG.
+    """
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    if buffer.tell() > _PHOTO_MAX_BYTES:
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="JPEG", quality=85)
+    buffer.seek(0)
+    return buffer
+
+
+def grab_region(region: tuple[int, int, int, int]) -> Image.Image:
+    """A picture of (left, top, width, height), also on a second monitor."""
+    left, top, width, height = region
+    if platform.system() == "Windows":
+        from PIL import ImageGrab
+
+        return ImageGrab.grab(bbox=(left, top, left + width, top + height), all_screens=True)
+    import pyautogui
+
+    return pyautogui.screenshot(region=region)
+
+
+def wheel_delta(amount: int) -> int:
+    """What pyautogui.scroll needs for ``amount`` steps of the mouse wheel.
+
+    Windows counts one step as 120, so "scroll 5" used to move by a hair. Big
+    numbers (the old default was 500) were already in Windows' own unit.
+    """
+    return amount * 120 if platform.system() == "Windows" and abs(amount) <= 50 else amount
 
 
 def _configure_tesseract(pytesseract: Any) -> None:
@@ -252,10 +291,13 @@ def _score_ocr_candidate(
     # and the click lands on the wrong control.
     if len(compact_search) <= _MIN_SUBSTRING_MATCH_CHARS:
         return None
+    # A longer text that contains it: the closer in length the better, and a
+    # whole word ("Save as") beats a part of one ("Unsaved").
+    share = len(compact_search) / len(compact_candidate)
+    if normalized_search and f" {normalized_search} " in f" {normalized_candidate} ":
+        return 0.93 + 0.05 * share
     if compact_search and compact_search in compact_candidate:
-        return 0.97
-    if normalized_search and normalized_search in normalized_candidate:
-        return 0.94
+        return 0.88 + 0.04 * share
 
     compact_ratio = SequenceMatcher(None, compact_search, compact_candidate).ratio()
     normalized_ratio = SequenceMatcher(None, normalized_search, normalized_candidate).ratio()
@@ -442,24 +484,42 @@ KEY_MAPPING = {
     'insert': 'insert',
 }
 
-# Add function keys f1-f12
-for i in range(1, 13):
-    KEY_MAPPING[f'f{i}'] = f'f{i}'
+KEY_MAPPING.update({f"f{number}": f"f{number}" for number in range(1, 25)})
+KEY_MAPPING.update({
+    "plus": "+", "minus": "-", "comma": ",", "period": ".", "dot": ".", "spacebar": "space",
+    "pgup": "pageup", "pgdn": "pagedown", "ins": "insert", "bksp": "backspace",
+    "printscreen": "printscreen", "prtsc": "printscreen", "prtscr": "printscreen",
+    "capslock": "capslock", "numlock": "numlock", "scrolllock": "scrolllock", "pause": "pause",
+    "menu": "apps", "apps": "apps", "option": "option",
+    "volumeup": "volumeup", "volumedown": "volumedown", "volumemute": "volumemute", "mute": "volumemute",
+    "playpause": "playpause", "nexttrack": "nexttrack", "prevtrack": "prevtrack",
+    "browserback": "browserback", "browserforward": "browserforward", "browserrefresh": "browserrefresh",
+    "winleft": "winleft", "winright": "winright", "altleft": "altleft", "altright": "altright",
+    "ctrlleft": "ctrlleft", "ctrlright": "ctrlright", "shiftleft": "shiftleft", "shiftright": "shiftright",
+})
+KEY_MAPPING.update({f"num{number}": f"num{number}" for number in range(10)})
+# The rest of what pyautogui can press, under its own names.
+KEY_MAPPING.update({name: name for name in (
+    "accept", "add", "browserfavorites", "browserhome", "browsersearch", "browserstop", "clear", "convert",
+    "decimal", "divide", "execute", "final", "fn", "hanguel", "hangul", "hanja", "help", "junja", "kana", "kanji",
+    "launchapp1", "launchapp2", "launchmail", "launchmediaselect", "modechange", "multiply", "nonconvert",
+    "optionleft", "optionright", "print", "prntscrn", "select", "separator", "sleep", "stop", "subtract", "yen",
+)})
 
 
 def map_keys_to_pyautogui(hotkey_str: str) -> List[str]:
     """
     Map a hotkey string (e.g., 'ctrl+c') to a list of pyautogui key names.
-    
-    Args:
-        hotkey_str: Hotkey string with keys separated by '+' or spaces
-        
-    Returns:
-        List of valid pyautogui key names
+
+    Keys are separated by '+' or spaces; 'ctrl++' (or 'ctrl+plus') is Ctrl
+    and the plus key. Raises ValueError for a key that doesn't exist, because
+    pyautogui would press nothing and say nothing.
     """
-    # Parse the hotkey string
-    keys = [k.strip().lower() for k in hotkey_str.replace("+", " ").split()]
-    
+    text = hotkey_str.strip().lower()
+    if text == "+" or text.endswith("++"):
+        text = text[:-1] + " plus"
+    keys = text.replace("+", " ").split()
+
     mapped_keys = []
     for key in keys:
         if key in KEY_MAPPING:
@@ -467,10 +527,7 @@ def map_keys_to_pyautogui(hotkey_str: str) -> List[str]:
         elif len(key) == 1:  # Single character (letter/number)
             mapped_keys.append(key)
         else:
-            logger.warning(f"Unknown key: '{key}'")
-            # If unknown but not mapping, keep as is (pyautogui might handle it)
-            mapped_keys.append(key)
-            
+            raise ValueError(f"I don't know the key '{key}'. Examples: ctrl+c, alt+tab, win+d, f5, enter.")
     return mapped_keys
 
 
@@ -524,15 +581,17 @@ def _paste_text_via_clipboard(pyautogui: Any, text: str) -> None:
         previous = pyperclip.paste()
     except Exception:
         previous = None
-    pyperclip.copy(text)
-    time.sleep(0.1)
-    pyautogui.hotkey("ctrl", "v")
-    time.sleep(0.3)  # let the target app read the clipboard before restoring it
-    if previous is not None:
-        try:
-            pyperclip.copy(previous)
-        except Exception:
-            pass
+    try:
+        pyperclip.copy(text)
+        time.sleep(0.1)
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.3)  # let the target app read the clipboard before restoring it
+    finally:
+        if previous is not None:
+            try:
+                pyperclip.copy(previous)
+            except Exception:
+                pass
 
 
 def _type_text(pyautogui: Any, text: str, interval: float, method: str) -> None:

@@ -53,7 +53,7 @@ async def _run(args: list[str], timeout: float, stdin_text: Optional[str] = None
             process.communicate(stdin_text.encode("utf-8") if stdin_text is not None else None), timeout
         )
     except asyncio.TimeoutError:
-        process.kill()
+        await tools.end_process(process)
         return 124, "DeskDive was still working after the time limit, so it was stopped."
     finally:
         if _running is process:
@@ -108,9 +108,5 @@ async def stop() -> str:
     process = _running
     if process is None or process.returncode is not None:
         return "DeskDive isn't running a task from here."
-    process.terminate()
-    try:
-        await asyncio.wait_for(process.wait(), 10)
-    except asyncio.TimeoutError:
-        process.kill()
+    await tools.end_process(process)
     return "DeskDive stopped."

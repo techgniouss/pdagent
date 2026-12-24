@@ -27,6 +27,7 @@ Only one run at a time; ``stop`` ends the run this bot started.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import logging
 import os
 import re
@@ -226,11 +227,13 @@ async def run(agent: Agent, task: str, preview: bool, ask: AskFn) -> str:
     current = Run(agent=agent, process=process)
     _current = current
     asked_at = -1
+    received = 0  # bytes read in all; the kept output has a limit, so its length stops growing
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
     try:
         deadline = time.time() + RUN_TIMEOUT_SECS
         while True:
             if time.time() > deadline:
-                process.kill()
+                await tools.end_process(process)
                 current.output += "\n(stopped: it was still working after 15 minutes)"
                 break
             try:
@@ -240,12 +243,13 @@ async def run(agent: Agent, task: str, preview: bool, ask: AskFn) -> str:
             if chunk == b"":
                 break
             if chunk:
-                current.output = (current.output + chunk.decode("utf-8", "replace"))[-_OUTPUT_LIMIT:]
+                received += len(chunk)
+                current.output = (current.output + decoder.decode(chunk))[-_OUTPUT_LIMIT:]
                 continue
             # No new output for a second: is it waiting on a question?
             question = waiting_question(current.output)
-            if question and len(current.output) != asked_at:
-                asked_at = len(current.output)
+            if question and received != asked_at:
+                asked_at = received
                 waited_from = time.time()
                 approved = await ask(question)
                 deadline += time.time() - waited_from  # your time to decide doesn't count
@@ -257,7 +261,8 @@ async def run(agent: Agent, task: str, preview: bool, ask: AskFn) -> str:
                 except asyncio.TimeoutError:
                     extra = b""
                 if extra:
-                    current.output = (current.output + extra.decode("utf-8", "replace"))[-_OUTPUT_LIMIT:]
+                    received += len(extra)
+                    current.output = (current.output + decoder.decode(extra))[-_OUTPUT_LIMIT:]
                     continue
                 if process.returncode is None and process.stdin is not None:
                     try:
@@ -280,11 +285,7 @@ async def stop() -> str:
     current = running()
     if current is None:
         return "No screen-agent task from here is running."
-    current.process.terminate()
-    try:
-        await asyncio.wait_for(current.process.wait(), 10)
-    except asyncio.TimeoutError:
-        current.process.kill()
+    await tools.end_process(current.process)
     return f"{current.agent.label} stopped."
 
 
@@ -399,7 +400,7 @@ async def pull_models(profile: str) -> str:
     try:
         out, _ = await asyncio.wait_for(process.communicate(), 3 * 60 * 60)
     except asyncio.TimeoutError:
-        process.kill()
+        await tools.end_process(process)
         return "The download was still going after 3 hours, so it was stopped."
     text = clean(out.decode("utf-8", "replace")).strip()
     ok = process.returncode == 0

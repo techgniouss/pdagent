@@ -72,26 +72,24 @@ def find_adapter_window(key: str) -> object | None:
 
 
 async def activate_adapter_window(window: object) -> bool:
-    """Best-effort restore+activate helper for pygetwindow-like objects."""
-    try:
-        if getattr(window, "isMinimized", False):
-            window.restore()
-            await asyncio.sleep(0.4)
-        window.activate()
-        await asyncio.sleep(0.3)
-        return True
-    except Exception as exc:
-        logger.debug("Window activation skipped: %s", exc)
-        return False
+    """Restore and activate a window. True only when it really is in front."""
+    from pocket_desk_agent.window_utils import bring_window_to_front
+
+    return await asyncio.to_thread(bring_window_to_front, window)
 
 
 def window_region(window: object) -> Optional[tuple[int, int, int, int]]:
-    """Return (left, top, width, height) for a window object."""
+    """Return (left, top, width, height) for a window object.
+
+    Left and top are negative on a monitor to the left of or above the main one.
+    """
     try:
-        left = max(0, int(getattr(window, "left")))
-        top = max(0, int(getattr(window, "top")))
+        left = int(getattr(window, "left"))
+        top = int(getattr(window, "top"))
         width = max(1, int(getattr(window, "width")))
         height = max(1, int(getattr(window, "height")))
     except Exception:
         return None
+    if left <= -30000 or top <= -30000:
+        return None  # where Windows keeps minimized windows
     return left, top, width, height

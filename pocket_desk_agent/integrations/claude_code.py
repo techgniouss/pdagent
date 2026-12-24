@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from pocket_desk_agent.integrations import tools
+from pocket_desk_agent.integrations.approvals import turn_timeout
 from pocket_desk_agent.integrations.base import Approve, Choose, OnText, TurnResult
 
 logger = logging.getLogger(__name__)
@@ -28,7 +29,7 @@ TURN_TIMEOUT_SECS = 60 * 60
 
 def describe_tool(tool_name: str, input_data: dict) -> str:
     """One readable line or block for an approval message."""
-    if tool_name == "Bash":
+    if tool_name in {"Bash", "PowerShell"}:
         text = f"Run this command?\n\n{input_data.get('command', '')}"
         if input_data.get("description"):
             text += f"\n\nWhy: {input_data['description']}"
@@ -40,9 +41,9 @@ def describe_tool(tool_name: str, input_data: dict) -> str:
     if tool_name == "WebFetch":
         return f"Fetch this page?\n\n{input_data.get('url', '')}"
     try:
-        detail = json.dumps(input_data, ensure_ascii=False)[:600]
+        detail = json.dumps(input_data, ensure_ascii=False, indent=1)
     except (TypeError, ValueError):
-        detail = str(input_data)[:600]
+        detail = str(input_data)
     return f"Use {tool_name}?\n\n{detail}"
 
 
@@ -147,6 +148,9 @@ class ClaudeCodeBackend:
             permission_mode="default",
             can_use_tool=can_use_tool,
             resume=session_id or None,
+            # The SDK adds these to the bot's own environment, so the bot's
+            # keys can only be blanked, not left out.
+            env={name: "" for name in tools.secret_names(from_bot_files=True) if os.environ.get(name)},
             continue_conversation=bool(continue_last and not session_id),
             hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[keep_stream_open])]},
         )
@@ -179,7 +183,7 @@ class ClaudeCodeBackend:
         self._running.add(user_id)
         self._stop_requested.discard(user_id)
         try:
-            await asyncio.wait_for(drive(), TURN_TIMEOUT_SECS)
+            await asyncio.wait_for(drive(), turn_timeout(TURN_TIMEOUT_SECS))
         except asyncio.TimeoutError:
             result.status = "interrupted"
         except Exception as exc:

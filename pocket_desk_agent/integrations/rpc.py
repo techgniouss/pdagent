@@ -16,6 +16,8 @@ import os
 import subprocess
 from typing import Any, Awaitable, Callable, Optional
 
+from pocket_desk_agent.integrations import tools
+
 logger = logging.getLogger(__name__)
 
 NotificationHandler = Callable[[str, dict], None]
@@ -74,6 +76,7 @@ class StdioJsonRpc:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=_STREAM_LIMIT,
+            env=tools.child_env(coding_agent=True),  # without the bot's own keys
             **kwargs,
         )
         self._reader = asyncio.create_task(self._read_loop())
@@ -83,15 +86,10 @@ class StdioJsonRpc:
         proc = self.proc
         if proc is None:
             return
-        if proc.returncode is None:
-            try:
-                proc.terminate()
-                await asyncio.wait_for(proc.wait(), 5)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+        try:
+            await tools.end_process(proc)
+        except Exception as exc:
+            logger.debug("%s: could not end it: %s", self.name, exc)
         for task in (self._reader, self._stderr_reader):
             if task:
                 task.cancel()

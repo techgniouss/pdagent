@@ -35,11 +35,13 @@ while True:
                 {"optionId": "no", "name": "Reject", "kind": "reject_once"},
             ]}})
         answer = read()
+        if answer.get("method") == "session/cancel":
+            answer = read()  # a cancelled turn ends once its open question is answered
         outcome = answer["result"]["outcome"]
         picked = outcome.get("optionId", outcome["outcome"])
         send({"method": "session/update", "params": {"sessionId": sid, "update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"Picked {picked}."}}}})
-        send({"id": message["id"], "result": {"stopReason": "end_turn"}})
+        send({"id": message["id"], "result": {"stopReason": "cancelled" if picked == "cancelled" else "end_turn"}})
     elif method == "session/cancel":
         continue
     elif "id" in message:

@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 GETFILE_STATE_TIMEOUT_SECS = 600
 # Keeps the browser message under Telegram's 4096-character limit.
 _GETFILE_MAX_LISTED_ITEMS = 60
+_GETFILE_MAX_LIST_CHARS = 3300
 
 
 def _format_blocked_file_message(path: Path) -> str:
@@ -43,20 +44,24 @@ def _list_getfile_items(folder_path: Path) -> list[Path]:
     return sorted(items, key=lambda item: (not item.is_dir(), item.name.lower()))
 
 
-def _render_getfile_browser(folder_path: Path) -> str:
-    """Build the interactive folder browser message for /getfile."""
+def _render_getfile_browser(folder_path: Path) -> tuple[str, list[Path]]:
+    """The folder browser message for /getfile, and the items its numbers stand for."""
     try:
         items = _list_getfile_items(folder_path)
     except Exception as exc:
         logger.error("Error reading /getfile folder %s: %s", folder_path, exc, exc_info=True)
-        return f"❌ Error reading folder: {exc}"
+        return f"❌ Error reading folder: {exc}", []
 
     message = f"📂 /getfile browser\n\nCurrent path:\n{folder_path}\n\n"
 
+    shown: list[Path] = []
     if not items:
         message += "(empty folder)\n\n"
     else:
         for index, item in enumerate(items[:_GETFILE_MAX_LISTED_ITEMS], 1):
+            if len(message) + len(item.name) > _GETFILE_MAX_LIST_CHARS:
+                break
+            shown.append(item)
             if item.is_dir():
                 message += f"{index}. 📁 {item.name}/\n"
                 continue
@@ -72,7 +77,7 @@ def _render_getfile_browser(folder_path: Path) -> str:
             label = "🚫" if file_manager.is_blocked_download_file(item) else "📄"
             message += f"{index}. {label} {item.name} ({size_str}, modified {mtime_str})\n"
 
-    hidden = len(items) - _GETFILE_MAX_LISTED_ITEMS
+    hidden = len(items) - len(shown)
     if hidden > 0:
         message += (
             f"\n... {hidden} more item(s) not shown. "
@@ -85,7 +90,18 @@ def _render_getfile_browser(folder_path: Path) -> str:
         "- `back` to go up one folder\n"
         "- `cancel` to exit"
     )
-    return message
+    return message, shown
+
+
+async def _show_getfile_folder(update: Update, user_id: int, folder_path: Path) -> None:
+    """Show a folder and keep what each number means until the next one is shown."""
+    text, shown = _render_getfile_browser(folder_path)
+    getfile_retrieval_state[user_id] = {
+        "current_path": folder_path,
+        "timestamp": time.time(),
+        "items": shown,
+    }
+    await update.message.reply_text(text)
 
 
 async def _send_requested_file(
@@ -210,11 +226,7 @@ async def getfile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     current_path = file_manager.get_current_dir(user_id)
     reset_selection_workflows(user_id, keep="getfile")
-    getfile_retrieval_state[user_id] = {
-        "current_path": current_path,
-        "timestamp": time.time(),
-    }
-    await update.message.reply_text(_render_getfile_browser(current_path))
+    await _show_getfile_folder(update, user_id, current_path)
 
 
 async def find_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -290,27 +302,21 @@ async def check_getfile_selection(update: Update, context: ContextTypes.DEFAULT_
             )
             return True
 
-        state["current_path"] = parent
-        state["timestamp"] = time.time()
-        await update.message.reply_text(_render_getfile_browser(parent))
+        await _show_getfile_folder(update, user_id, parent)
         return True
 
     if not selection.isdigit():
         await update.message.reply_text("❌ Please reply with a number, `back`, or `cancel`.", parse_mode="Markdown")
         return True
 
-    try:
-        items = _list_getfile_items(current_path)
-    except Exception as exc:
-        logger.error("Error listing /getfile items in %s: %s", current_path, exc, exc_info=True)
-        getfile_retrieval_state.pop(user_id, None)
-        await update.message.reply_text(f"❌ Error reading folder: {exc}")
-        return True
-
-    shown = min(len(items), _GETFILE_MAX_LISTED_ITEMS)
+    # The items as they were shown: the folder may have changed since.
+    items = state["items"]
     index = int(selection)
-    if index < 1 or index > shown:
-        await update.message.reply_text(f"❌ Invalid selection. Please choose 1-{shown}.")
+    if index < 1 or index > len(items):
+        await update.message.reply_text(
+            f"❌ Invalid selection. Please choose 1-{len(items)}." if items
+            else "❌ There's nothing to pick here. Reply `back` or `cancel`."
+        )
         return True
 
     selected_item = items[index - 1]
@@ -322,9 +328,12 @@ async def check_getfile_selection(update: Update, context: ContextTypes.DEFAULT_
         await update.message.reply_text("❌ Access denied: that item resolves outside the approved directories.")
         return True
 
+    if not selected_item.exists():
+        await update.message.reply_text(f"❌ {selected_item.name} isn't there any more. Send /getfile for a fresh list.")
+        return True
+
     if selected_item.is_dir():
-        state["current_path"] = selected_item
-        await update.message.reply_text(_render_getfile_browser(selected_item))
+        await _show_getfile_folder(update, user_id, selected_item)
         return True
 
     if file_manager.is_blocked_download_file(selected_item):
@@ -352,10 +361,10 @@ def approvedirs_list_text() -> str:
 def apply_approved_dirs(new_dirs: list[Path]) -> None:
     """Apply a new approved-directory list at runtime and persist it to disk."""
     from pocket_desk_agent.config import Config
-    from pocket_desk_agent.configure import persist_approved_directories
+    from pocket_desk_agent.configure import persist_approved_directories, set_saved_env
 
     raw = ",".join(str(d) for d in new_dirs)
-    os.environ["APPROVED_DIRECTORIES"] = raw
+    set_saved_env(APPROVED_DIRECTORIES=raw)
     Config.APPROVED_DIRECTORIES = new_dirs
 
     # Mirror FileManager.__init__'s implicit-append logic so the live
@@ -416,6 +425,12 @@ async def approvedirs_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             return
         if not new_dir.is_dir():
             await update.message.reply_text(f"❌ Not a directory: {new_dir}")
+            return
+        if "," in str(new_dir):
+            # The list is saved with commas between the folders.
+            await update.message.reply_text(
+                f"❌ I can't add a folder with a comma in its name:\n{new_dir}\n\nRename it, or add the folder above it."
+            )
             return
         current = list(Config.APPROVED_DIRECTORIES) or [Path.home()]
         if new_dir in current:

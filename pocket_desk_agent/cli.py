@@ -25,7 +25,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import os
 import shutil
 import subprocess
 import sys
@@ -45,9 +44,25 @@ def _tesseract_available() -> bool:
     """Return True if the Tesseract binary is installed and reachable."""
     try:
         import pytesseract
+        from pocket_desk_agent.automation_utils import _configure_tesseract
+
+        # Its Windows installer doesn't put it on PATH; look where it goes.
+        _configure_tesseract(pytesseract)
         pytesseract.get_tesseract_version()
         return True
     except Exception:
+        return False
+
+
+def _winget_install(package: str) -> bool:
+    """Install one package with winget. False when it failed or winget is missing."""
+    try:
+        return subprocess.run(
+            ["winget", "install", package, "--silent", "--accept-package-agreements", "--accept-source-agreements"],
+            check=False,
+        ).returncode == 0
+    except OSError:
+        print("winget isn't on this PC (it comes with \"App Installer\" from the Microsoft Store).")
         return False
 
 
@@ -63,16 +78,7 @@ def _ensure_tesseract() -> None:
         answer = input("Install via winget now? [Y/n]: ").strip().lower()
         if answer in ("", "y", "yes"):
             print("Installing Tesseract OCR via winget...")
-            result = subprocess.run(
-                [
-                    "winget", "install", "UB-Mannheim.TesseractOCR",
-                    "--silent",
-                    "--accept-package-agreements",
-                    "--accept-source-agreements",
-                ],
-                check=False,
-            )
-            if result.returncode == 0:
+            if _winget_install("UB-Mannheim.TesseractOCR"):
                 print("Tesseract OCR installed successfully.")
                 print("You may need to restart your terminal for PATH changes to take effect.")
             else:
@@ -87,62 +93,39 @@ def _ensure_tesseract() -> None:
         print("Install via apt:  sudo apt-get install tesseract-ocr")
 
 
-AGENT_DESKTOP_NPM_SPEC = "agent-desktop@1.4.1"  # pinned; bump after testing a newer release
-
-
 def _ensure_agent_desktop(interactive: bool = True) -> None:
-    """Offer to install agent-desktop (optional, Windows) for smoother app control.
+    """Install agent-desktop (recommended, Windows), after a yes.
 
-    agent-desktop lets the bot press buttons in desktop apps through Windows
-    accessibility instead of screen reading. It needs Node.js (npm). Without
-    it every feature still works the old way, so a failure here never stops
-    setup.
+    It lets the bot press buttons and type in desktop apps through Windows
+    accessibility instead of screen reading. Without it every feature still
+    works the old way, so a failure here never stops setup.
     """
     if sys.platform != "win32":
         return
-    from pocket_desk_agent import agent_desktop
+    from pocket_desk_agent import agent_desktop, agent_desktop_install
 
     agent_desktop.reset_cache()
     if agent_desktop.is_available():
         _print_agent_desktop_status()
         return
+    if not agent_desktop_install.is_offered():
+        return
 
-    print("\nOptional: agent-desktop is not installed.")
-    print("With it, Pocket Desk Agent can press buttons in apps like Claude and Antigravity")
-    print("through Windows accessibility, without stealing focus (used by /watchperm and /appbuttons).")
+    print("\nagent-desktop is not installed. It's recommended.")
+    print("With it, the bot presses buttons, reads text and types in apps like Claude, Codex and Antigravity")
+    print("directly, without taking over your screen.")
     if not interactive:
-        print(f"  Install later with: pdagent setup   (runs: npm install -g {AGENT_DESKTOP_NPM_SPEC})")
+        print("  Install it later from Telegram with /setup, or here with: pdagent setup")
         return
-
-    npm = shutil.which("npm")
-    if npm is None:
-        print("It needs Node.js, which is not installed.")
-        answer = input("Install Node.js LTS via winget now? [y/N]: ").strip().lower()
-        if answer not in ("y", "yes"):
-            print("Skipping. Install Node.js from https://nodejs.org, then run: pdagent setup")
-            return
-        result = subprocess.run(
-            ["winget", "install", "OpenJS.NodeJS.LTS", "--silent",
-             "--accept-package-agreements", "--accept-source-agreements"],
-            check=False,
-        )
-        if result.returncode != 0:
-            print("winget could not install Node.js. Install it from https://nodejs.org, then run: pdagent setup")
-            return
-        print("Node.js installed. Open a new terminal (so npm is on PATH) and run: pdagent setup")
+    if not _ask_yes(f"Install it now ({agent_desktop_install.DOWNLOAD_MB} MB download)?", interactive, default_yes=True):
+        print("Skipping. Add it any time from Telegram with /setup.")
         return
-
-    answer = input(f"Install agent-desktop now (npm install -g {AGENT_DESKTOP_NPM_SPEC})? [Y/n]: ").strip().lower()
-    if answer not in ("", "y", "yes"):
-        print("Skipping. Everything still works without it; run pdagent setup to add it later.")
-        return
-    # npm is a .cmd on Windows; CreateProcess runs it from its full path, and
-    # every argument here is fixed text, so there is nothing to inject.
-    result = subprocess.run([npm, "install", "-g", AGENT_DESKTOP_NPM_SPEC], check=False)
-    agent_desktop.reset_cache()
-    if result.returncode != 0 or not agent_desktop.is_available():
-        print("agent-desktop did not install. The bot keeps using screen reading (OCR) instead.")
-        print(f"  Try manually: npm install -g {AGENT_DESKTOP_NPM_SPEC}")
+    steps = {"downloading": "  Downloading...", "checking": "  Checking the download...", "trying": "  Trying it out..."}
+    try:
+        agent_desktop_install.install(lambda step: print(steps.get(step, step), flush=True))
+    except agent_desktop_install.InstallError as exc:
+        _safe_print(f"agent-desktop did not install. {exc}")
+        print("The bot reads the screen instead. Try again any time from Telegram with /setup.")
         return
     print("agent-desktop installed.")
     _print_agent_desktop_status()
@@ -151,10 +134,7 @@ def _ensure_agent_desktop(interactive: bool = True) -> None:
 def _print_agent_desktop_status() -> None:
     from pocket_desk_agent import agent_desktop
 
-    envelope = agent_desktop.run(["status"])
-    data = (envelope or {}).get("data") or {}
-    permissions = data.get("permissions") or {}
-    access = permissions.get("accessibility", "unknown")
+    access = agent_desktop.screen_access(agent_desktop.run(["status"]))
     print(f"agent-desktop: {agent_desktop.find_executable()} (UI Automation access: {access})")
     if access == "denied":
         print("  Run the bot in your normal signed-in Windows session (not as a service) so it can use UI Automation.")
@@ -169,30 +149,34 @@ def _run_foreground() -> int:
 
 
 def _run_background() -> int:
-    """Spawn the bot in the background and return immediately."""
+    """Start the bot in the background, and wait to see that it came up."""
+    from pocket_desk_agent.bot_launch import CONSOLE_LOG, start_and_check
+    from pocket_desk_agent.process_utils import running_bot_pid
+
     ensure_app_dir()
     log_file = app_path("bot.log")
-    creationflags = 0
-    child_env = dict(os.environ)
-    child_env["PDAGENT_ENABLE_RELOADER"] = "0"
-    if sys.platform == "win32":
-        creationflags = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
-        )
-
+    pid = running_bot_pid(existing_app_path("bot.pid"))
+    if pid is not None:
+        _safe_print(f"The bot is already running (PID {pid}). To start it again: pdagent restart")
+        return 0
     _auto_configure()
-    with open(log_file, "ab") as log:
-        subprocess.Popen(
-            [sys.executable, "-m", "pocket_desk_agent.main"],
-            stdout=log,
-            stderr=log,
-            stdin=subprocess.DEVNULL,
-            env=child_env,
-            creationflags=creationflags,
-            close_fds=True,
+    _safe_print("Starting Pocket Desk Agent...")
+    try:
+        connected, reason = start_and_check()
+    except OSError as exc:
+        _safe_print(f"❌ The bot couldn't be started: {exc}")
+        return 1
+    if connected is False:
+        _safe_print(f"❌ The bot stopped right after starting.\n{reason}")
+        _safe_print(f"To fix the settings: pdagent configure. Full logs: {log_file} and {app_path(CONSOLE_LOG)}")
+        return 1
+    if connected is None:
+        _safe_print(
+            "The bot is running, but it hasn't reached Telegram yet. It keeps trying; "
+            f"check this PC's internet connection. Logs: {log_file}"
         )
-    _safe_print(f"Pocket Desk Agent started in background. Logs: {log_file}")
+        return 0
+    _safe_print(f"✅ Pocket Desk Agent is running in the background. Send /menu to your bot. Logs: {log_file}")
     return 0
 
 
@@ -200,10 +184,36 @@ def _auto_configure() -> None:
     """Auto-trigger the setup wizard and system dependency check on first run."""
     from pocket_desk_agent.configure import has_config, run_configure_wizard
 
-    if not has_config() and not existing_app_path(".env").exists():
+    from pocket_desk_agent.config import Config
+
+    # Settings given as environment variables are a complete setup too.
+    if not has_config() and not existing_app_path(".env").exists() and Config.validate():
         run_configure_wizard(reconfigure=False)
-        _ensure_tesseract()
-        _ensure_agent_desktop()
+        _setup_programs()
+        _print_next_steps()
+
+
+def _setup_programs() -> None:
+    """The programs the bot works with, one after the other, each only after a yes."""
+    print("\nPrograms the bot works with")
+    print("-" * 40)
+    _ensure_tesseract()
+    _ensure_agent_desktop()
+
+
+def _print_next_steps() -> None:
+    """What to do once the first setup on the PC is done."""
+    from pocket_desk_agent.config import Config
+
+    Config.load()
+    name = Config.TELEGRAM_BOT_USERNAME.strip().lstrip("@")
+    where = f"https://t.me/{name}" if name else "your bot's chat in Telegram"
+    print("\nWhat's next")
+    print("-" * 40)
+    print("  The bot starts now. Then, on your phone:")
+    print(f"    1. Open {where} and press Start.")
+    print("    2. Send /setup. It shows what is ready and helps with the rest, step by step.")
+    print("    3. Send /menu to use it.")
 
 
 def _configure() -> int:
@@ -453,9 +463,8 @@ def _ensure_coding_agents(interactive: bool = True) -> None:
 
 
 def _setup() -> int:
-    """Check and install system dependencies (Tesseract OCR, optional agent-desktop and agents)."""
-    _ensure_tesseract()
-    _ensure_agent_desktop()
+    """Check and install what the bot works with (Tesseract OCR, agent-desktop, coding agents)."""
+    _setup_programs()
     _ensure_coding_agents()
     return 0
 
@@ -496,7 +505,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status", help="Check whether the bot is running")
     sub.add_parser("restart", help="Restart the bot in the background")
     sub.add_parser("configure", help="Run the interactive configuration wizard")
-    sub.add_parser("setup", help="Check and install dependencies (Tesseract OCR; optional agent-desktop and coding agents)")
+    sub.add_parser("setup", help="Check and install dependencies (Tesseract OCR, agent-desktop, coding agents)")
     startup = sub.add_parser(
         "startup",
         help="Manage automatic startup after Windows login",
@@ -534,7 +543,14 @@ def main(argv: list[str] | None = None) -> int:
         "version": _version,
     }
 
-    return dispatch[args.command]()
+    try:
+        return dispatch[args.command]()
+    except EOFError:
+        _safe_print("This asks questions, so it needs a terminal window you can type in.")
+        return 1
+    except KeyboardInterrupt:
+        print()
+        return 130
 
 
 if __name__ == "__main__":

@@ -12,14 +12,10 @@ dev: install
 	pdagent
 
 setup: install
-	@if [ ! -f .env ]; then \
-		cp .env.example .env; \
-		echo "Created .env from example. Please edit it with your tokens."; \
-	fi
-	@python scripts/manage_auth.py
+	pdagent configure
 
 test:
-	@echo "No automated test cases are configured for this repository."
+	python -m pytest
 
 lint:
 	flake8 pocket_desk_agent/

@@ -60,15 +60,12 @@ def find_chat_box(spec: AppSpec):
     """The app's message box: a known name first, else the only text field."""
     from pocket_desk_agent import agent_desktop
 
-    wanted = {n.lower() for n in spec.box_names}
+    # One look for all of them: in a long chat each look takes seconds.
+    fields = agent_desktop.find_elements(spec.app, role="textfield", limit=0)
     for name in spec.box_names:
-        exact = [
-            f for f in agent_desktop.find_elements(spec.app, role="textfield", name=name, limit=5)
-            if f.name.strip().lower() in wanted
-        ]
+        exact = [f for f in fields if f.name.strip().lower() == name.lower()]
         if len(exact) == 1:
             return exact[0]
-    fields = agent_desktop.find_elements(spec.app, role="textfield", limit=3)
     return fields[0] if len(fields) == 1 else None
 
 
@@ -77,7 +74,7 @@ def send(spec: AppSpec, text: str) -> tuple[bool, str]:
     from pocket_desk_agent import agent_desktop
 
     if not agent_desktop.is_available():
-        return False, "This needs agent-desktop on the PC (npm install -g agent-desktop, or: pdagent setup)."
+        return False, "This needs agent-desktop. Send /setup agent-desktop and I'll install it."
     text = (text or "").strip()
     if not text:
         return False, "There's no message to send."
@@ -109,6 +106,12 @@ def new_text(before: str, after: str) -> str:
     """What appeared after the message was sent (the reply, as far as the window shows)."""
     if not before:
         return after
+    # Text that always stands at the bottom (a footer, the message box) is no reply.
+    old, new = before.rstrip().splitlines(), after.rstrip().splitlines()
+    while old and new and old[-1] == new[-1]:
+        old.pop()
+        new.pop()
+    before, after = "\n".join(old), "\n".join(new)
     if after.startswith(before):
         return after[len(before):].strip()
     # The window scrolled: keep what follows the last line we had seen.
@@ -144,13 +147,14 @@ async def follow_reply(
         if stop is not None and stop.is_set():
             return shown, "interrupted"
         now_text = await asyncio.to_thread(agent_desktop.last_text, spec.app, max_chars=6000)
-        reply = new_text(before, now_text)
+        # An empty answer means the window couldn't be read just now, not that the reply is gone.
+        reply = new_text(before, now_text) if now_text else shown
         waiting_on_prompt = await check_prompts()
         if reply != shown:
             shown = reply
             last_change = clock()
             await on_text(reply)
-        elif waiting_on_prompt:
+        elif waiting_on_prompt or not now_text:
             last_change = clock()
         if shown and clock() - last_change >= quiet_secs:
             return shown, "completed"

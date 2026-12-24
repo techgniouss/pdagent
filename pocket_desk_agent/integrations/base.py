@@ -22,6 +22,14 @@ class TurnResult:
 
 
 @dataclass
+class Job:
+    """One message being worked on, from the moment it was sent."""
+
+    session_id: Optional[str] = None  # known once the agent has started
+    stop_requested: bool = False
+
+
+@dataclass
 class SessionInfo:
     id: str
     title: str

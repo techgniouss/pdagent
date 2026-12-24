@@ -9,8 +9,8 @@ import re
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from pocket_desk_agent.async_utils import spawn_background_task
-from pocket_desk_agent.automation_utils import find_text_in_image, validate_command_name
+from pocket_desk_agent.async_utils import reply_long_text, spawn_background_task
+from pocket_desk_agent.automation_utils import find_text_in_image, grab_region, validate_command_name
 from pocket_desk_agent.command_registry import get_registry
 from pocket_desk_agent.desktop_adapters import (
     activate_adapter_window,
@@ -35,21 +35,25 @@ logger = logging.getLogger(__name__)
 _WAIT_TEXT_SCOPE_PATTERN = re.compile(r"(?:^|\s)scope=([a-zA-Z_]+)(?:\s|$)")
 _WAIT_TEXT_TIMEOUT_PATTERN = re.compile(r"(?:^|\s)timeout=([a-zA-Z0-9]+)(?:\s|$)")
 _WAIT_TEXT_INTERVAL_PATTERN = re.compile(r"(?:^|\s)interval=([a-zA-Z0-9]+)(?:\s|$)")
+_VAR_NAME_PATTERN = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 _TEMPLATE_VAR_PATTERN = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 
 
 def _parse_template_variables(raw_args: list[str]) -> dict[str, str]:
+    """``name=my project branch=main``: a value runs until the next ``word=``."""
     variables: dict[str, str] = {}
+    current = ""
     for token in raw_args:
-        if "=" not in token:
-            continue
-        key, value = token.split("=", 1)
-        cleaned_key = key.strip()
-        cleaned_value = value.strip()
-        if not cleaned_key:
-            continue
-        variables[cleaned_key] = cleaned_value
-    return variables
+        key, equals, value = token.partition("=")
+        if equals and _VAR_NAME_PATTERN.fullmatch(key.strip()):
+            current = key.strip()
+            variables[current] = value.strip()
+        elif current:
+            variables[current] = f"{variables[current]} {token}".strip()
+    return {
+        key: value[1:-1] if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'" else value
+        for key, value in variables.items()
+    }
 
 
 def _render_template(template: str, variables: dict[str, str]) -> tuple[str, list[str]]:
@@ -175,23 +179,9 @@ async def recipeaddwaittext_command(update: Update, context: ContextTypes.DEFAUL
         return
 
     recipe_name = context.args[0].strip()
-    raw_tail = update.message.text.partition(" ")[2].strip()
-    raw_payload = raw_tail[len(recipe_name) :].strip()
-    if not raw_payload:
-        await update.message.reply_text(
-            "Please provide wait text and options.\n"
-            "Example: /recipeaddwaittext claude_fix Ready to code | timeout=2m scope=claude interval=10s"
-        )
-        return
-
-    if "|" not in raw_payload:
-        await update.message.reply_text(
-            "Use '|' to separate text from options.\n"
-            "Example: /recipeaddwaittext claude_fix Ready | timeout=2m scope=claude"
-        )
-        return
-
-    text_part, _, option_part = raw_payload.partition("|")
+    # From the arguments, not the message: "/recipe add waittext" and the
+    # buttons come here too, and their message reads differently.
+    text_part, _, option_part = " ".join(context.args[1:]).partition("|")
     wait_text = text_part.strip()
     options = option_part.strip()
     if not wait_text:
@@ -199,11 +189,7 @@ async def recipeaddwaittext_command(update: Update, context: ContextTypes.DEFAUL
         return
 
     timeout_match = _WAIT_TEXT_TIMEOUT_PATTERN.search(options)
-    if not timeout_match:
-        await update.message.reply_text("Missing required option: timeout=<duration>.")
-        return
-
-    timeout_delta = parse_duration_spec(timeout_match.group(1).strip())
+    timeout_delta = parse_duration_spec(timeout_match.group(1).strip() if timeout_match else "2m")
     if not timeout_delta:
         await update.message.reply_text("Invalid timeout value. Example: timeout=2m")
         return
@@ -308,7 +294,7 @@ async def recipeshow_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 f"interval={step.metadata.get('interval_seconds', '?')}s]"
             )
         lines.append(f"{index}. {step.kind}: {details}")
-    await update.message.reply_text("\n".join(lines))
+    await reply_long_text(update.message, "\n".join(lines))
 
 
 async def recipedelete_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -473,7 +459,7 @@ async def _wait_for_text(
                 await activate_adapter_window(window)
                 region = window_region(window)
                 if region:
-                    image = await asyncio.to_thread(pyautogui.screenshot, region=region)
+                    image = await asyncio.to_thread(grab_region, region)
 
         if image is not None:
             matches = await asyncio.to_thread(find_text_in_image, image, search_text)

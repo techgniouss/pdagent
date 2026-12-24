@@ -1,12 +1,11 @@
 """Command registry for storing and managing custom automation commands."""
 
-import json
 import logging
 from typing import Dict, List, Optional
 from dataclasses import dataclass
 
 from pocket_desk_agent.app_paths import app_path, existing_app_path
-from pocket_desk_agent.json_store import atomic_write_json, quarantine_corrupt_file
+from pocket_desk_agent.json_store import atomic_write_json, quarantine_corrupt_file, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -57,28 +56,22 @@ class CommandRegistry:
         """
         try:
             if REGISTRY_PATH.exists():
-                with open(REGISTRY_PATH, 'r', encoding='utf-8') as f:
-                    self.registry = json.load(f)
+                self.registry = read_json(REGISTRY_PATH, dict)
                 logger.info(f"Loaded {len(self.registry)} commands from registry")
                 return True
             legacy_path = existing_app_path("custom_commands.json")
             if legacy_path.exists():
-                with open(legacy_path, 'r', encoding='utf-8') as f:
-                    self.registry = json.load(f)
+                self.registry = read_json(legacy_path, dict)
                 logger.info(f"Loaded {len(self.registry)} commands from legacy registry")
                 return True
             else:
                 logger.info("No existing registry file, starting with empty registry")
                 self.registry = {}
                 return True
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse registry JSON: {e}")
-            logger.warning("Starting with empty registry due to corrupted file")
-            quarantine_corrupt_file(REGISTRY_PATH)
-            self.registry = {}
-            return False
         except Exception as e:
+            # Moved aside, so the next save can't write over what was in it.
             logger.error(f"Failed to load command registry: {e}", exc_info=True)
+            quarantine_corrupt_file(REGISTRY_PATH)
             self.registry = {}
             return False
     

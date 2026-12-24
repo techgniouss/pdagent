@@ -8,7 +8,7 @@ import logging
 import platform
 import re
 import time
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
@@ -25,6 +25,7 @@ from pocket_desk_agent.desktop_adapters import (
 )
 from pocket_desk_agent.scheduler_registry import ScheduledTask, get_scheduler_registry
 from pocket_desk_agent.scheduling_utils import (
+    DURATION_PATTERN,
     format_duration,
     format_eta,
     get_task_due_at,
@@ -145,7 +146,7 @@ def parse_screen_watch_request(
     """Parse ``<text> every <interval> press <hotkey>`` with optional scope/cooldown."""
     normalized = " ".join(raw_text.strip().split())
     match = re.fullmatch(
-        r"(.+?)\s+every\s+([^\s]+)\s+(?:(?:press|send|hit)\s+)?(.+)",
+        rf"(.+?)\s+every\s+({DURATION_PATTERN})\s+(?:(?:press|send|hit)\s+)?(.+)",
         normalized,
         flags=re.IGNORECASE,
     )
@@ -160,7 +161,7 @@ def parse_screen_watch_request(
 
     while hotkey:
         cooldown_match = re.search(
-            r"\s+cooldown\s+([^\s]+)\s*$", hotkey, flags=re.IGNORECASE
+            rf"\s+cooldown\s+({DURATION_PATTERN})\s*$", hotkey, flags=re.IGNORECASE
         )
         if cooldown_match:
             cooldown_delta = parse_duration_spec(cooldown_match.group(1).strip())
@@ -179,6 +180,8 @@ def parse_screen_watch_request(
             scope = scope_match.group(1).strip().lower()
             hotkey = hotkey[: scope_match.start()].strip()
             continue
+        if re.search(r"\scooldown\s", hotkey, flags=re.IGNORECASE):
+            return None  # "cooldown soon"
 
         break
 
@@ -206,7 +209,7 @@ def parse_screen_notify_request(
     """Parse ``<text> every <interval>`` with optional scope/cooldown."""
     normalized = " ".join(raw_text.strip().split())
     match = re.fullmatch(
-        r"(.+?)\s+every\s+([^\s]+)(.*)",
+        rf"(.+?)\s+every\s+({DURATION_PATTERN})(.*)",
         normalized,
         flags=re.IGNORECASE,
     )
@@ -221,7 +224,7 @@ def parse_screen_notify_request(
 
     while suffix:
         cooldown_match = re.search(
-            r"(?:^|\s)cooldown\s+([^\s]+)\s*$", suffix, flags=re.IGNORECASE
+            rf"(?:^|\s)cooldown\s+({DURATION_PATTERN})\s*$", suffix, flags=re.IGNORECASE
         )
         if cooldown_match:
             cooldown_delta = parse_duration_spec(cooldown_match.group(1).strip())
@@ -240,7 +243,7 @@ def parse_screen_notify_request(
             scope = scope_match.group(1).strip().lower()
             suffix = suffix[: scope_match.start()].strip()
             continue
-        break
+        return None  # something that isn't understood, e.g. an unknown app
 
     interval_delta = parse_duration_spec(interval_spec)
     if (
@@ -965,6 +968,16 @@ async def execute_scheduled_task(
         return False, str(exc)
 
 
+async def _notify(bot, task: ScheduledTask, text: str) -> bool:
+    """Tell the task's owner. A message that can't be sent never stops the task."""
+    try:
+        await bot.send_message(chat_id=task.user_id, text=text)
+        return True
+    except Exception as exc:
+        logger.warning("Couldn't send a message about task %s: %s", task.id, exc)
+        return False
+
+
 async def run_custom_actions(actions: Iterable) -> None:
     """Run a sequence of saved custom actions without a Telegram update object."""
     import pyautogui
@@ -999,6 +1012,10 @@ async def run_custom_actions(actions: Iterable) -> None:
                     else:
                         send_hotkey(pyautogui, *keys)
 
+        elif action.type == "typetext":
+            if action.args:
+                await asyncio.to_thread(typewrite_text, pyautogui, action.args[0], interval=0.02)
+
         elif action.type == "clipboard":
             if action.args:
                 pyperclip.copy(action.args[0])
@@ -1020,25 +1037,13 @@ async def run_custom_actions(actions: Iterable) -> None:
 
         elif action.type == "smartclick":
             if action.args:
-                try:
-                    screenshot = await asyncio.to_thread(pyautogui.screenshot)
-                    matches = await asyncio.to_thread(
-                        find_text_in_image, screenshot, action.args[0]
-                    )
-                    if matches:
-                        pyautogui.click(matches[0].x, matches[0].y)
-                        logger.info(
-                            "[scheduler] smartclick '%s' at (%s, %s)",
-                            action.args[0],
-                            matches[0].x,
-                            matches[0].y,
-                        )
-                    else:
-                        logger.info(
-                            "[scheduler] smartclick '%s': not found", action.args[0]
-                        )
-                except Exception as exc:
-                    logger.warning("[scheduler] smartclick failed: %s", exc)
+                screenshot = await asyncio.to_thread(pyautogui.screenshot)
+                matches = await asyncio.to_thread(find_text_in_image, screenshot, action.args[0])
+                if not matches:
+                    # The steps after it would type into whatever is there instead.
+                    raise RuntimeError(f"'{action.args[0]}' isn't on the screen, so I stopped before the next step.")
+                pyautogui.click(matches[0].x, matches[0].y)
+                logger.info("[scheduler] smartclick '%s' at (%s, %s)", action.args[0], matches[0].x, matches[0].y)
 
         elif action.type == "clicktext":
             if len(action.args) >= 2:
@@ -1075,9 +1080,9 @@ async def _execute_scheduled_claude_prompt(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
     prompt = task.command.replace("claude_msg:", "", 1)
-    await bot.send_message(
-        chat_id=task.user_id,
-        text=f"Executing scheduled Claude prompt:\n{prompt}",
+    await _notify(
+        bot, task,
+        f"Executing scheduled Claude prompt:\n{prompt}",
     )
 
     from pocket_desk_agent.handlers.claude import (
@@ -1102,9 +1107,9 @@ async def _execute_scheduled_claude_prompt(
 
     await asyncio.to_thread(send_prompt_to_claude, window, prompt)
 
-    await bot.send_message(
-        chat_id=task.user_id,
-        text="Scheduled Claude prompt sent successfully.",
+    await _notify(
+        bot, task,
+        "Scheduled Claude prompt sent successfully.",
     )
     return True, None
 
@@ -1113,9 +1118,9 @@ async def _execute_scheduled_custom_command(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
     command_name = task.command.replace("custom_cmd:", "", 1)
-    await bot.send_message(
-        chat_id=task.user_id,
-        text=f"Executing scheduled automation: {command_name}",
+    await _notify(
+        bot, task,
+        f"Executing scheduled automation: {command_name}",
     )
 
     from pocket_desk_agent.command_registry import get_registry
@@ -1127,9 +1132,9 @@ async def _execute_scheduled_custom_command(
     await run_custom_actions(actions)
 
     if not task.interval_seconds:
-        await bot.send_message(
-            chat_id=task.user_id,
-            text=f"Scheduled automation '{command_name}' completed.",
+        await _notify(
+            bot, task,
+            f"Scheduled automation '{command_name}' completed.",
         )
     return True, None
 
@@ -1138,9 +1143,9 @@ async def _execute_scheduled_shutdown(
     task: ScheduledTask, bot
 ) -> tuple[bool, Optional[str]]:
     try:
-        await bot.send_message(
-            chat_id=task.user_id,
-            text="Scheduled shutdown is triggering now.",
+        await _notify(
+            bot, task,
+            "Scheduled shutdown is triggering now.",
         )
     except Exception as exc:
         logger.warning(
@@ -1180,6 +1185,7 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
         import pyautogui
         from pocket_desk_agent.automation_utils import (
             find_text_in_image,
+            grab_region,
             map_keys_to_pyautogui,
             press_key,
             send_hotkey,
@@ -1204,7 +1210,7 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
                 "Screen watcher skipped because %s window bounds were invalid", scope
             )
             return True, None
-        screenshot = await asyncio.to_thread(pyautogui.screenshot, region=region)
+        screenshot = await asyncio.to_thread(grab_region, region)
 
     try:
         matches = await asyncio.to_thread(find_text_in_image, screenshot, search_text)
@@ -1238,8 +1244,9 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
 
         # The text was found inside the app's window, so the key must go to
         # that window — not to whatever the user happens to be working in.
-        if window is not None:
-            await _activate_window(window)
+        if window is not None and not await _activate_window(window):
+            logger.warning("Screen watcher: %s couldn't be brought to the front, so no key was sent", scope)
+            return True, None
 
         if len(keys) == 1:
             await asyncio.to_thread(press_key, pyautogui, keys[0])
@@ -1259,13 +1266,13 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
             f"Screen watcher detected '{search_text}' in {scope} and sent '{hotkey}'."
         )
 
-    await bot.send_message(
-        chat_id=task.user_id,
-        text=(
+    told = await _notify(
+        bot, task,
+        (
             f"{detail_text}\nMatches found: {len(matches)}"
         ),
     )
-    if cooldown_seconds > 0 and action_mode == "notify":
+    if cooldown_seconds > 0 and action_mode == "notify" and told:
         metadata["last_triggered_at"] = local_now().isoformat()
         get_scheduler_registry().update_task_metadata(task.id, metadata)
     logger.info(
@@ -1287,6 +1294,36 @@ _ANSWERED = "answered"
 _PERMISSION_FIND_LIMIT = 50
 
 
+def _buttons_called(elements: list, label: str) -> list:
+    """The buttons named ``label``, or ``label`` and more words, except the ones never to click."""
+    wanted = label.strip().lower()
+    names = [(element, element.name.strip().lower()) for element in elements]
+    return [
+        element for element, name in names
+        if (name == wanted or name.startswith(wanted + " ")) and not name.startswith(_NEVER_CLICK_PREFIXES)
+    ]
+
+
+def _all_buttons(app: str, labels: list[str]) -> list:
+    """Every button in ``app``, in one look: in a long chat each look takes seconds.
+
+    Raises ``agent_desktop.SearchFailed`` when the window couldn't be read.
+    """
+    from pocket_desk_agent import agent_desktop
+
+    try:
+        return agent_desktop.find_elements(app, role="button", limit=0, strict=True)
+    except agent_desktop.SearchFailed as exc:
+        if exc.code != "TREE_TOO_LARGE":
+            raise
+    # Too many buttons for one answer. The name is matched as a part of a name
+    # ("Run" also finds "Rerun"), so the limit leaves room for those.
+    return [
+        element for label in labels
+        for element in agent_desktop.find_elements(app, role="button", name=label, limit=_PERMISSION_FIND_LIMIT, strict=True)
+    ]
+
+
 def _permission_click_via_agent_desktop(target: str, labels: list[str]) -> Optional[str]:
     """Click one approval button through agent-desktop.
 
@@ -1299,20 +1336,11 @@ def _permission_click_via_agent_desktop(target: str, labels: list[str]) -> Optio
     app = _AGENT_DESKTOP_APP_NAMES.get(target)
     if not app or not agent_desktop.is_available():
         return None
-    candidates = {}
-    for label in labels:
-        wanted = label.strip().lower()
-        # agent-desktop's --name is a case-insensitive substring match, so
-        # "Run" also hits e.g. "Rerun" or a title containing "run"; a small
-        # limit could cut the real button off before the filter below sees it.
-        for element in agent_desktop.find_elements(
-            app, role="button", name=label, limit=_PERMISSION_FIND_LIMIT
-        ):
-            name = element.name.strip().lower()
-            if name.startswith(_NEVER_CLICK_PREFIXES):
-                continue
-            if name == wanted or name.startswith(wanted + " "):
-                candidates[element.ref] = element
+    try:
+        buttons = _all_buttons(app, labels)
+    except agent_desktop.SearchFailed:
+        return None
+    candidates = {element.ref: element for label in labels for element in _buttons_called(buttons, label)}
     if not candidates:
         return None
     if len(candidates) != 1:
@@ -1364,25 +1392,18 @@ _ask_mode_warned: set[str] = set()
 def _find_permission_buttons(target: str, labels: list[str]) -> tuple[list, list]:
     """(approve buttons, decline buttons) agent-desktop sees in the target app.
 
-    "Always allow" and the like are never returned as approve buttons.
+    "Always allow" and the like are never returned as approve buttons. Raises
+    ``agent_desktop.SearchFailed`` when the window couldn't be read.
     """
-    from pocket_desk_agent import agent_desktop
-
     app = _AGENT_DESKTOP_APP_NAMES.get(target)
-    approve: dict = {}
-    decline: dict = {}
     if not app:
         return [], []
-    for wanted_labels, found in ((labels, approve), (DECLINE_PERMISSION_LABELS, decline)):
-        for label in wanted_labels:
-            wanted = label.strip().lower()
-            for element in agent_desktop.find_elements(app, role="button", name=label, limit=_PERMISSION_FIND_LIMIT):
-                name = element.name.strip().lower()
-                if name.startswith(_NEVER_CLICK_PREFIXES):
-                    continue
-                if name == wanted or name.startswith(wanted + " "):
-                    found[element.ref] = element
-    return list(approve.values()), list(decline.values())
+    buttons = _all_buttons(app, [*labels, *DECLINE_PERMISSION_LABELS])
+
+    def called(wanted: list[str]) -> list:
+        return list({element.ref: element for label in wanted for element in _buttons_called(buttons, label)}.values())
+
+    return called(labels), called(list(DECLINE_PERMISSION_LABELS))
 
 
 _MORE_ALLOW_PREFIX = "more allow options"
@@ -1397,14 +1418,23 @@ def _find_more_allow_button(target: str):
     if not app:
         return None
     found = [
-        e for e in agent_desktop.find_elements(app, role="button", name="More allow options", limit=_PERMISSION_FIND_LIMIT)
+        e for e in agent_desktop.find_elements(
+            app, role="button", name="More allow options", limit=_PERMISSION_FIND_LIMIT, strict=True)
         if e.name.strip().lower().startswith(_MORE_ALLOW_PREFIX)
     ]
     return found[0] if len(found) == 1 else None
 
 
-def _click_allow_once_from_menu(target: str) -> str:
-    """Open "More allow options" and click "Allow once" in it, nothing else."""
+_PROMPT_CHANGED = "The prompt on the PC has changed since this message, so nothing was clicked."
+_MENU_WAIT_SECS = 20
+
+
+def _click_allow_once_from_menu(target: str, unchanged: Callable[[], bool]) -> str:
+    """Open "More allow options" and click "Allow once" in it, nothing else.
+
+    ``unchanged`` says whether the prompt is still the one the user answered; it
+    is asked last, as close to the click as it gets.
+    """
     import time as _time
 
     from pocket_desk_agent import agent_desktop
@@ -1413,10 +1443,13 @@ def _click_allow_once_from_menu(target: str) -> str:
     more = _find_more_allow_button(target)
     if more is None:
         return "The prompt has changed or closed on the PC, so nothing was clicked."
+    if not unchanged():
+        return _PROMPT_CHANGED
     ok, error = agent_desktop.click(more.ref)
     if not ok:
         return f"Couldn't open the allow options: {error}"
-    for _ in range(6):
+    end = _time.monotonic() + _MENU_WAIT_SECS
+    while _time.monotonic() < end:
         _time.sleep(0.25)
         matches = [
             e for e in agent_desktop.find_elements(app, name="Allow once", limit=_PERMISSION_FIND_LIMIT)
@@ -1431,7 +1464,7 @@ def _click_allow_once_from_menu(target: str) -> str:
     )
 
 
-def _click_permission_button(target: str, labels, exact_name: str) -> str:
+def _click_permission_button(target: str, labels, exact_name: str, unchanged: Callable[[], bool]) -> str:
     """Find the button named ``exact_name`` again and click it. Returns a result line."""
     from pocket_desk_agent import agent_desktop
 
@@ -1439,6 +1472,8 @@ def _click_permission_button(target: str, labels, exact_name: str) -> str:
     matches = [e for e in approve + decline if e.name.strip().lower() == exact_name.strip().lower()]
     if len(matches) != 1:
         return "The prompt has changed or closed on the PC, so nothing was clicked."
+    if not unchanged():
+        return _PROMPT_CHANGED
     ok, error = agent_desktop.click(matches[0].ref)
     return f"Clicked '{matches[0].name}' in {target.title()}." if ok else f"The click failed: {error}"
 
@@ -1451,21 +1486,30 @@ async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, la
     if not await asyncio.to_thread(agent_desktop.is_available):
         if task.id not in _ask_mode_warned:
             _ask_mode_warned.add(task.id)
-            await bot.send_message(
-                chat_id=task.user_id,
-                text=(
+            await _notify(
+                bot, task,
+                (
                     f"The {target.title()} approval watcher needs agent-desktop to send prompts here as buttons. "
-                    "Install it (pdagent setup), or start the watcher with mode=auto. Nothing will be clicked."
+                    "Send /setup agent-desktop to install it, or start the watcher with mode=auto. Nothing will be clicked."
                 ),
             )
         return True, None
 
-    approve, decline = await asyncio.to_thread(_find_permission_buttons, target, labels)
+    app_name = _AGENT_DESKTOP_APP_NAMES.get(target, target)
     via_menu = False
-    if not approve and len(decline) == 1:
-        more = await asyncio.to_thread(_find_more_allow_button, target)
-        if more is not None:
-            approve, via_menu = [more], True
+    context_text = ""
+    try:
+        approve, decline = await asyncio.to_thread(_find_permission_buttons, target, labels)
+        if not approve and len(decline) == 1:
+            more = await asyncio.to_thread(_find_more_allow_button, target)
+            if more is not None:
+                approve, via_menu = [more], True
+        if len(approve) == 1:
+            context_text = await asyncio.to_thread(agent_desktop.last_text, app_name, max_chars=700, strict=True)
+    except agent_desktop.SearchFailed as exc:
+        # Not seen is not gone: what was asked before stays open until the next look.
+        logger.info("Permission watcher (ask) couldn't read %s: %s", target, exc.code or "no answer")
+        return True, None
     if not approve:
         previous = _asked_permission_prompts.pop(target, None)
         if previous and previous[1] != _ANSWERED:
@@ -1477,8 +1521,6 @@ async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, la
 
     approve_button = approve[0]
     decline_button = decline[0] if len(decline) == 1 else None
-    app_name = _AGENT_DESKTOP_APP_NAMES.get(target, target)
-    context_text = await asyncio.to_thread(agent_desktop.last_text, app_name, max_chars=700)
     signature = (approve_button.name, decline_button.name if decline_button else "", context_text[-300:])
     previous = _asked_permission_prompts.get(target)
     if previous and previous[0] == signature and (previous[1] == _ANSWERED or approvals.is_open(previous[1])):
@@ -1487,21 +1529,27 @@ async def _permission_ask_via_telegram(task: ScheduledTask, bot, target: str, la
         # A different prompt is showing now: the old buttons must not click it.
         approvals.withdraw(previous[1], bot, "A newer prompt replaced this one, so nothing was clicked.")
 
-    async def still_same_prompt() -> bool:
-        now_text = await asyncio.to_thread(agent_desktop.last_text, app_name, max_chars=700)
-        return now_text[-300:] == signature[2]
+    def still_same_prompt() -> bool:
+        return agent_desktop.last_text(app_name, max_chars=700, strict=True)[-300:] == signature[2]
 
     async def on_choice(choice: str) -> str:
         # Don't ask again about this prompt, whatever the answer.
         _asked_permission_prompts[target] = (signature, _ANSWERED)
         if choice != approvals.APPROVE and decline_button is None:
             return "There's no Deny button to press, so nothing was clicked. The prompt is still open on the PC."
-        if not await still_same_prompt():
-            return "The prompt on the PC has changed since this message, so nothing was clicked."
-        if choice == approvals.APPROVE and via_menu:
-            return await asyncio.to_thread(_click_allow_once_from_menu, target)
         button = approve_button if choice == approvals.APPROVE else decline_button
-        return await asyncio.to_thread(_click_permission_button, target, labels, button.name)
+        try:
+            if choice == approvals.APPROVE and via_menu:
+                return await asyncio.to_thread(_click_allow_once_from_menu, target, still_same_prompt)
+            return await asyncio.to_thread(_click_permission_button, target, labels, button.name, still_same_prompt)
+        except agent_desktop.SearchFailed:
+            # Nothing was clicked yet, so the prompt may be asked about again.
+            if _asked_permission_prompts.get(target) == (signature, _ANSWERED):
+                del _asked_permission_prompts[target]
+            return (
+                f"I couldn't read the {app_name} window in time, so nothing was clicked. "
+                "While I'm watching it, I'll ask again if the prompt is still open."
+            )
 
     approve_label = "Allow once" if via_menu else approve_button.name
     options = [(approvals.APPROVE, f"✅ {approve_label}"[:40])]
@@ -1535,7 +1583,7 @@ async def _execute_permission_watch(
 
     try:
         import pyautogui
-        from pocket_desk_agent.automation_utils import find_text_in_image
+        from pocket_desk_agent.automation_utils import find_text_in_image, grab_region
     except ImportError as exc:
         return False, f"Missing dependency: {exc}"
 
@@ -1556,14 +1604,17 @@ async def _execute_permission_watch(
     if handled is not None:
         clicked_label = handled
         if clicked_label:
-            await bot.send_message(
-                chat_id=task.user_id,
-                text=f"{target.title()} permission watcher clicked '{clicked_label}'.",
+            await _notify(
+                bot, task,
+                f"{target.title()} permission watcher clicked '{clicked_label}'.",
             )
         return True, None
 
     previous_foreground = _foreground_handle()
-    await _activate_window(window)
+    if not await _activate_window(window):
+        # Another window is on top: its text would be read and clicked instead.
+        logger.warning("Permission watcher: %s couldn't be brought to the front", target)
+        return True, None
 
     region = _window_region(window)
     if not region:
@@ -1572,7 +1623,7 @@ async def _execute_permission_watch(
         )
         return True, None
 
-    screenshot = await asyncio.to_thread(pyautogui.screenshot, region=region)
+    screenshot = await asyncio.to_thread(grab_region, region)
     # OCR scores single words, so "Allow" also lands on the "allow" inside
     # Claude's "Always allow" button. Find those buttons once and drop any
     # label hit that falls inside one.
@@ -1632,9 +1683,9 @@ async def _execute_permission_watch(
 
     candidate = candidates[0]
     await asyncio.to_thread(pyautogui.click, candidate["x"], candidate["y"])
-    await bot.send_message(
-        chat_id=task.user_id,
-        text=(
+    await _notify(
+        bot, task,
+        (
             f"{target.title()} permission watcher clicked '{candidate['label']}' "
             f"at ({candidate['x']}, {candidate['y']})."
         ),
@@ -1664,9 +1715,8 @@ def _recording_prompt(*, heading: str, timing: str) -> str:
         "- /clicktext <x> <y>\n"
         "- /pasteenter\n"
         "- /typeenter <text>\n"
-        "- /scrollup [amount]\n"
-        "- /scrolldown [amount]\n\n"
-        f"Use /done to save or /cancelrecord to abort. Auto-cancels after {timeout_minutes} minutes."
+        "- /scroll up|down [amount]\n\n"
+        f"Use /done to save or /cancelrecord to abort. Stops by itself after {timeout_minutes} minutes without a new step."
     )
 
 
@@ -1696,8 +1746,8 @@ def _find_permission_target_window(target: str):
     return find_adapter_window(target)
 
 
-async def _activate_window(window) -> None:
-    await activate_adapter_window(window)
+async def _activate_window(window) -> bool:
+    return await activate_adapter_window(window)
 
 
 def _window_region(window) -> Optional[tuple[int, int, int, int]]:
@@ -1705,6 +1755,8 @@ def _window_region(window) -> Optional[tuple[int, int, int, int]]:
 
 
 def _scroll_active_window(pyautogui, amount: int) -> None:
+    from pocket_desk_agent.automation_utils import wheel_delta
+
     try:
         import pygetwindow as gw
 
@@ -1722,4 +1774,4 @@ def _scroll_active_window(pyautogui, amount: int) -> None:
 
     pyautogui.moveTo(target_x, target_y, duration=0.1)
     pyautogui.click()
-    pyautogui.scroll(amount)
+    pyautogui.scroll(wheel_delta(amount))

@@ -11,7 +11,7 @@ Thank you for your interest in contributing. Pocket Desk Agent is designed to be
    pip install -e ".[dev]"
    ```
 
-2. **Configure credentials**: Follow [README.md](README.md) to set up your `.env` file, or run:
+2. **Configure credentials**: Follow [README.md](README.md) to set up `~/.pdagent/.env`, or run:
    ```bash
    pdagent configure
    ```

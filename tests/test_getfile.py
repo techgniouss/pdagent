@@ -177,7 +177,7 @@ def test_getfile_browser_refuses_symlink_that_escapes_the_sandbox(monkeypatch) -
         monkeypatch.setattr(filesystem, "_send_requested_file", fake_send)
 
         getfile_retrieval_state.clear()
-        getfile_retrieval_state[7] = {"current_path": approved, "timestamp": time.time()}
+        getfile_retrieval_state[7] = {"current_path": approved, "timestamp": time.time(), "items": [link]}
         message = DummyMessage()
         message.text = "1"
         handled = asyncio.run(
@@ -195,9 +195,10 @@ def test_getfile_browser_caps_long_listings() -> None:
         for index in range(filesystem._GETFILE_MAX_LISTED_ITEMS + 25):
             (folder / f"file_{index:03d}.txt").write_text("x", encoding="utf-8")
 
-        text = filesystem._render_getfile_browser(folder)
+        text, shown = filesystem._render_getfile_browser(folder)
 
         assert len(text) < 4096
+        assert len(shown) == filesystem._GETFILE_MAX_LISTED_ITEMS
         assert "25 more item(s) not shown" in text
 
 

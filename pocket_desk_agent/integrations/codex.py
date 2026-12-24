@@ -17,7 +17,8 @@ import logging
 from typing import Any, Optional
 
 from pocket_desk_agent.integrations import tools
-from pocket_desk_agent.integrations.base import Approve, OnText, SessionInfo, TurnResult, short
+from pocket_desk_agent.integrations.approvals import turn_timeout
+from pocket_desk_agent.integrations.base import Approve, Job, OnText, SessionInfo, TurnResult, short
 from pocket_desk_agent.integrations.rpc import RpcError, StdioJsonRpc
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,12 @@ class _Turn:
         return "\n\n".join(self.parts[i] for i in self.order if self.parts.get(i))
 
 
+def _error_text(error: Any) -> str:
+    if isinstance(error, dict):
+        return str(error.get("message") or "").strip()[:600]
+    return str(error or "").strip()[:600]
+
+
 class CodexBackend:
     name = "Codex"
 
@@ -59,6 +66,7 @@ class CodexBackend:
         self._start_lock = asyncio.Lock()
         self._loaded: set[str] = set()
         self._turns: dict[str, _Turn] = {}
+        self._jobs: dict[int, Job] = {}  # user id -> what they have running
 
     @staticmethod
     def available() -> bool:
@@ -68,12 +76,12 @@ class CodexBackend:
         async with self._start_lock:
             if self.rpc is not None and self.rpc.running:
                 return self.rpc
-            exe = tools.find_codex()
+            exe = await asyncio.to_thread(tools.find_codex)
             if not exe:
                 raise RpcError("Codex isn't installed on this PC.")
             from pocket_desk_agent import __version__
 
-            self.rpc = StdioJsonRpc(
+            rpc = StdioJsonRpc(
                 tools.checked_argv(exe, ["app-server"]),
                 with_jsonrpc_field=False,
                 on_notification=self._on_notification,
@@ -82,13 +90,19 @@ class CodexBackend:
                 name="codex app-server",
             )
             self._loaded.clear()
-            await self.rpc.start()
-            await self.rpc.request(
-                "initialize",
-                {"clientInfo": {"name": "pocket_desk_agent", "title": "Pocket Desk Agent", "version": __version__}},
-            )
-            await self.rpc.notify("initialized")
-            return self.rpc
+            try:
+                await rpc.start()
+                await rpc.request(
+                    "initialize",
+                    {"clientInfo": {"name": "pocket_desk_agent", "title": "Pocket Desk Agent", "version": __version__}},
+                )
+                await rpc.notify("initialized")
+            except BaseException:
+                # A half-started one would refuse every later message.
+                await rpc.close()
+                raise
+            self.rpc = rpc
+            return rpc
 
     async def close(self) -> None:
         if self.rpc is not None:
@@ -133,7 +147,12 @@ class CodexBackend:
         if thread_id in self._loaded:
             return
         rpc = await self._ensure()
-        await rpc.request("thread/resume", {"threadId": thread_id, "excludeTurns": True})
+        await rpc.request("thread/resume", {
+            "threadId": thread_id, "excludeTurns": True,
+            # Same rules as a new thread; otherwise the PC's own config decides
+            # whether Codex asks at all.
+            "approvalPolicy": "on-request", "sandbox": "workspace-write",
+        })
         self._loaded.add(thread_id)
 
     async def run(
@@ -144,28 +163,37 @@ class CodexBackend:
         session_id: Optional[str],
         on_text: OnText,
         approve: Approve,
+        user_id: int = 0,
     ) -> TurnResult:
-        rpc = await self._ensure()
         if session_id and session_id in self._turns:
             raise RpcError("That Codex thread is already working on a message. Wait for it, or stop it first.")
-        thread_id = session_id or await self._start_thread(cwd)
-        await self._resume(thread_id)
-        turn = _Turn(thread_id, on_text, approve)
-        self._turns[thread_id] = turn
+        job = self._jobs[user_id] = Job()
         try:
-            result = await rpc.request(
-                "turn/start",
-                {"threadId": thread_id, "input": [{"type": "text", "text": prompt}]},
-            )
-            turn.turn_id = str(((result or {}).get("turn") or {}).get("id") or "") or turn.turn_id
-            if turn.stop_requested:
-                await self._interrupt(turn)
-            status = await asyncio.wait_for(turn.done, TURN_TIMEOUT_SECS)
-        except asyncio.TimeoutError:
-            await self.stop(thread_id)
-            status = "interrupted"
+            rpc = await self._ensure()
+            thread_id = session_id or await self._start_thread(cwd)
+            await self._resume(thread_id)
+            if job.stop_requested:
+                return TurnResult(session_id=thread_id, text="", status="interrupted", notes=[])
+            turn = _Turn(thread_id, on_text, approve)
+            self._turns[thread_id] = turn
+            job.session_id = thread_id
+            try:
+                result = await rpc.request(
+                    "turn/start",
+                    {"threadId": thread_id, "input": [{"type": "text", "text": prompt}]},
+                )
+                turn.turn_id = str(((result or {}).get("turn") or {}).get("id") or "") or turn.turn_id
+                if turn.stop_requested:
+                    await self._interrupt(turn)
+                status = await asyncio.wait_for(turn.done, turn_timeout(TURN_TIMEOUT_SECS))
+            except asyncio.TimeoutError:
+                await self.stop(thread_id)
+                status = "interrupted"
+            finally:
+                self._turns.pop(thread_id, None)
         finally:
-            self._turns.pop(thread_id, None)
+            if self._jobs.get(user_id) is job:
+                self._jobs.pop(user_id, None)
         notes = []
         if status == "failed" and turn.failure:
             notes.append(turn.failure)
@@ -190,11 +218,13 @@ class CodexBackend:
             return True
         return await self._interrupt(turn)
 
-    async def stop_running(self) -> bool:
-        stopped = False
-        for thread_id in list(self._turns):
-            stopped = await self.stop(thread_id) or stopped
-        return stopped
+    async def stop_running(self, user_id: int = 0) -> bool:
+        """Stop what this user has running, also while it is still starting."""
+        job = self._jobs.get(user_id)
+        if job is None:
+            return False
+        job.stop_requested = True
+        return await self.stop(job.session_id) if job.session_id else True
 
     # ── events from app-server ──────────────────────────────────────────
     def _on_exit(self, reason: str) -> None:
@@ -206,10 +236,15 @@ class CodexBackend:
                 turn.done.set_result("failed")
 
     def _on_notification(self, method: str, params: dict) -> None:
+        if method == "error" and not params.get("threadId") and len(self._turns) == 1:
+            params = {**params, "threadId": next(iter(self._turns))}
         turn = self._turns.get(str(params.get("threadId") or ""))
         if turn is None:
             return
-        if method == "turn/started":
+        if method == "error":
+            # The reason (signed out, limit reached…); the turn's end follows.
+            turn.failure = _error_text(params.get("error") or params) or turn.failure
+        elif method == "turn/started":
             turn.turn_id = str((params.get("turn") or {}).get("id") or turn.turn_id or "")
             if turn.stop_requested and turn.turn_id:
                 turn.spawn(self._interrupt(turn))
@@ -234,7 +269,9 @@ class CodexBackend:
                 if paths:
                     turn.files[item_id] = paths
         elif method == "turn/completed":
-            status = str((params.get("turn") or {}).get("status") or "completed")
+            ended = params.get("turn") or {}
+            status = str(ended.get("status") or "completed")
+            turn.failure = _error_text(ended.get("error")) or turn.failure
             if not turn.done.done():
                 turn.done.set_result(status)
 

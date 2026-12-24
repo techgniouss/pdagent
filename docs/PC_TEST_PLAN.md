@@ -11,9 +11,9 @@ Mark each step pass/fail and paste the bot's reply for any failure.
 
 1. `pdagent setup`
    - Tesseract check runs as before.
-   - agent-desktop: if Node.js is missing it offers winget `OpenJS.NodeJS.LTS`; if npm exists it offers `npm install -g agent-desktop@1.4.1`, then prints `agent-desktop: <path> (UI Automation access: granted)`.
+   - agent-desktop: it downloads the pinned program (no Node.js needed), checks and tries it, then prints `agent-desktop: <path> (UI Automation access: granted)`.
 2. `agent-desktop status` in a terminal shows `permissions.accessibility: granted`.
-3. `pdagent start`; Telegram shows "Bot started — v…". Without agent-desktop the message adds the `pdagent setup` tip.
+3. `pdagent start`; Telegram shows "Bot started — v…". Without agent-desktop a second message recommends it, with an Install button: tap it, watch the three steps in one message, then `/appbuttons Claude` without a restart. Try it once with Windows Security on, and once with the PC offline (it must say why and offer the button again).
 
 ## 1. agent-desktop against the real apps (most important)
 
@@ -60,6 +60,13 @@ With Claude desktop and Antigravity open:
 11. `/wakeup` after `/privacy on` turns the screen back on.
 
 ## 5. Remote desktop on a phone
+
+Before the steps below, on the quick link: `/remote` either gives a link that
+opens at once, or says the link isn't online yet with Status, Stop and Other
+ways in. In the second case send `/remote` again (same wait, no new tunnel),
+then wait for "Your link is online after N minutes": that link must open. Note
+the minutes. Do it with the oldest and the newest cloudflared you have; the
+newest can give `words.something.trycloudflare.com`.
 
 Open `/remote` on the phone (once in the browser, once with "Open inside Telegram").
 

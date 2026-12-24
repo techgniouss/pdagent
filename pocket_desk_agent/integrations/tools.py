@@ -6,6 +6,8 @@ the bot can say what to install.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import glob
 import importlib.util
 import logging
@@ -41,17 +43,52 @@ def which(name: str) -> Optional[str]:
     return shutil.which(name)
 
 
-def child_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
+def secret_names(from_bot_files: bool = False) -> set[str]:
+    """The environment variables that hold the bot's keys.
+
+    ``from_bot_files`` is for the coding agents: a key such as GOOGLE_API_KEY
+    then counts only when the bot read it from its own files. One that the user
+    set in Windows is for their projects too, and the agent gets it as it would
+    in any terminal.
+    """
+    from pocket_desk_agent.configure import _INI_ENV_MAP, env_from_files
+
+    keys = {env for (ftype, _section, _key), env in _INI_ENV_MAP.items() if ftype == "credentials"}
+    if from_bot_files:
+        keys = keys & env_from_files() | {name for name in keys if name.startswith("PDAGENT_")}
+    return keys | {
+        "TELEGRAM_BOT_TOKEN", "PDAGENT_OPENAI_API_KEY", "PDAGENT_ANTHROPIC_API_KEY", "PDAGENT_OPENROUTER_API_KEY",
+    }
+
+
+async def end_process(process: "asyncio.subprocess.Process", timeout: float = 5.0) -> None:
+    """End a program the bot started, with everything it started itself.
+
+    Tools installed with npm are a small wrapper around the real program;
+    ending only the wrapper would leave that one running.
+    """
+    if process.returncode is not None:
+        return
+    from pocket_desk_agent.process_utils import kill_tree
+
+    pid = getattr(process, "pid", None)
+    if isinstance(pid, int):
+        await asyncio.to_thread(kill_tree, pid)
+    try:
+        await asyncio.wait_for(process.wait(), timeout)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+
+
+def child_env(extra: Optional[dict[str, str]] = None, *, coding_agent: bool = False) -> dict[str, str]:
     """The environment for a program the bot starts, without the bot's own secrets.
 
     The bot loads its keys (Telegram token, AI keys, Dropbox, smart plug…) into
     its own environment; another program has no reason to see them. Only the
     ones a run needs are added back through ``extra``.
     """
-    from pocket_desk_agent.configure import _INI_ENV_MAP
-
-    secret = {env for (ftype, _section, _key), env in _INI_ENV_MAP.items() if ftype == "credentials"}
-    secret |= {"TELEGRAM_BOT_TOKEN", "PDAGENT_OPENAI_API_KEY", "PDAGENT_ANTHROPIC_API_KEY", "PDAGENT_OPENROUTER_API_KEY"}
+    secret = secret_names(from_bot_files=coding_agent)
     env = {name: value for name, value in os.environ.items() if name not in secret}
     env.update(extra or {})
     return env
@@ -124,9 +161,13 @@ def _find(name: str, app_patterns: tuple[str, ...]) -> Optional[str]:
     on_path = which(name)
     if on_path:
         return on_path
-    if name not in _found:
-        _found[name] = newest_working(_app_copies(app_patterns))
-    return _found[name]
+    # Only a copy that's still there is remembered: an app update replaces the
+    # folder, and an app installed later must be found without a restart.
+    known = _found.get(name)
+    if known is None or not os.path.isfile(known):
+        known = newest_working(_app_copies(app_patterns))
+        _found[name] = known
+    return known
 
 
 def find_codex() -> Optional[str]:
@@ -225,7 +266,7 @@ def status() -> list[ToolInfo]:
         ToolInfo("agy", "Antigravity command line (agy)", bool(agy), agy,
                  "Install the Antigravity CLI and sign in once with: agy"),
         ToolInfo("agentdesktop", "agent-desktop (works the desktop apps' windows)", ad is not None, str(ad or ""),
-                 "npm install -g agent-desktop  (or run: pdagent setup)"),
+                 "Send /setup agent-desktop and I'll install it"),
         ToolInfo("deskdive", "DeskDive (screen control, last resort)", bool(deskdive), deskdive,
                  "Optional. See github.com/lymvista/DeskDive and run: deskdive doctor"),
         ToolInfo("freefall", "Freefall (screen agent)", bool(freefall), freefall,

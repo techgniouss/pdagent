@@ -1,11 +1,11 @@
-"""Optional backend: drive desktop apps through Vercel Labs' agent-desktop CLI.
+"""Drive desktop apps through Vercel Labs' agent-desktop, the recommended way.
 
 agent-desktop (https://github.com/vercel-labs/agent-desktop, Apache-2.0)
 reads an app's accessibility tree through Windows UI Automation and acts on
 elements by reference, without screenshots, OCR or the window being in
-front. Pocket Desk Agent uses it when it is installed
-(``npm install -g agent-desktop``) and falls back to the OCR / pywinauto code
-when it is not, so nothing here is required.
+front. The bot installs it with one tap (``agent_desktop_install``); a copy
+installed with npm works too. Without it the bot falls back to the OCR /
+pywinauto code, so nothing here is required.
 
 Rules this wrapper keeps:
 - The native ``.exe`` is started directly with a list of arguments; never
@@ -26,18 +26,37 @@ import platform
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from pocket_desk_agent.app_paths import app_path
+
 logger = logging.getLogger(__name__)
 
 _TIMEOUT_SECS = 20
+# agent-desktop gives up after 5 seconds by itself. Every search, and every click
+# or typed text (it looks its target up again), reads the whole window first, and
+# that takes longer in a long chat.
+_LOOK_MS = 15_000
+# What it answers when it couldn't read the window, not when the thing isn't there.
+_UNREAD_CODES = {"TIMEOUT", "APP_UNRESPONSIVE", "TREE_TOO_LARGE"}
+
+
+class SearchFailed(Exception):
+    """The window couldn't be read, so nobody knows what is in it. ``code`` is agent-desktop's."""
+
+    def __init__(self, code: str = "") -> None:
+        super().__init__(code)
+        self.code = code
 # `"%~dp0\node_modules\agent-desktop\...\agent-desktop.exe" %*` in npm's .cmd shim.
 _CMD_SHIM_TARGET = re.compile(r'"%~dp0\\+([^"]+\.exe)"', re.IGNORECASE)
 
 _cached_exe: Optional[Path] = None
 _cache_checked = False
+_checked_at = 0.0
+_LOOK_AGAIN_SECS = 60
 
 
 @dataclass
@@ -49,6 +68,26 @@ class DesktopElement:
 
 def _enabled_setting() -> str:
     return os.getenv("AGENT_DESKTOP_ENABLED", "auto").strip().lower()
+
+
+def is_turned_off() -> bool:
+    return _enabled_setting() in {"0", "false", "no", "off"}
+
+
+def own_folder() -> Path:
+    """Where the bot keeps the copy it installed itself, one folder for each version."""
+    return app_path("tools", "agent-desktop")
+
+
+def own_copy() -> Optional[Path]:
+    """The newest copy the bot installed itself, or None."""
+    def version(exe: Path) -> tuple[int, ...]:
+        return tuple(int(part) if part.isdigit() else 0 for part in exe.parent.name.split("."))
+
+    try:
+        return max(own_folder().glob("*/agent-desktop.exe"), key=version, default=None)
+    except OSError:
+        return None
 
 
 def _exe_from_cmd_shim(shim: Path) -> Optional[Path]:
@@ -70,13 +109,15 @@ def _exe_from_cmd_shim(shim: Path) -> Optional[Path]:
 
 def find_executable() -> Optional[Path]:
     """Locate the agent-desktop binary, or None when it isn't installed/enabled."""
-    global _cached_exe, _cache_checked
-    if _cache_checked:
+    global _cached_exe
+    # A found copy is remembered; a missing one is looked for again after a
+    # minute, so installing it needs no restart of the bot.
+    if _cache_checked and (_cached_exe is not None or time.monotonic() - _checked_at < _LOOK_AGAIN_SECS):
         return _cached_exe
-    _cache_checked = True
+    _remember_check()
     _cached_exe = None
 
-    if _enabled_setting() in {"0", "false", "no", "off"}:
+    if is_turned_off():
         return None
 
     override = os.getenv("AGENT_DESKTOP_PATH", "").strip()
@@ -97,7 +138,15 @@ def find_executable() -> Optional[Path]:
         else:
             cmd = path.with_suffix(".cmd")
             _cached_exe = _exe_from_cmd_shim(cmd) if cmd.is_file() else None
+    if _cached_exe is None and platform.system() == "Windows":
+        _cached_exe = own_copy()
     return _cached_exe
+
+
+def _remember_check() -> None:
+    global _cache_checked, _checked_at
+    _cache_checked = True
+    _checked_at = time.monotonic()
 
 
 def reset_cache() -> None:
@@ -111,9 +160,11 @@ def is_available() -> bool:
     return find_executable() is not None
 
 
-def run(args: list[str], *, headed: bool = False, timeout: float = _TIMEOUT_SECS) -> Optional[dict[str, Any]]:
+def run(
+    args: list[str], *, headed: bool = False, timeout: float = _TIMEOUT_SECS, exe: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
     """Run one agent-desktop command and return its JSON envelope, or None."""
-    exe = find_executable()
+    exe = exe or find_executable()
     if exe is None:
         return None
     argv = [str(exe)] + (["--headed"] if headed else []) + [str(arg) for arg in args]
@@ -144,14 +195,45 @@ def run(args: list[str], *, headed: bool = False, timeout: float = _TIMEOUT_SECS
     return envelope
 
 
-def find_elements(app: str, *, role: Optional[str] = None, name: Optional[str] = None, limit: int = 20) -> list[DesktopElement]:
-    """Elements of ``app`` matching role/name, with refs usable by ``click``."""
-    args = ["find", "--app", app, "--limit", str(max(1, limit))]
+def _error_code(envelope: Optional[dict[str, Any]]) -> str:
+    return str(((envelope or {}).get("error") or {}).get("code") or "")
+
+
+def _run_patiently(args: list[str], *, headed: bool = False, extra_ms: int = 0) -> Optional[dict[str, Any]]:
+    """``run`` with the time that a long chat needs."""
+    allowed = _LOOK_MS + extra_ms
+    envelope = run([*args, "--timeout-ms", str(allowed)], headed=headed, timeout=allowed / 1000 + 10)
+    if _error_code(envelope) == "INVALID_ARGS":
+        # A copy older than ours, installed with npm, may not know the time limit.
+        envelope = run(args, headed=headed)
+    return envelope
+
+
+def _find(app: str, limit: int, *more: str) -> Optional[dict[str, Any]]:
+    return _run_patiently(["find", "--app", app, "--limit", str(max(0, limit)), *more])
+
+
+def _check_was_read(envelope: Optional[dict[str, Any]]) -> None:
+    if envelope is None or _error_code(envelope) in _UNREAD_CODES:
+        raise SearchFailed(_error_code(envelope))
+
+
+def find_elements(
+    app: str, *, role: Optional[str] = None, name: Optional[str] = None, limit: int = 20, strict: bool = False,
+) -> list[DesktopElement]:
+    """Elements of ``app`` matching role/name, with refs usable by ``click``. A ``limit`` of 0 means all.
+
+    An empty list can also mean that the window couldn't be read; ``strict``
+    raises :class:`SearchFailed` then.
+    """
+    more: list[str] = []
     if role:
-        args += ["--role", role]
+        more += ["--role", role]
     if name:
-        args += ["--name", name]
-    envelope = run(args)
+        more += ["--name", name]
+    envelope = _find(app, limit, *more)
+    if strict:
+        _check_was_read(envelope)
     if not envelope or not envelope.get("ok"):
         message = str(((envelope or {}).get("error") or {}).get("message") or "")
         if "tree is still thin" in message:
@@ -180,7 +262,7 @@ def click(ref: str, *, headed: bool = False) -> tuple[bool, str]:
     """Click an element by ref. Headless clicks don't take the foreground."""
     if not ref.startswith("@"):
         return False, "Invalid element reference."
-    envelope = run(["click", ref], headed=headed)
+    envelope = _run_patiently(["click", ref], headed=headed)
     if envelope is None:
         return False, "agent-desktop is not available."
     if envelope.get("ok"):
@@ -189,25 +271,43 @@ def click(ref: str, *, headed: bool = False) -> tuple[bool, str]:
     return False, f"{error.get('code', 'ERROR')}: {error.get('message', 'click failed')}"
 
 
-def read_texts(app: str, *, limit: int = 300) -> list[str]:
+def screen_access(envelope: Optional[dict[str, Any]]) -> str:
+    """"granted", "denied", … from the answer to ``status``; "unknown" when it doesn't say."""
+    data = (envelope or {}).get("data") or {}
+    access = (data.get("permissions") or {}).get("accessibility")
+    if isinstance(access, dict):  # {"state": "denied", "suggestion": …}
+        access = access.get("state")
+    return str(access or "unknown").lower()
+
+
+def read_texts(app: str, *, strict: bool = False) -> list[str]:
     """The text pieces agent-desktop can see in ``app``, top to bottom.
 
     Chat apps show each message as text elements, so the last few entries are
     usually the latest reply. Empty strings and duplicates in a row are dropped.
+    ``strict`` is as in :func:`find_elements`.
     """
+    # Plain text has no ref to act on, so find_elements() would leave it out.
+    envelope = _find(app, 0, "--role", "statictext")
+    if strict:
+        _check_was_read(envelope)
+    if not envelope or not envelope.get("ok"):
+        return []
     texts: list[str] = []
-    for element in find_elements(app, role="text", limit=limit):
-        name = element.name.strip()
-        if name and (not texts or texts[-1] != name):
-            texts.append(name)
+    for match in (envelope.get("data") or {}).get("matches") or []:
+        if not isinstance(match, dict):
+            continue
+        text = str(match.get("name") or match.get("value") or "").strip()
+        if text and (not texts or texts[-1] != text):
+            texts.append(text)
     return texts
 
 
-def last_text(app: str, *, max_chars: int = 3500) -> str:
+def last_text(app: str, *, max_chars: int = 3500, strict: bool = False) -> str:
     """Roughly the last ``max_chars`` characters of text shown in ``app``."""
     pieces: list[str] = []
     total = 0
-    for text in reversed(read_texts(app)):
+    for text in reversed(read_texts(app, strict=strict)):
         pieces.append(text)
         total += len(text) + 1
         if total >= max_chars:
@@ -233,7 +333,7 @@ def type_text(ref: str, text: str, *, headed: bool = False) -> tuple[bool, str]:
     """
     if not ref.startswith("@"):
         return False, "Invalid element reference."
-    return _result(run(["type", ref, text], headed=headed), "type")
+    return _result(_run_patiently(["type", ref, text], headed=headed, extra_ms=30 * len(text)), "type")
 
 
 def press(combo: str, *, app: Optional[str] = None, headed: bool = False) -> tuple[bool, str]:

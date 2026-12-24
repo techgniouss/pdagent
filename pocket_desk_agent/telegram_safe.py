@@ -29,6 +29,11 @@ def is_entity_parse_error(exc: BaseException) -> bool:
     return isinstance(exc, BadRequest) and "parse entities" in str(exc).lower()
 
 
+def is_not_modified_error(exc: BaseException) -> bool:
+    """True when an edit changed nothing, e.g. the same button tapped twice."""
+    return isinstance(exc, BadRequest) and "not modified" in str(exc).lower()
+
+
 def _plain_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     """Copy of ``kwargs`` without parse_mode and with Markdown markers removed."""
     plain = {k: v for k, v in kwargs.items() if k != "parse_mode"}
@@ -63,11 +68,19 @@ class MarkdownFallbackBot(ExtBot):
     async def send_message(self, *args: Any, **kwargs: Any) -> Any:
         return await self._retry_plain(super().send_message, args, kwargs)
 
+    async def _edit(self, method: Callable[..., Awaitable[Any]], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        try:
+            return await self._retry_plain(method, args, kwargs)
+        except BadRequest as exc:
+            if not is_not_modified_error(exc):
+                raise
+            return True  # the message already says exactly that
+
     async def edit_message_text(self, *args: Any, **kwargs: Any) -> Any:
-        return await self._retry_plain(super().edit_message_text, args, kwargs)
+        return await self._edit(super().edit_message_text, args, kwargs)
 
     async def edit_message_caption(self, *args: Any, **kwargs: Any) -> Any:
-        return await self._retry_plain(super().edit_message_caption, args, kwargs)
+        return await self._edit(super().edit_message_caption, args, kwargs)
 
     async def send_photo(self, *args: Any, **kwargs: Any) -> Any:
         return await self._retry_plain(super().send_photo, args, kwargs)

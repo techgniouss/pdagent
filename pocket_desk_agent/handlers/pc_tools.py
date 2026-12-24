@@ -107,7 +107,10 @@ def settings_markup(user_id: int) -> InlineKeyboardMarkup:
         InlineKeyboardButton(("• " if m == current else "") + f"{m} min", callback_data=f"{PC_PREFIX}:set:wait:{m}")
         for m in APPROVAL_CHOICES
     ])
-    rows.append([InlineKeyboardButton("📜 Bot log", callback_data=f"{PC_PREFIX}:log")])
+    rows.append([
+        InlineKeyboardButton("🔧 Check setup", callback_data=f"{PC_PREFIX}:setup"),
+        InlineKeyboardButton("📜 Bot log", callback_data=f"{PC_PREFIX}:log"),
+    ])
     return InlineKeyboardMarkup(rows)
 
 
@@ -116,16 +119,12 @@ def _save_feature(key: str, env_name: str, value: str) -> None:
 
     configure.ensure_app_dir()
     path = configure.config_path()
-    import configparser
-
-    parser = configparser.ConfigParser(interpolation=None)
-    if path.exists():
-        parser.read(path, encoding="utf-8")
+    parser = configure.read_ini(path)
     if not parser.has_section("features"):
         parser["features"] = {}
     parser["features"][key] = value
     configure.write_config_file(path, parser)
-    os.environ[env_name] = value
+    configure.set_saved_env(**{env_name: value})
     Config.load()
 
 
@@ -152,6 +151,7 @@ _SECRET_PATTERNS = (
     re.compile(r"\b(sk|rk|pk)-[A-Za-z0-9_-]{12,}"),              # OpenAI / Anthropic / OpenRouter style keys
     re.compile(r"\bnvapi-[A-Za-z0-9_-]{12,}"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),                     # Google API keys
+    re.compile(r"\bAQ\.[0-9A-Za-z_-]{20,}"),
     re.compile(r"\bya29\.[0-9A-Za-z._-]+"),                      # Google access tokens
     re.compile(r"\b1//[0-9A-Za-z_-]{20,}"),                      # Google refresh tokens
     re.compile(r"(?i)(authorization|api[_-]?key|token|secret|password|code)(\"?\s*[:=]\s*\"?)[^\s\"',}]+"),
@@ -358,7 +358,8 @@ def rename_or_move(user_id: int, source: str, destination: str, move: bool) -> s
 
     if not file_manager._is_safe_path(dest):
         return "That's outside your approved folders."
-    if dest.exists():
+    # "Photo.JPG" to "photo.jpg" is the same file to Windows, so not in the way.
+    if dest.exists() and not (dest.name != src.name and os.path.samefile(src, dest)):
         return f"{dest.name} already exists there."
     shutil.move(str(src), str(dest))
     return f"✅ {'Moved' if move else 'Renamed'} to {dest}"
@@ -452,29 +453,47 @@ def safe_upload_name(name: str) -> str:
 
 
 async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Save a file sent to the bot (not a picture) into the current folder."""
-    if not update.message or not update.message.document or not update.effective_user:
+    """Save a file sent to the bot (not a picture) into the current folder.
+
+    Telegram delivers videos, music and voice notes as kinds of their own.
+    """
+    message = update.message
+    if not message or not update.effective_user:
         return
-    document = update.message.document
-    if str(document.mime_type or "").lower().startswith("image/"):
+    kinds = {"video": ".mp4", "audio": ".mp3", "voice": ".ogg", "video_note": ".mp4"}
+    document = message.document
+    fallback = "file"
+    for kind, suffix in kinds.items():
+        if document is None and getattr(message, kind, None):
+            document = getattr(message, kind)
+            fallback = f"{kind.replace('_', '-')}-{time.strftime('%Y%m%d-%H%M%S')}{suffix}"
+    if document is None:
+        return
+    if str(getattr(document, "mime_type", "") or "").lower().startswith("image/"):
         return  # pictures go to the AI, as before
-    from pocket_desk_agent.handlers._shared import file_manager
+    from pocket_desk_agent.handlers._shared import file_manager, run_beside
 
     user_id = update.effective_user.id
     if (document.file_size or 0) > _MAX_UPLOAD_BYTES:
         await update.message.reply_text("Telegram only lets bots download files up to 20 MB, so this one can't be saved.")
         return
     folder = file_manager.get_current_dir(user_id)
-    target = _free_name(folder, safe_upload_name(document.file_name))
+    target = _free_name(folder, safe_upload_name(getattr(document, "file_name", None) or fallback))
     if not file_manager._is_safe_path(target):
         await update.message.reply_text("Your current folder isn't an approved folder. Use /cd to pick one first.")
         return
     if file_manager.is_blocked_download_file(target):
         await update.message.reply_text("That kind of file can't be saved here.")
         return
-    telegram_file = await document.get_file()
-    await telegram_file.download_to_drive(custom_path=str(target))
-    await update.message.reply_text(f"💾 Saved to {target}")
+
+    async def save() -> None:
+        # Named here, so two files with one name sent together both survive.
+        final = _free_name(folder, target.name)
+        telegram_file = await document.get_file()
+        await telegram_file.download_to_drive(custom_path=str(final))
+        await update.message.reply_text(f"💾 Saved to {final}")
+
+    return run_beside(update, context, "saving the file", "files", save)
 
 
 # ── Media and lock ──────────────────────────────────────────────────────
@@ -497,7 +516,9 @@ def media_markup() -> InlineKeyboardMarkup:
 def press_media(key: str) -> None:
     import pyautogui
 
-    pyautogui.press(MEDIA_KEYS[key][1])
+    from pocket_desk_agent.automation_utils import press_key
+
+    press_key(pyautogui, MEDIA_KEYS[key][1])
 
 
 def lock_pc() -> str:
@@ -543,6 +564,15 @@ async def handle_pc_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await query.edit_message_text(text, reply_markup=markup)
     elif action == "log":
         await query.message.reply_text(await asyncio.to_thread(log_text))
+    elif action == "setup":
+        from pocket_desk_agent import setup_check
+        from pocket_desk_agent.updater import VERSION
+
+        report = await asyncio.to_thread(setup_check.check, VERSION)
+        await query.message.reply_text(
+            report.text() or "✅ I checked this PC's setup, and nothing is missing.",
+            reply_markup=setup_check.markup({*report.todo, *report.offers}),
+        )
     elif action == "health":
         text, busiest = await asyncio.to_thread(health_snapshot)
         await query.edit_message_text(text, reply_markup=health_markup(user_id, busiest))

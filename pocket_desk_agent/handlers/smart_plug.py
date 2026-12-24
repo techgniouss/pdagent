@@ -52,6 +52,10 @@ _last_plug_action: Optional[str] = None  # "on" | "off" — avoid duplicate send
 
 # ── Persistence ───────────────────────────────────────────────────────────────
 
+def _configured() -> list[int]:
+    return [Config.BATTERY_HIGH_THRESHOLD, Config.BATTERY_LOW_THRESHOLD, Config.BATTERY_POLL_INTERVAL]
+
+
 def _load_state() -> None:
     """Load persisted auto-battery state from disk (called at import time)."""
     global _enabled, _high_threshold, _low_threshold, _poll_interval, _user_id
@@ -65,6 +69,9 @@ def _load_state() -> None:
             _high_threshold = int(data.get("high_threshold", Config.BATTERY_HIGH_THRESHOLD))
             _low_threshold = int(data.get("low_threshold", Config.BATTERY_LOW_THRESHOLD))
             _poll_interval = int(data.get("poll_interval", Config.BATTERY_POLL_INTERVAL))
+            if data.get("settings") not in (None, _configured()):
+                # Changed with "pdagent configure" since: that's the newer word.
+                _high_threshold, _low_threshold, _poll_interval = _configured()
             raw_uid = data.get("user_id")
             _user_id = int(raw_uid) if raw_uid is not None else None
     except Exception as exc:
@@ -83,6 +90,9 @@ def _save_state() -> None:
                     "low_threshold": _low_threshold,
                     "poll_interval": _poll_interval,
                     "user_id": _user_id,
+                    # The settings file's values at this moment, to notice
+                    # when they're changed there later.
+                    "settings": _configured(),
                 },
                 indent=2,
             ),
@@ -125,14 +135,19 @@ async def _get_or_create_plug() -> Any:
     global _plug
     from pocket_desk_agent.qubo_client import QuboClient
 
-    if _plug is not None:
+    # The battery manager and a command can ask at the same moment, and two
+    # clients would keep throwing each other off the server.
+    async with _plug_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock()):
+        if _plug is not None:
+            return _plug
+        username, password, device_name = _get_plug_credentials()
+        client = QuboClient(username=username, password=password, device_name=device_name)
+        await client.start()
+        _plug = client
         return _plug
 
-    username, password, device_name = _get_plug_credentials()
-    client = QuboClient(username=username, password=password, device_name=device_name)
-    await client.start()
-    _plug = client
-    return _plug
+
+_plug_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 
 
 async def _stop_plug() -> None:
@@ -154,7 +169,7 @@ async def _battery_manager_loop() -> None:
     Rules:
       - Battery plugged AND percent >= high_threshold  →  turn plug OFF
       - Battery NOT plugged AND percent <= low_threshold → turn plug ON
-      - Only acts when the plug state needs to change (avoids spamming).
+      - Repeats a command that didn't work, but tells the user only once.
       - Errors reaching the plug are logged as warnings; the loop keeps running.
     """
     global _last_plug_action
@@ -242,8 +257,9 @@ async def _battery_manager_loop() -> None:
             elif not plugged and percent <= _low_threshold:
                 desired_action = "on"
 
-            if desired_action and desired_action != _last_plug_action:
-                # State needs to change — send the command
+            if desired_action:
+                # Sent at every check until the battery shows it worked: the plug
+                # can miss a command, or be switched by hand. Told only once.
                 turn_on = desired_action == "on"
                 try:
                     result = await plug.set_power(turn_on)
@@ -276,9 +292,10 @@ async def _battery_manager_loop() -> None:
                         percent,
                         plugged,
                     )
+                    news = desired_action != _last_plug_action
                     # Only record the action after a successful send.
                     _last_plug_action = desired_action
-                    if _bot and _user_id:
+                    if news and _bot and _user_id:
                         try:
                             await _bot.send_message(chat_id=_user_id, text=msg)
                         except Exception as notify_exc:

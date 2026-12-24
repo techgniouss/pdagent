@@ -45,6 +45,90 @@ def _try_import_mss():
         return None
 
 
+def _new_mss(mss_module):
+    """An mss capture object; mss 10.2 renamed ``mss.mss()`` to ``mss.MSS()``."""
+    return (getattr(mss_module, "MSS", None) or mss_module.mss)()
+
+
+class _PlainHasher:
+    """Stands in for xxhash when it isn't there or Windows blocks its file."""
+
+    @staticmethod
+    def xxh64_intdigest(data: bytes) -> int:
+        import hashlib
+
+        return int.from_bytes(hashlib.blake2b(data, digest_size=8).digest(), "big")
+
+
+def _load_hasher() -> Any:
+    try:
+        import xxhash  # type: ignore
+
+        return xxhash
+    except Exception as exc:
+        logger.info("[remote] xxhash unavailable, using a slower built-in one: %s", exc)
+        return _PlainHasher
+
+
+# ── Why there is no picture ─────────────────────────────────────────────
+LOCKED_TEXT = (
+    "The PC is locked or shows a Windows permission prompt, so its screen can't be seen from here. "
+    "Unlock it at the PC and the picture comes back by itself."
+)
+BLACK_TEXT = (
+    "The PC is sending a black picture. Its screen may be off or asleep, or a Windows Remote Desktop "
+    "window to it was closed. Wake the screen at the PC, or try the Screen button if it has two."
+)
+MISSING_TEXT = (
+    "A part the bot needs to take the picture ({part}) is missing or blocked on the PC. "
+    "On the PC run: python -m pip install --upgrade --force-reinstall {part}\n"
+    "Then send /restart and /remote. If it stays, Windows Security or Smart App Control may be blocking it."
+)
+FAILED_TEXT = (
+    "Windows doesn't let the bot see the screen. This happens when nobody is signed in at the PC, "
+    "its screen is off, or the bot was started from a service or another session. "
+    "Sign in at the PC, run: pdagent restart, then send /remote again."
+)
+# A picture whose brightest point is darker than this shows nothing.
+_BLACK_LEVEL = 8
+
+
+def _is_locked() -> bool:
+    from pocket_desk_agent.remote import winstate
+
+    block = winstate.input_block()
+    return block is not None and block.get("reason") == "locked"
+
+
+def problem_from_error(exc: BaseException) -> str:
+    if isinstance(exc, ImportError):
+        name = (getattr(exc, "name", None) or "").split(".")[0]
+        # The pyautogui fallback only runs when mss couldn't take the picture.
+        part = {"PIL": "pillow", "pyautogui": "mss"}.get(name, "pillow" if "imaging" in str(exc).lower() else "mss")
+        return LOCKED_TEXT if _is_locked() else MISSING_TEXT.format(part=part)
+    return LOCKED_TEXT if _is_locked() else FAILED_TEXT
+
+
+def is_black(image) -> bool:
+    try:
+        return max(high for _low, high in image.convert("RGB").getextrema()) <= _BLACK_LEVEL
+    except Exception:
+        return False
+
+
+def check_screen(session: RemoteSession) -> str:
+    """Take one picture; "" when it shows something, else what's wrong. Blocking."""
+    try:
+        image = grab_screen(_try_import_mss(), session).image()
+        _jpeg(scale_image(image, 640), 50)
+    except Exception as exc:
+        logger.warning("[remote] screen check failed: %s: %s", type(exc).__name__, exc)
+        return problem_from_error(exc)
+    if is_black(image):
+        return LOCKED_TEXT if _is_locked() else BLACK_TEXT
+    return ""
+
+
 class Grab:
     """One captured frame: raw bytes for hashing and a lazily built PIL image."""
 
@@ -125,11 +209,12 @@ def grab_screen(mss_module, session: RemoteSession) -> Grab:
     pyautogui.screenshot(); fall back to pyautogui when mss is unavailable
     or a grab fails (that fallback only sees the primary monitor).
     """
+    mss_error: Optional[Exception] = None
     if mss_module is not None:
         try:
             # A fresh mss() per grab avoids sharing capture state across
             # worker threads; asyncio.to_thread may use a different thread.
-            with mss_module.mss() as sct:
+            with _new_mss(mss_module) as sct:
                 monitors = sct.monitors  # [0] is all monitors combined
                 count = max(1, len(monitors) - 1)
                 index = min(max(1, int(session.monitor_index or 1)), count)
@@ -157,10 +242,15 @@ def grab_screen(mss_module, session: RemoteSession) -> Grab:
                 raw = sct.grab(monitor if window is None else region)
                 return Grab(bytes(raw.bgra), tuple(raw.size), "BGRX")
         except Exception as exc:
+            mss_error = exc
             logger.debug("[remote] mss grab failed, using pyautogui: %s", exc)
 
-    import pyautogui  # type: ignore
-
+    try:
+        import pyautogui  # type: ignore
+    except Exception:
+        if mss_error is not None:
+            raise mss_error  # the real reason, not the missing fallback
+        raise
     image = pyautogui.screenshot().convert("RGB")
     session.monitor_count = 1
     session.monitor_index = 1
@@ -361,14 +451,17 @@ class FrameStream:
                 _record_stats(session, started, captured, len(patch), patch=True)
                 return patch
         self._want_keyframe = False
+        if is_black(scaled):
+            session.picture_problem = LOCKED_TEXT if _is_locked() else BLACK_TEXT
+        else:
+            session.picture_problem = ""
         jpeg = _jpeg(scaled, session.quality)
         _record_stats(session, started, captured, len(jpeg))
         return jpeg
 
     async def frames(self) -> AsyncIterator[bytes]:
         """Yield messages until the session is torn down (b"" = nothing new)."""
-        import xxhash  # type: ignore
-
+        hasher = _load_hasher()
         session = self.session
         mss_module = _try_import_mss()
         last_settings: tuple[Any, ...] = ()
@@ -386,9 +479,12 @@ class FrameStream:
             )
             last_settings = settings
             try:
-                message = await asyncio.to_thread(self.next_frame, mss_module, xxhash, force)
+                message = await asyncio.to_thread(self.next_frame, mss_module, hasher, force)
             except Exception as exc:
-                logger.warning("[remote] capture failed: %s", exc)
+                if not session.picture_problem:
+                    # Once per problem; it is tried again every second.
+                    logger.warning("[remote] capture failed: %s: %s", type(exc).__name__, exc)
+                session.picture_problem = await asyncio.to_thread(problem_from_error, exc)
                 self.request_keyframe()
                 yield b""
                 await asyncio.sleep(1.0)

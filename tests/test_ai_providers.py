@@ -240,9 +240,9 @@ def _run(args):
 def test_aimodel_overview_has_a_button_per_provider(pdagent_dir) -> None:
     msg, _ = _run([])
     text, kwargs = msg.replies[0]
-    assert "Gemini: sign in with /login" in text
+    assert "Gemini: works best with an API key" in text
     labels = [b.text for row in kwargs["reply_markup"].inline_keyboard for b in row]
-    assert labels[:len(ai_providers.PROVIDERS)] == [spec.label for spec in ai_providers.PROVIDERS.values()]
+    assert labels[:len(ai_providers.PROVIDERS) + 1] == ["Gemini", *(spec.label for spec in ai_providers.PROVIDERS.values())]
 
 
 def test_aimodel_saves_a_key_and_deletes_the_message(pdagent_dir) -> None:

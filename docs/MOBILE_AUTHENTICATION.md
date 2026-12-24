@@ -2,6 +2,8 @@
 
 ## Overview
 
+> An API key is the way that works for everyone: send `/aimodel gemini`. Google's terms for Antigravity don't allow its sign-in in other apps, and Google may refuse to answer with a sign-in from this page.
+
 You can authenticate Gemini AI access directly from your Telegram chat using an OAuth 2.0 PKCE flow with manual code entry. The bot supports both **Antigravity OAuth** and **Gemini CLI OAuth**. No server-side access or separate terminal session is required.
 
 > **Note:** Authentication is only required for Gemini AI features such as chat, image analysis, and `/enhance`. All automation, file system, and Claude Desktop commands work without it. See [AUTHENTICATION_REQUIREMENTS.md](AUTHENTICATION_REQUIREMENTS.md) for the full breakdown.

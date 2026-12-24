@@ -36,15 +36,15 @@ Manage the fundamental runtime state, session lifecycle, and system capabilities
 | `/help` | Show the interactive help menu. | `/help` |
 | `/status` | Verify Gemini API and session status. | `/status` |
 | `/aiprovider [order]` | View or set the AI provider fallback order (`gemini`, `nvidia`, `local`, `openrouter`, `openai`, `anthropic`; `claude`, `ollama` and `chatgpt` also work). | `/aiprovider local,gemini` |
-| `/aimodel` | Set up every AI provider with buttons: paste an API key (your message is deleted after saving), set your own model's server, pick a model, test it, try it first or turn it off. Also signs you in to OpenRouter from your phone, and to Claude Code and Codex with your Claude or ChatGPT plan. | `/aimodel`, `/aimodel local ollama qwen3.8:27b` |
-| `/login` | Choose an authentication method and generate an OAuth link for Gemini access. | `/login` |
+| `/aimodel` | Set up every AI provider with buttons: keep each one on its newest suitable model by itself (`/aimodel auto on\|off\|now`, `/aimodel <provider> model <name>\|auto`), paste an API key (your message is deleted after saving), set your own model's server, pick a model, test it, try it first or turn it off. Also signs you in to OpenRouter from your phone, and to Claude Code and Codex with your Claude or ChatGPT plan. `/aimodel gemini` sets up a Gemini API key, tests it, or goes back to your Google sign-in. | `/aimodel`, `/aimodel gemini`, `/aimodel local ollama qwen3.8:27b` |
+| `/login` | Set up Gemini: an API key (recommended), or a Google sign-in, which Google may refuse for other apps. | `/login` |
 | `/authcode <code>` | Complete OAuth login with the authorization code from your browser. | `/authcode 4/1ABCDEF...` |
 | `/checkauth` | Verify current authentication status and token health. | `/checkauth` |
 | `/logout` | Sign out, revoke credentials, and clear the session. | `/logout` |
 | `/setnvidiakey <key>` | Configure the NVIDIA NIM fallback API key (used automatically when Gemini's quota is exhausted). | `/setnvidiakey nvapi-...` |
 | `/new` | Purge current Gemini chat history and start a fresh session. | `/new` |
 | `/enhance <text>` | Ask Gemini to rewrite or improve a prompt. | `/enhance write an email to my boss` |
-| `/sync` | Force-sync the command list with Telegram's bot menu. Use this after saving a new macro or if the `/help` menu looks stale. | `/sync` |
+| `/sync` | Force-sync the command list with Telegram's bot menu. Use it when the list looks out of date. Your saved macros aren't in that list; `/listcommands` shows them. | `/sync` |
 | `/selftest` | Run safe non-GUI functional checks for command wiring and parser/runtime paths. | `/selftest` |
 | `/update` | Upgrade the installed package and restart the bot. | `/update` |
 | `/stopbot` | Shut down the bot process gracefully (requires confirmation). | `/stopbot` |
@@ -57,7 +57,7 @@ You do not need a slash command to talk to the AI.
 
 - **Text**: Send any message directly to chat with Gemini.
 - **Vision**: Attach a photo or image document and ask a question — Gemini will analyze the image.
-- **Agentic Automation**: Gemini is equipped with tool-calling capabilities to actively browse files, capture screenshots, and automate UI tasks (clicking, typing, opening apps, scheduling actions) on your host PC via natural language. All destructive or system-altering actions require explicit human-in-the-loop approval via inline confirmation buttons.
+- **Agentic Automation**: Gemini is equipped with tool-calling capabilities to actively browse files, capture screenshots, and automate UI tasks (clicking, typing, opening apps, scheduling actions) on your host PC via natural language. Typing, opening or closing apps, changing files and system actions wait for your tap on a confirmation button; clicks and scrolling on the screen happen as you ask.
 
 ---
 
@@ -86,7 +86,8 @@ Direct Windows system management.
 
 | Command | Description | Example |
 | :--- | :--- | :--- |
-| `/settings` | Buttons for start with Windows, automatic updates and how long agents' approvals wait, plus the bot log (keys and tokens hidden). `/settings log` shows the log directly. | `/settings` |
+| `/setup` | What is ready on this PC and what is left: AI, agent-desktop, remote desktop, screen reading, start with Windows. Explains the next step, with a button for each. `/setup agent-desktop` installs agent-desktop right away; add `remove` to take it out again. | `/setup` |
+| `/settings` | Buttons for start with Windows, automatic updates and how long agents' approvals wait, plus Check setup (looks for missing or broken parts and repairs what it can) and the bot log (keys and tokens hidden). `/settings log` shows the log directly. | `/settings` |
 | `/sysinfo` | PC health: processor and memory use, free disk space, battery, and the programs using the most memory, each with a Close button that asks first. | `/sysinfo` |
 | `/media` | Volume down, mute, volume up, previous, play/pause, next, and lock the PC. | `/media` |
 | `/openapp <name>` | Open an approved desktop application by name (e.g. `notepad`, `calc`, `chrome`). Shows a picker when no argument is provided. | `/openapp notepad` |
@@ -169,7 +170,7 @@ Stream your desktop to a mobile browser and control mouse + keyboard from anywhe
 | `/remote` | Start a live remote-control session. Returns a public HTTPS URL and a QR code. The first browser that opens the link is bound to the session. | `/remote` |
 | `/remote status` | Show the active session (address, open connections, idle time, FPS, quality, start time) with buttons for a fresh link. | `/remote status` |
 | `/remote stop` | Stop the active remote session for this user. | `/remote stop` |
-| `/remote setup` | Choose the link: the quick link (default), your own Cloudflare tunnel, or Tailscale. Paste the tunnel token and address here. | `/remote setup` |
+| `/remote setup` | Choose the link: the quick link (default), your own Cloudflare tunnel, or Tailscale. Paste the tunnel token and address here. A quick link can take minutes to come online at Cloudflare; the bot keeps it open and sends it as soon as it works. | `/remote setup` |
 
 The message has **Open inside Telegram**, **New link**, **Status** and **Stop** buttons, and while a session runs a **Remote** button sits next to the message box.
 
@@ -223,7 +224,7 @@ Record, save, and replay multi-step automation workflows.
 | `/listcommands` | Show all saved macros. | `/listcommands` |
 | `/deletecommand <name>` | Delete a saved macro. | `/deletecommand deploy` |
 
-To run a saved macro, send `/<name>` — e.g., `/deploy`. Macros replay each recorded command in sequence with no delay between steps. After saving, run `/sync` to make the macro appear in Telegram's command menu.
+To run a saved macro, send `/<name>` — e.g., `/deploy`. Macros replay each recorded command in sequence with no delay between steps. `/listcommands` shows them all.
 
 ---
 
@@ -365,7 +366,7 @@ See [BUILD_WORKFLOW.md](BUILD_WORKFLOW.md) for the full build guide.
 
 ## Access & Security Notes
 
-- **Authorization:** Only Telegram user IDs in `AUTHORIZED_USER_IDS` (set via `pdagent configure` or `.env`) can use the bot. All others are silently rejected.
+- **Authorization:** Only Telegram user IDs in `AUTHORIZED_USER_IDS` (set via `pdagent configure` or `~/.pdagent/.env`) can use the bot. All others are silently rejected.
 - **Directory sandboxing:** File operations (`/cat`, `/ls`, `/find`, etc.) are restricted to `APPROVED_DIRECTORIES` using strict path validation. Run `pdagent configure` and select **2) Approved Directories** to add or remove individual paths without re-entering all settings.
 - **Implicit sandbox expansion:** `CLAUDE_DEFAULT_REPO_PATH` (the Default Projects Directory) is **always** appended to the approved sandbox at runtime by `FileManager`, even if it is not listed in `APPROVED_DIRECTORIES`. This ensures commands like `/claudecli`, `/getapk`, and `/build` can always reach your projects folder.
 - **Rate limiting:** All commands are rate-limited per user. Dangerous commands (e.g., `/shutdown`) have much stricter limits.
@@ -380,7 +381,7 @@ See [BUILD_WORKFLOW.md](BUILD_WORKFLOW.md) for the full build guide.
 | `/scroll up\|down [amount]` | Scroll the active window. | `/scroll down 5` |
 | `/watch [screen\|notify\|perm\|stop] ...` | One entry point for watchers: no argument lists them, otherwise it runs `/watch screen`, `/watch notify`, `/watchperm` or `/watch stop` with the rest. | `/watch perm claude every 1m for 15m` |
 | `/schedules` | Scheduled tasks and active watchers together. | `/schedules` |
-| `/appbuttons <app>` | List the buttons of a desktop app as Telegram buttons; tapping one clicks it through UI Automation without moving the mouse. Needs [agent-desktop](https://github.com/vercel-labs/agent-desktop) (`npm install -g agent-desktop`). | `/appbuttons Claude` |
+| `/appbuttons <app>` | List the buttons of a desktop app as Telegram buttons; tapping one clicks it through UI Automation without moving the mouse. Needs [agent-desktop](https://github.com/vercel-labs/agent-desktop) (one tap in `/setup`). | `/appbuttons Claude` |
 
 When agent-desktop is installed, `/watchperm` clicks approval buttons through it without bringing the window to the front, and prompts to Claude desktop focus the composer through it. Antigravity only shows its buttons to agent-desktop when started with `--force-renderer-accessibility`; `/openantigravity` adds that switch when agent-desktop is installed, so restart Antigravity through it (an already running window keeps its old setting).
 

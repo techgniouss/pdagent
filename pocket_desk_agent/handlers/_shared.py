@@ -1,10 +1,12 @@
 """Shared state, clients, and utilities for all handler modules."""
 
+import asyncio
 import logging
 import platform
+import secrets
 import time
 import functools
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -60,15 +62,12 @@ recording_sessions = {}
 RECORDING_TIMEOUT_SECS = 600  # 10 minutes
 
 # ── Per-domain state dicts ──────────────────────────────────────────────────
-openfolder_options = {}          # {user_id: {index: path}}
-claudecli_options = {}           # {user_id: {"paths": {index: path}, "prompt": str}}
 window_switch_options = {}       # {user_id: {num: {"handle": int, "title": str}}}
 app_selection_options = {}       # {user_id: {"request_id": str, "action": str, "entries": {index: app_id}}}
 app_forceclose_options = {}      # {user_id: {"app_id": str}}
 build_state = {}                 # Build workflow state
 build_monitor_state = {}         # {request_id|legacy_user_id: pending screenshot monitor params}
 build_screenshot_tasks = {}      # {user_id: asyncio.Task} — active screenshot monitors
-large_file_upload_state = {}     # Upload choice state
 apk_retrieval_state = {}         # APK retrieval flow
 getfile_retrieval_state = {}     # Generic file retrieval flow
 recent_media_groups = {}         # {user_id: {media_group_id: {"created_at": float, "items": [{"message_id": int, "file_id": str}]}}}
@@ -78,6 +77,52 @@ MEDIA_GROUP_MAX_PER_USER = 40
 # Default repository base path
 from pocket_desk_agent.config import Config
 DEFAULT_REPO_PATH = Config.CLAUDE_DEFAULT_REPO_PATH
+
+
+class RememberedLists:
+    """What the buttons under a list stand for.
+
+    A button only has room for a short number, and a chat can hold several
+    older lists. Each list gets its own id, so a button always means the item
+    it was shown with, never the item at that place in a newer list.
+    """
+
+    def __init__(self, ttl_secs: float = 1800, keep: int = 60) -> None:
+        self._ttl_secs = ttl_secs
+        self._keep = keep
+        self._lists: dict[str, tuple[int, list, float]] = {}
+
+    def add(self, user_id: int, items: list) -> str:
+        list_id = secrets.token_hex(3)
+        while list_id in self._lists:
+            list_id = secrets.token_hex(3)
+        self._lists[list_id] = (user_id, list(items), time.time())
+        while len(self._lists) > self._keep:
+            self._lists.pop(next(iter(self._lists)))
+        return list_id
+
+    def items(self, user_id: int, list_id: str) -> Optional[list]:
+        entry = self._lists.get(list_id)
+        if entry is None or entry[0] != user_id or time.time() - entry[2] > self._ttl_secs:
+            return None
+        return entry[1]
+
+    def item(self, user_id: int, list_id: str, raw_index: str):
+        """The item behind a button, or None when the list is too old or not theirs."""
+        items = self.items(user_id, list_id)
+        try:
+            index = int(raw_index)
+        except (TypeError, ValueError):
+            return None
+        return items[index] if items is not None and 0 <= index < len(items) else None
+
+    def drop(self, list_id: str) -> None:
+        self._lists.pop(list_id, None)
+
+
+folder_lists = RememberedLists()  # /claudecli and /antigravityopenfolder pickers
+window_lists = RememberedLists()  # /windows
+upload_offers = RememberedLists(ttl_secs=600)  # large files waiting for a choice
 
 
 def reset_selection_workflows(user_id: int, keep: Optional[str] = None) -> None:
@@ -158,6 +203,87 @@ def get_media_group_file_ids(user_id: int, media_group_id: Optional[str]) -> lis
         return []
     return [str(item.get("file_id", "")).strip() for item in group.get("items", []) if item.get("file_id")]
 
+def raw_argument_text(message, args: list, skip: int = 0) -> str:
+    """The words after a command as they were typed, with their line breaks.
+
+    ``skip`` leaves out that many words at the start. Falls back to the
+    split words when the message isn't where ``args`` came from.
+    """
+    text = getattr(message, "text", None) or ""
+    for candidate in (text, (text.split(None, 1) + [""])[1] if text.split() else ""):
+        if candidate.split() == list(args):
+            parts = candidate.split(None, skip) if skip else [candidate.strip()]
+            return parts[-1] if len(parts) > skip else ""
+    return " ".join(args[skip:])
+
+
+async def report_error(update: Update, context: ContextTypes.DEFAULT_TYPE, label: str, exc: BaseException) -> None:
+    """Tell the user that ``label`` failed. Never raises."""
+    chat_id = None
+    try:
+        if update and update.effective_chat:
+            chat_id = update.effective_chat.id
+        elif update and update.effective_message:
+            chat_id = update.effective_message.chat_id
+    except Exception:
+        pass
+
+    if chat_id is None:
+        return  # No way to reply, just log
+
+    short = f"{type(exc).__name__}: {str(exc)[:400]}"
+    # Try Markdown first, fall back to plain text
+    try:
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=(
+                f"\u2620\ufe0f *Error in* `{label}`\n\n"
+                f"`{short}`\n\n"
+                f"_The bot is still running. Try again or check /help._"
+            ),
+            parse_mode="Markdown",
+        )
+    except Exception:
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=(
+                    f"\u2620\ufe0f Error in [{label}]: {short}\n\n"
+                    f"The bot is still running. Try again or check /help."
+                ),
+            )
+        except Exception as send_err:
+            logger.error(f"[safe_command] Could not send error reply: {send_err}")
+
+
+_lanes: dict[tuple[asyncio.AbstractEventLoop, int, str], asyncio.Lock] = {}
+
+
+def run_beside(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, label: str, lane: str,
+    work: Callable[[], Awaitable[None]],
+) -> "asyncio.Task":
+    """Do slow ``work`` beside the bot's message handling.
+
+    Telegram updates are handled one at a time: while a handler waits for an AI
+    answer or an upload, no Stop, Approve or other command gets through. Work
+    in the same ``lane`` of one user still runs in the order it was sent.
+    """
+    lock = _lanes.setdefault((asyncio.get_running_loop(), update.effective_user.id, lane), asyncio.Lock())
+
+    async def run() -> None:
+        async with lock:
+            try:
+                await work()
+            except Exception as exc:
+                logger.error("%s failed: %s", label, exc, exc_info=True)
+                await report_error(update, context, label, exc)
+
+    from pocket_desk_agent.async_utils import spawn_background_task
+
+    return spawn_background_task(run())
+
+
 def safe_command(func):
     """
     Decorator that wraps every command/message/callback handler to:
@@ -223,7 +349,11 @@ def safe_command(func):
                 try:
                     await context.bot.send_message(
                         chat_id=chat_id,
-                        text=f"⏳ Rate limited — please wait before using /{cmd_key} again.",
+                        text=(
+                            f"⏳ Rate limited — please wait before using /{cmd_key} again."
+                            if func.__name__.endswith("_command")
+                            else "⏳ That was a lot in one minute, so I didn't take this one. Wait a little, then send it again."
+                        ),
                     )
                 except Exception:
                     pass
@@ -266,46 +396,23 @@ def safe_command(func):
                 f"[safe_command] Unhandled error in {func.__name__}: {exc}",
                 exc_info=True,
             )
-            # Determine where to send the reply
-            chat_id = None
-            try:
-                if update and update.effective_chat:
-                    chat_id = update.effective_chat.id
-                elif update and update.effective_message:
-                    chat_id = update.effective_message.chat_id
-            except Exception:
-                pass
-
-            if chat_id is None:
-                return  # No way to reply, just log
-
-            short = f"{type(exc).__name__}: {str(exc)[:400]}"
-            cmd_label = func.__name__.replace("_command", "").replace("_", " ")
-
-            # Try Markdown first, fall back to plain text
-            try:
-                await context.bot.send_message(
-                    chat_id=chat_id,
-                    text=(
-                        f"\u2620\ufe0f *Error in* `{cmd_label}`\n\n"
-                        f"`{short}`\n\n"
-                        f"_The bot is still running. Try again or check /help._"
-                    ),
-                    parse_mode="Markdown",
-                )
-            except Exception:
-                try:
-                    await context.bot.send_message(
-                        chat_id=chat_id,
-                        text=(
-                            f"\u2620\ufe0f Error in [{cmd_label}]: {short}\n\n"
-                            f"The bot is still running. Try again or check /help."
-                        ),
-                    )
-                except Exception as send_err:
-                    logger.error(f"[safe_command] Could not send error reply: {send_err}")
+            await report_error(update, context, func.__name__.replace("_command", "").replace("_", " "), exc)
 
     return wrapper
+
+
+def _recording_expired(session: dict) -> bool:
+    last = session.get("last_step_at") or session.get("started_at") or time.time()
+    return time.time() - last > RECORDING_TIMEOUT_SECS
+
+
+def end_expired_recordings() -> list[tuple[int, str]]:
+    """Drop recordings nobody added a step to for a while: [(user id, name)]."""
+    ended = [(user_id, session.get("command_name", "")) for user_id, session in recording_sessions.items()
+             if _recording_expired(session)]
+    for user_id, _name in ended:
+        recording_sessions.pop(user_id, None)
+    return ended
 
 
 def record_action_if_active(user_id: int, action_type: str, args: list) -> bool:
@@ -313,19 +420,12 @@ def record_action_if_active(user_id: int, action_type: str, args: list) -> bool:
     Record an action if user has an active recording session.
     Returns True if recorded (caller should NOT execute the action).
     Returns False if no session (caller should execute normally).
-    Also auto-cancels sessions that have exceeded RECORDING_TIMEOUT_SECS.
+    A session without a new step for RECORDING_TIMEOUT_SECS no longer counts.
     """
-    if user_id not in recording_sessions:
-        return False
-
-    session = recording_sessions[user_id]
-
-    # Check timeout
-    elapsed = time.time() - session.get("started_at", time.time())
-    if elapsed > RECORDING_TIMEOUT_SECS:
-        del recording_sessions[user_id]
-        logger.info(f"Auto-cancelled recording session for user {user_id} (timeout after {elapsed:.0f}s)")
-        return False  # Session expired — execute normally
+    session = recording_sessions.get(user_id)
+    if session is None or _recording_expired(session):
+        return False  # The scheduler loop tells the user about an expired one.
+    session["last_step_at"] = time.time()
 
     from pocket_desk_agent.command_registry import CommandAction
     action = CommandAction(type=action_type, args=[str(arg) for arg in args])

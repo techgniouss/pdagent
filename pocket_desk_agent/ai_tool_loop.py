@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from pocket_desk_agent.ai_types import ProviderResult
-from pocket_desk_agent.gemini_actions import dispatch_gemini_tool
+from pocket_desk_agent.gemini_actions import _opt_int, dispatch_gemini_tool
 
 logger = logging.getLogger(__name__)
 
@@ -101,8 +101,14 @@ _SCROLL_DIRECTION_ALIASES = {"scroll_up": "up", "scroll_down": "down"}
 
 # Tool arguments/results that can carry secrets (typed passwords, clipboard,
 # file contents). They are logged by size only — bot.log is plaintext.
-_SENSITIVE_ARG_KEYS = frozenset({"text", "content", "message", "prompt", "keys", "actions"})
-_SENSITIVE_RESULT_TOOLS = frozenset({"read_file", "view_clipboard", "find_text_on_screen"})
+_SENSITIVE_ARG_KEYS = frozenset({"text", "content", "message", "prompt", "keys", "actions", "query", "value"})
+_SENSITIVE_RESULT_TOOLS = frozenset({
+    "read_file", "view_clipboard", "find_text_on_screen", "capture_labeled_screenshot", "click_label",
+    "list_custom_commands", "list_schedules", "claude_cli_send_message",
+})
+# A tool result stays in the conversation and is sent again with every later
+# message, so one long file can't be allowed to fill it.
+_MAX_RESULT_CHARS = 20_000
 
 
 def _loggable_args(args: Any) -> Any:
@@ -154,10 +160,8 @@ def _first_value(args: dict[str, Any], *keys: str) -> Any:
 
 def _as_int(value: Any, default: int = 0) -> int:
     """Best-effort integer parsing used for tool arguments."""
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+    number = _opt_int(value)
+    return default if number is None else number
 
 
 def _as_bool(value: Any, default: bool = False) -> bool:
@@ -214,9 +218,11 @@ def _normalize_tool_args(func_name: str, args: dict[str, Any]) -> dict[str, Any]
         text = _first_string(args, "text", "content", "value", "message")
         return {"keys": keys, "text": text or None}
     if func_name == "click_coordinates":
-        x = _as_int(_first_value(args, "x", "left", "column"), default=0)
-        y = _as_int(_first_value(args, "y", "top", "row"), default=0)
-        return {"x": x, "y": y}
+        # A missing number stays missing: 0, 0 is the screen's corner, not a guess.
+        return {
+            "x": _opt_int(_first_value(args, "x", "left", "column")),
+            "y": _opt_int(_first_value(args, "y", "top", "row")),
+        }
     if func_name == "start_screen_watch":
         text = _first_string(args, "text", "query", "target", "search", "phrase")
         interval = _first_string(args, "interval", "every", "frequency")
@@ -356,8 +362,29 @@ ALLOWED_TOOLS = frozenset({
     "update_bot",
 })
 
+# Tools that only look. A message that used nothing else can be started over
+# on another provider; after any other tool that would do the same thing twice.
+READ_ONLY_TOOLS = frozenset({
+    "list_directory",
+    "get_tree_structure",
+    "read_file",
+    "search_files",
+    "get_file_info",
+    "get_current_directory",
+    "get_battery_status",
+    "capture_screenshot",
+    "list_open_windows",
+    "view_clipboard",
+    "list_custom_commands",
+    "list_schedules",
+    "find_text_on_screen",
+    "capture_labeled_screenshot",
+    "get_remote_session_status",
+})
+
 
 EMPTY_AFTER_TOOLS_TEXT = "✅ Done."
+_NORMAL_ENDINGS = frozenset({"stop", "end_turn", "tool_calls", "function_call", "eos", "finish_reason_unspecified"})
 
 
 def finish_empty_reply(
@@ -372,21 +399,51 @@ def finish_empty_reply(
     (HTTP 400) on every later request, which would break the conversation until
     /new. So an empty reply is never stored:
 
-    * If tools already ran this turn their side effects happened — report
-      success with a short placeholder (and store that, not an empty part).
+    * If a tool changed something this turn, that happened: say so with a short
+      placeholder (and store that, not an empty part). When the reply was cut
+      off or blocked, say that too, because the work may not be finished.
     * Otherwise roll the pending turn back and report a retryable error so the
-      router can fall back to another provider (nothing has been executed).
+      router can fall back to another provider (nothing has been changed).
     """
-    if len(history) > base_history_len + 1:
+    unfinished = bool(finish_reason) and str(finish_reason).lower() not in _NORMAL_ENDINGS
+    called = {
+        part["functionCall"].get("name")
+        for entry in history[base_history_len:]
+        for part in entry.get("parts") or []
+        if "functionCall" in part
+    }
+    if called - READ_ONLY_TOOLS:
+        if unfinished:
+            return stopped_part_way(history, f"{provider_label} ended its answer early (reason: {finish_reason}).")
         history.append({"role": "model", "parts": [{"text": EMPTY_AFTER_TOOLS_TEXT}]})
         return ProviderResult(text=EMPTY_AFTER_TOOLS_TEXT)
 
     del history[base_history_len:]
-    reason = f" (reason: {finish_reason})" if finish_reason and finish_reason != "STOP" else ""
+    reason = f" (reason: {finish_reason})" if unfinished else ""
     return ProviderResult(
         text=f"{provider_label} returned an empty response{reason}. Please try rephrasing.",
         is_retryable_error=True,
     )
+
+
+def drop_unanswered_call(history: list) -> None:
+    """Drop a trailing tool call that never got its answer (providers refuse those)."""
+    if history and any("functionCall" in part for part in history[-1].get("parts") or []):
+        history.pop()
+
+
+def stopped_part_way(history: list, problem: str) -> ProviderResult:
+    """End a message that failed after a tool had already changed something.
+
+    Handing it to another provider would run those steps a second time, so it
+    stops here, and what was done stays in the conversation.
+    """
+    text = (
+        "⚠️ I did part of this, then had to stop before finishing.\n\n"
+        f"{problem}\n\nWhen you're ready, say \"continue\" and I'll carry on from here."
+    )
+    history.append({"role": "model", "parts": [{"text": text}]})
+    return ProviderResult(text=text)
 
 
 @dataclass
@@ -493,6 +550,12 @@ async def run_tool_turn(
             image_bytes = dispatched.image_bytes
 
     logger.info("Tool %s result: %s", func_name, _loggable_result(func_name, result_text))
+    if len(str(result_text)) > _MAX_RESULT_CHARS:
+        result_text = (
+            f"{str(result_text)[:_MAX_RESULT_CHARS]}\n\n(cut here: the first {_MAX_RESULT_CHARS:,} "
+            f"of {len(str(result_text)):,} characters)"
+        )
+        tool_result = {**tool_result, "result": result_text}
 
     return ToolTurnResult(
         tool_result=tool_result,

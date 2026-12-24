@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
 import logging
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from typing import List, Optional
 
 from pocket_desk_agent.app_paths import app_path, existing_app_path
-from pocket_desk_agent.json_store import atomic_write_json, quarantine_corrupt_file
+from pocket_desk_agent.json_store import atomic_write_json, quarantine_corrupt_file, read_json
 from pocket_desk_agent.scheduling_utils import (
     get_task_due_at,
     local_now,
@@ -64,6 +63,8 @@ class SchedulerRegistry:
 
     def __init__(self) -> None:
         self.tasks: List[dict] = []
+        # One-time tasks that were cut off when the bot last stopped.
+        self.interrupted: List[ScheduledTask] = []
         self.load()
 
     def load(self) -> bool:
@@ -74,11 +75,9 @@ class SchedulerRegistry:
                 load_path = existing_app_path("scheduled_tasks.json")
 
             if load_path.exists():
-                with open(load_path, "r", encoding="utf-8") as handle:
-                    loaded = json.load(handle)
-                if not isinstance(loaded, list):
-                    raise ValueError("scheduled tasks file must contain a JSON list")
+                loaded = read_json(load_path, list)
                 self.tasks = [task for task in loaded if isinstance(task, dict)]
+                self._close_interrupted()
                 logger.info("Loaded %s scheduled tasks", len(self.tasks))
             else:
                 self.tasks = []
@@ -88,6 +87,31 @@ class SchedulerRegistry:
             quarantine_corrupt_file(SCHEDULER_PATH)
             self.tasks = []
             return False
+
+    def _close_interrupted(self) -> None:
+        """A one-time task that was running when the bot stopped isn't run again.
+
+        Half of its clicks and typing may already have happened.
+        """
+        for task in self.tasks:
+            if task.get("status") == "running" and task.get("task_type") == "system_shutdown":
+                task["status"] = "completed"  # it's what stopped the bot
+            elif task.get("status") == "running":
+                task["status"] = "failed"
+                task["error"] = "The bot stopped while this task was running."
+                self.interrupted.append(ScheduledTask.from_dict(task))
+        if self.interrupted:
+            self.save()
+
+    def begin_run(self, task_id: str) -> bool:
+        """Claim a due task just before it runs. False when it was cancelled meanwhile."""
+        for task in self.tasks:
+            if task.get("id") == task_id and task.get("status") == "pending":
+                if not task.get("interval_seconds"):
+                    task["status"] = "running"
+                    self.save()
+                return True
+        return False
 
     def save(self) -> bool:
         """Save scheduled tasks to disk atomically."""
@@ -107,7 +131,9 @@ class SchedulerRegistry:
         if task_dict.get("interval_seconds") and not task_dict.get("next_run_at"):
             task_dict["next_run_at"] = task_dict["execute_at"]
         self.tasks.append(task_dict)
-        self.save()
+        if not self.save():
+            self.tasks.remove(task_dict)
+            raise OSError("The task couldn't be saved on the PC, so it isn't scheduled.")
 
     def get_pending_tasks(self) -> List[ScheduledTask]:
         """Return all pending tasks that are due right now."""
@@ -208,7 +234,13 @@ class SchedulerRegistry:
                 and repeat_until
                 and failures < MAX_CONSECUTIVE_FAILURES
             ):
-                next_run_at = executed + dt.timedelta(seconds=int(interval_seconds))
+                # Counted from when this run was due, so the time a run takes
+                # doesn't push every later one back.
+                step = dt.timedelta(seconds=max(1, int(interval_seconds)))
+                due = parse_iso_datetime(str(task_dict.get("next_run_at") or "")) or executed
+                next_run_at = due + step if due <= executed else executed + step
+                if next_run_at <= executed:
+                    next_run_at += step * ((executed - next_run_at) // step + 1)
                 if next_run_at <= repeat_until:
                     task_dict["next_run_at"] = next_run_at.isoformat()
                     task_dict["status"] = "pending"

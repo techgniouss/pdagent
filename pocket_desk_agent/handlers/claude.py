@@ -3,10 +3,10 @@
 import logging
 import os
 import platform
+import re
 import subprocess
 import asyncio
 import time
-import io
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -35,7 +35,14 @@ def _load_win_deps():
     gw = _gw
     ImageGrab = _ig
 
-from pocket_desk_agent.window_utils import NON_APP_TITLE_MARKERS
+from pocket_desk_agent.window_utils import (
+    WEB_APP_BROWSERS,
+    bring_window_to_front,
+    is_console_window,
+    title_looks_like_browser_or_terminal,
+    window_is_from,
+    window_program,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -165,28 +172,44 @@ async def openclaude_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 # Windows whose title merely *contains* "Claude" but which are not the Claude
-# desktop app: browsers, IDEs, and the terminal the bot itself opens for
-# /claudecli. Typing a prompt into any of these would send keystrokes to the
-# wrong application.
-_NON_CLAUDE_TITLE_MARKERS = NON_APP_TITLE_MARKERS + ("visual studio code",)
-
-
+# desktop app (browsers, IDEs, the terminal the bot itself opens for /claudecli)
+# are left out: a prompt typed into one would go to the wrong application.
 def pick_claude_window_title(titles) -> str | None:
     """Choose the Claude desktop window title from all open window titles.
 
     Prefers the exact title "Claude"; otherwise a title that starts with
     "Claude" and isn't a browser/IDE/terminal window. Returns None when no
-    title qualifies.
+    title qualifies. See :func:`names_a_claude_chat` for the other form.
     """
     candidates = [
         title for title in titles
-        if title and title.strip().lower().startswith("claude")
-        and not any(marker in title.lower() for marker in _NON_CLAUDE_TITLE_MARKERS)
+        # "Claude", "Claude (Beta)", "Claude - a chat", but not "CLAUDE.md - Notepad".
+        if title and re.match(r"claude(?![\w.])", title.strip(), re.IGNORECASE)
+        and not title_looks_like_browser_or_terminal(title) and "visual studio code" not in title.lower()
     ]
     for title in candidates:
         if title.strip() == "Claude":
             return title
     return candidates[0] if candidates else None
+
+
+def names_a_claude_chat(title: str) -> bool:
+    """True for "<chat name> — Claude", which the desktop app shows with a chat open.
+
+    The chat's name can hold any word, and another program's window can end the
+    same way, so the caller has to check that the window belongs to Claude.
+    """
+    return bool(re.search(r"\s[\u2014\u2013-]\s+Claude$", (title or "").strip()))
+
+
+def _claude_app_window(titles):
+    """The window that Claude's own program shows, whatever chat is open in it, or None."""
+    titles = [title for title in titles if names_a_claude_chat(title) or pick_claude_window_title([title])]
+    for title in sorted(titles, key=lambda title: title.strip() != "Claude"):
+        for window in gw.getWindowsWithTitle(title):
+            if window.title == title and window_program(window) == "claude" and not is_console_window(window):
+                return window
+    return None
 
 
 def find_claude_window():
@@ -196,27 +219,26 @@ def find_claude_window():
     _load_win_deps()
 
     try:
-        window = None
-        chosen_title = pick_claude_window_title(gw.getAllTitles())
+        titles = list(dict.fromkeys(gw.getAllTitles()))
+        # The app itself comes first: Claude's website installed as an app has
+        # the plain title, while the app shows "<chat name> — Claude".
+        window = _claude_app_window(titles)
+        chosen_title = pick_claude_window_title(titles) if window is None else None
         if chosen_title is not None:
             # getWindowsWithTitle matches by substring, so re-check equality.
-            matching = [w for w in gw.getWindowsWithTitle(chosen_title) if w.title == chosen_title]
+            matching = [
+                w for w in gw.getWindowsWithTitle(chosen_title)
+                if w.title == chosen_title and window_is_from(w, "claude", *WEB_APP_BROWSERS) and not is_console_window(w)
+            ]
             if matching:
                 window = matching[0]
                 logger.info(f"Found Claude window with title: {chosen_title}")
 
         if window:
-            # Check if window is minimized and restore it
-            if window.isMinimized:
-                logger.info("Claude window is minimized, restoring...")
-                window.restore()
-                time.sleep(0.5)  # Wait for window to restore
-            
-            # Make sure window is visible and active
-            if not window.isActive:
-                window.activate()
-                time.sleep(0.3)
-            
+            # The window is the answer even when Windows won't bring it forward;
+            # whoever types into it checks again that it's in front.
+            if window.isMinimized or not window.isActive:
+                bring_window_to_front(window)
             return window
         
         return None
@@ -227,16 +249,7 @@ def find_claude_window():
 
 def _bring_to_front(window) -> bool:
     """Restore a minimized Claude window and activate it. Returns success."""
-    try:
-        if window.isMinimized:
-            window.restore()
-            time.sleep(0.5)
-        window.activate()
-        time.sleep(0.3)
-        return True
-    except Exception as e:
-        logger.error(f"Error restoring/activating window: {e}")
-        return False
+    return bring_window_to_front(window)
 
 
 def open_claude_in_front():
@@ -265,23 +278,14 @@ def capture_claude_screenshot():
         if not window:
             return None
         
-        # Activate and bring to front
-        window.activate()
+        if not bring_window_to_front(window):
+            logger.warning("Claude couldn't be brought to the front for its screenshot")
+            return None
         time.sleep(0.5)
-        
-        # Get window position and size
-        left, top, width, height = window.left, window.top, window.width, window.height
-        
-        # Take screenshot using PIL
-        from PIL import ImageGrab
-        screenshot = ImageGrab.grab(bbox=(left, top, left + width, top + height))
-        
-        # Convert to bytes
-        img_byte_arr = io.BytesIO()
-        screenshot.save(img_byte_arr, format='PNG')
-        img_byte_arr.seek(0)
-        
-        return img_byte_arr
+
+        from pocket_desk_agent.automation_utils import grab_region, photo_bytes
+
+        return photo_bytes(grab_region((window.left, window.top, window.width, window.height)))
     except Exception as e:
         logger.error(f"Error capturing screenshot: {e}")
         return None
@@ -373,15 +377,8 @@ def _focus_claude_input_via_agent_desktop() -> bool:
     # Claude Desktop names its composer "Prompt" (agent-desktop 1.4.1, Windows).
     # Other text fields (sidebar search, find bar) can be open at the same time,
     # so match that name first and only fall back to "the one text field".
-    fields = [
-        field
-        for field in agent_desktop.find_elements(
-            "Claude", role="textfield", name=CLAUDE_COMPOSER_NAME, limit=5
-        )
-        if field.name.strip().lower() == CLAUDE_COMPOSER_NAME.lower()
-    ]
-    if not fields:
-        fields = agent_desktop.find_elements("Claude", role="textfield", limit=3)
+    every = agent_desktop.find_elements("Claude", role="textfield", limit=0)
+    fields = [field for field in every if field.name.strip().lower() == CLAUDE_COMPOSER_NAME.lower()] or every
     if len(fields) != 1:
         return False
     # Headed: the prompt is pasted with the keyboard next, so the composer
@@ -586,8 +583,10 @@ def send_prompt_to_claude(window, prompt: str, *, submit: bool = True) -> None:
     _require_foreground(window)
     pyperclip.copy(prompt)
     time.sleep(0.3)
-    pyautogui.hotkey("ctrl", "v")
+    from pocket_desk_agent.automation_utils import press_key, send_hotkey
+
+    send_hotkey(pyautogui, "ctrl", "v")
     time.sleep(0.6)
     if submit:
-        pyautogui.press("enter")
+        press_key(pyautogui, "enter")
         time.sleep(0.3)

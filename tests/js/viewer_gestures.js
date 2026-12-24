@@ -8,7 +8,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 let failures = 0;
 function check(name, cond, extra) { if (cond) console.log('ok   ' + name); else { failures++; console.log('FAIL ' + name, extra !== undefined ? JSON.stringify(extra) : ''); } }
 
-async function makePage() {
+async function makePage(state) {
   const sockets = [];
   const draws = [];
   const fetches = [];
@@ -21,6 +21,10 @@ async function makePage() {
       w.confirm = () => true;
       w.fetch = (url, opts) => {
         fetches.push([url, opts || {}]);
+        if (url === '/state') {
+          if (state === 'down') return Promise.reject(new Error('offline'));
+          return Promise.resolve({ok: state !== 401, status: state || 200, json: () => Promise.resolve({ok:true})});
+        }
         let body = {ok:true, message:'Sent'};
         if (String(url).startsWith('/files')) body = {ok:true, path:'C:\\work', parent:'', dirs:[{name:'sub', path:'C:\\work\\sub'}], files:[{name:'a.txt', path:'C:\\work\\a.txt', size:10, blocked:false}, {name:'x.exe', path:'C:\\work\\x.exe', size:5, blocked:true}]};
         return Promise.resolve({json: () => Promise.resolve(body)});
@@ -48,7 +52,29 @@ const sentTypes = (s, from) => s.sent.slice(from).filter(m => m.type !== 'ping' 
   let {d, touch, input} = p;
   const cv = d.getElementById('view');
   check('opens input and video sockets', p.sockets.length === 2);
-  check('sends config with quality, fps and width', input().sent.some(m => m.type==='config' && m.quality===60 && m.fps===10 && m.width===1280));
+  check('leaves quality, fps and width to the PC until the phone chooses', !input().sent.some(m => m.type==='config'));
+  const fpsSel = d.getElementById('fpsSel');
+  fpsSel.value = '20'; fpsSel.dispatchEvent(new p.w.Event('change')); await sleep(230);
+  check('sends only the setting that was changed', input().sent.filter(m => m.type==='config').every(m => m.fps===20 && m.quality===undefined && m.width===undefined) && input().sent.some(m => m.type==='config'));
+
+  // desktop mouse: a drag that ends outside the picture still lets go
+  let m0 = input().sent.length;
+  const mdown = new p.w.MouseEvent('mousedown', {clientX:100, clientY:50, bubbles:true, cancelable:true});
+  cv.dispatchEvent(mdown);
+  d.getElementById('toolbar').dispatchEvent(new p.w.MouseEvent('mouseup', {clientX:10, clientY:220, bubbles:true}));
+  let mev = sentTypes(input(), m0).map(m => m.type);
+  check('releasing outside the picture releases the button', mev[0]==='down' && mev[mev.length-1]==='up', mev);
+  check('clicking the picture keeps the keyboard field focused', mdown.defaultPrevented);
+
+  // the files panel keeps its list when only part of a folder is shown
+  const realFetch = p.w.fetch;
+  p.w.fetch = () => Promise.resolve({json: () => Promise.resolve({ok:true, path:'C:\\work', parent:'', roots:['C:\\work','D:\\more'], dirs:[], files:[{name:'a.txt', path:'C:\\work\\a.txt', size:1}], more:true})});
+  d.getElementById('filesBtn').click(); await sleep(10);
+  let flist = d.getElementById('filesList').textContent;
+  check('a cut list keeps its files and says so', flist.includes('a.txt') && flist.includes('Only the first items'), flist);
+  check('other approved folders are offered at the top', flist.includes('D:\\more') , flist);
+  d.getElementById('filesBtn').click();
+  p.w.fetch = realFetch;
 
   // tap → left click
   let n = input().sent.length;
@@ -116,6 +142,20 @@ const sentTypes = (s, from) => s.sent.slice(from).filter(m => m.type !== 'ping' 
   d.getElementById('kbBtn').click();
   check('keys button shows the key row', d.getElementById('keyrow').classList.contains('show'));
   const S = '\u200b\u200b';
+  {
+    let k0 = input().sent.length;
+    d.querySelector('[data-mod="shift"]').click();
+    ime.value = S + 'a'; ime.dispatchEvent(new p.w.Event('input'));
+    let kv = sentTypes(input(), k0);
+    check('sticky Shift types a capital', kv.length===1 && kv[0].type==='text' && kv[0].text==='A', kv);
+    k0 = input().sent.length;
+    ime.dispatchEvent(new p.w.KeyboardEvent('keydown', {key:'Tab', shiftKey:true, cancelable:true}));
+    kv = sentTypes(input(), k0);
+    check('a real Shift+Tab stays Shift+Tab', kv.length===1 && kv[0].type==='hotkey' && kv[0].keys.join('+')==='shift+tab', kv);
+    k0 = input().sent.length;
+    ime.dispatchEvent(new p.w.KeyboardEvent('keydown', {key:'@', ctrlKey:true, altKey:true, modifierAltGraph:true, cancelable:true}));
+    check('AltGr characters are left to the field', sentTypes(input(), k0).length===0);
+  }
   n = input().sent.length;
   ime.value = S + 'hi'; ime.dispatchEvent(new p.w.Event('input'));
   ime.value = S.slice(0,1); ime.dispatchEvent(new p.w.Event('input'));
@@ -223,7 +263,7 @@ const sentTypes = (s, from) => s.sent.slice(from).filter(m => m.type !== 'ping' 
   d.getElementById('filesBtn').click();
   await sleep(20);
   const fileButtons = Array.from(d.querySelectorAll('#filesList button'));
-  check('files panel lists folders and files', fileButtons.length === 3 && /sub/.test(fileButtons[0].textContent) && p.fetches[0][0] === '/files?path=', fileButtons.map(b => b.textContent));
+  check('files panel lists folders and files', fileButtons.length === 3 && /sub/.test(fileButtons[0].textContent) && p.fetches[0][0].startsWith('/files?path='), fileButtons.map(b => b.textContent));
   fileButtons[1].click();
   check('tapping a file offers download or send', d.getElementById('fileActions').classList.contains('show'));
   d.getElementById('fileChatBtn').click();
@@ -266,6 +306,32 @@ const sentTypes = (s, from) => s.sent.slice(from).filter(m => m.type !== 'ping' 
   const count = p.sockets.length;
   await sleep(2500);
   check('end does not reconnect', p.sockets.length === count, p.sockets.length - count);
+
+  // no picture: the page says why instead of staying black
+  const shown = pg => pg.d.getElementById('problem').className === 'show' ? pg.d.getElementById('problem').textContent : '';
+  const conn = pg => pg.d.getElementById('conn').textContent;
+  const jpeg = pg => { const b = new pg.w.ArrayBuffer(8); new pg.w.Uint8Array(b).set([255, 216, 255, 224]); return b; };
+  p = await makePage();
+  check('an open connection without a picture is not called live', conn(p) === 'waiting for picture', conn(p));
+  p.video().onmessage({data: JSON.stringify({type:'problem', message:'The PC is locked'})});
+  check('the PC\'s reason is shown', shown(p) === 'The PC is locked' && conn(p) === 'no picture', [shown(p), conn(p)]);
+  p.video().onmessage({data: JSON.stringify({type:'problem', message:''})});
+  p.video().onmessage({data: jpeg(p)});
+  await sleep(20);
+  check('a picture clears it and reads live', shown(p) === '' && conn(p) === 'live', [shown(p), conn(p)]);
+
+  const [lost, down, slow] = await Promise.all([makePage(401), makePage('down'), makePage()]);
+  await sleep(6300);
+  check('a dropped sign-in is explained', /sign-in/.test(shown(lost)) && /New link/.test(shown(lost)), shown(lost));
+  check('a PC that is gone is explained', /Can't reach your PC/.test(shown(down)), shown(down));
+  check('a slow first picture is explained', /Waiting for its first picture/.test(shown(slow)), shown(slow));
+  slow.video().onmessage({data: jpeg(slow)});
+  await sleep(20);
+  check('that note goes when the picture comes', shown(slow) === '', shown(slow));
+  slow.w.onerror('late');
+  check('a late script error does not cover a working picture', shown(slow) === '', shown(slow));
+  down.w.onerror('x is not a function');
+  check('a script the browser cannot run is explained', /could not run the viewer/.test(shown(down)), shown(down));
 
   console.log(failures ? failures + ' failed' : 'all passed');
   process.exit(failures ? 1 : 0);

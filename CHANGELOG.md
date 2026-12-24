@@ -4,6 +4,54 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [3.11.0] - 2026-12-23
+
+### Added
+- The bot keeps each AI provider on its newest suitable model by itself. Once a day it looks for a newer version of the kind of model you use, tests it, and moves to it only when it works. If anything goes wrong it stays on, or goes back to, the model you had. A model you picked yourself is kept; if its provider turns it off, the bot moves to a current one and tells you. Turn this off, look now or pick a model in `/aimodel`. A newer version can cost more on a paid plan.
+- Install agent-desktop from Telegram with one tap. It lets the bot press buttons, read and type in your apps without taking over the screen. It no longer needs Node.js or anything at the PC, and the bot offers it once to everyone who doesn't have it.
+- `/setup` in Telegram shows what is ready on this PC and what is left, explains the next step, and has a button for it.
+- The first setup on the PC guides you: it checks your bot's token right away, reads your Telegram ID from a message you send to the bot, and ends with what to do next on your phone.
+- After every update the bot checks your PC's setup, however old your version was, and repairs what it can: missing packages, AI models that were turned off, and Start with Windows after a Python change. It tells you once what it fixed and what needs you. Your own settings stay as they are.
+- Check setup button in `/settings` runs the same check any time.
+- Set up Gemini from Telegram with an API key: send `/aimodel gemini`, open the page it links, and paste the key. The bot deletes your message, tests the key and uses it right away.
+
+### Fixed
+- Gemini with a Google sign-in: Google no longer answers other apps that use the Antigravity sign-in, and its terms don't allow it. The bot used to call this "limit used up". Now it says what's wrong, goes on with your next AI, and leads you to an API key.
+- An AI model that was shut down always leads to a working one, for every provider, also when it was the bot's own default. NVIDIA shut down the old default in October; the bot now uses its successor.
+- `/remote` no longer sends a link that doesn't open yet. Cloudflare sometimes starts new links minutes late. The bot now keeps the session open, tells you, and sends the link as soon as it works. Sending `/remote` again doesn't start the wait over.
+- `/remote` works with the longer links that the newest cloudflared gives, and says what to do when Cloudflare refuses more links for a while.
+- `/appread` reads the text in apps again, and the bot notices when agent-desktop has no access to the screen.
+- The bot finds the Claude app when a chat is open in it. The app now shows the chat's name in its title. The app also comes before Claude's website.
+- Long chats: reading an app's text, tapping its buttons, sending it a message and approving its prompts get the time they need. If an app still takes too long to read, the bot says so.
+- A full check of the whole bot found and fixed over 100 smaller problems. The ones you may have noticed:
+- AI chat: the bot goes on answering your other messages while the AI works. An expired Google sign-in renews itself instead of signing you out. A long file or an unusual answer no longer breaks the conversation. The AI says so when it was cut off, instead of "Done".
+- Buttons: an old list no longer acts on the wrong item, and long names and long lists work.
+- Files: voice notes, music and videos you send are saved, larger files are accepted, and sign-in files are protected.
+- Coding agents: long requests are shown whole before you approve them, and the final answer always arrives.
+- Schedules and recordings: tasks that were cut off by a restart are reported, repeats no longer drift, and a recording stops when a step can't find its target.
+- An AI's schedule shows every step before you approve it.
+- PC control: only the app you named is closed, clicks land on the right screen with several monitors, and line breaks in typed text are kept.
+- Settings: every remote desktop setting in the config file is used, and a damaged or locked file is never overwritten.
+- Start with Windows works for every Windows language and user name.
+- AI models that providers turned off no longer break the bot. Claude's old default stopped working on 30 November, and new Google accounts can't use the old Gemini default; the bot now moves to a current model by itself.
+- OpenAI's newer models work. They refused every message before, because they need other settings.
+- Newer Gemini models can use the bot's tools.
+- Remote desktop works on more PCs: networks that block Cloudflare's usual connection, PCs that already have other Cloudflare settings, and fresh installs that the bot couldn't find before.
+- Remote desktop no longer leaves you with a blank page. The page says what's wrong (locked PC, screen off, blocked connection, lost sign-in) and what to do.
+- When `/remote` can't start, it names the step that failed and how to fix it, and it checks that the link works before sending it to you.
+- NVIDIA "too many requests" errors: the bot now stays under NVIDIA's limit, stops asking while the limit lasts, and switches to your next AI at once. You get a plain explanation with what you can do.
+- The bot no longer freezes for minutes while NVIDIA or Gemini is limiting it.
+- When an AI fails halfway through a job, the next AI no longer does the finished steps a second time.
+- AI errors are in plain words with what to do. When all your AIs fail, you see the reason for each.
+- The bot comes back after a PC restart even when the internet isn't ready yet. Before, it could stop silently.
+- `pdagent start` waits until the bot is connected and says why if it isn't, instead of always saying it started.
+- Settings changed on the PC now take effect after `/restart` and `/update`.
+- The bot log keeps working after it reaches its size limit on Windows, and updates no longer open a black window.
+- Remote desktop opens inside Telegram Web too.
+
+### Changed
+- Installing cloudflared from Telegram normally needs no permission click at the PC, and a copy that doesn't start can be reinstalled from Telegram.
+
 ## [3.10.1] - 2026-12-20
 
 ### Fixed

@@ -34,7 +34,8 @@ pocket-desk-agent/
 │   │   ├── __init__.py             # Public re-exports
 │   │   ├── capture.py              # MSS screen capture helpers
 │   │   ├── input_bridge.py         # Mouse/keyboard input event forwarding
-│   │   ├── install.py              # cloudflared auto-install via winget
+│   │   ├── install.py              # Finds, checks and installs cloudflared (winget)
+│   │   ├── health.py               # Checks from the PC that the link reaches the viewer
 │   │   ├── session.py              # Per-user RemoteSession state object
 │   │   ├── tunnel.py               # cloudflared quick-tunnel lifecycle management
 │   │   └── web_server.py           # aiohttp WebSocket server + HTML/JS viewer
@@ -63,6 +64,9 @@ pocket-desk-agent/
 │   ├── qubo_client.py              # Embedded async Qubo MQTT client (login, device sync, power control)
 │   ├── rate_limiter.py             # Token-bucket rate limiter (per-user, per-command)
 │   ├── updater.py                  # Auto-update manager (PyPI-based; checks and applies pip upgrades)
+│   ├── bot_launch.py               # Starts the bot in the background and checks that it came up
+│   ├── setup_check.py              # At each start: checks and repairs an existing PC's setup
+│   ├── ai_errors.py                # AI provider errors in plain words, with what to do
 │   ├── telegram_commands.py        # Bot command list helpers for /sync
 │   └── constants.py                # API endpoints and header constants
 ├── scripts/
@@ -113,7 +117,7 @@ Config precedence (highest to lowest):
 1. Shell environment variables
 2. `~/.pdagent/config`
 3. `~/.pdagent/.env`
-4. `.env` in cwd
+4. `~/.pd-agent/config` and `~/.pd-agent/.env` (older folder)
 
 ### 4. `file_manager.py`
 Secure file system abstraction. All paths are validated against `APPROVED_DIRECTORIES` using `Path.relative_to()` (not string prefix matching). Always route new file operations through `FileManager._is_safe_path()`.
@@ -138,7 +142,8 @@ Implements the live remote desktop feature (`/remote`). Composed of:
 - `session.py` — per-user `RemoteSession` state (capture task, tunnel process, websocket clients)
 - `capture.py` — screen capture via `mss`
 - `tunnel.py` — starts and monitors a `cloudflared` quick-tunnel
-- `install.py` — detects and installs `cloudflared` via `winget` if missing
+- `install.py` — finds `cloudflared`, checks that it starts, and installs it via `winget` if needed
+- `health.py` — opens the finished link from the PC and says which part failed
 - `input_bridge.py` — translates WebSocket input events into mouse/keyboard actions via `pyautogui`
 - `web_server.py` — `aiohttp` WebSocket server + embedded HTML/JS viewer with mobile controls
 

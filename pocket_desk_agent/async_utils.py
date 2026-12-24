@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Coroutine
 
 # Telegram rejects messages longer than 4096 characters.
@@ -17,8 +18,33 @@ def spawn_background_task(coro: Coroutine[Any, Any, Any]) -> "asyncio.Task[Any]"
     """Start ``coro`` as a task that is kept alive until it finishes."""
     task = asyncio.get_running_loop().create_task(coro)
     _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+    task.add_done_callback(_finished)
     return task
+
+
+def _finished(task: "asyncio.Task[Any]") -> None:
+    _background_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        # Nobody awaits these, so an error would otherwise vanish.
+        logging.getLogger(__name__).error("Background task failed", exc_info=task.exception())
+
+
+def reply_later(message: Any, work: Coroutine[Any, Any, str]) -> "asyncio.Task[Any]":
+    """Send what ``work`` returns as a reply, without holding up other messages.
+
+    The bot handles messages one at a time, so waiting for a slow program in
+    a handler would also hold up the taps on Approve and Stop.
+    """
+
+    async def run() -> None:
+        try:
+            text = await work
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Background reply failed")
+            text = f"That didn't work: {exc}"
+        await reply_long_text(message, text)
+
+    return spawn_background_task(run())
 
 
 def split_message(text: str, limit: int = TELEGRAM_MAX_MESSAGE_CHARS) -> list[str]:

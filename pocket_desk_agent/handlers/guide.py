@@ -58,6 +58,7 @@ AREA_GUIDES: dict[str, str] = {
     ),
     "system": (
         "⚙️ System\n\n"
+        "• Finish setup shows what is ready on this PC and helps with the rest.\n"
         "• Status and PC health show what the PC is doing, with Close buttons for busy programs.\n"
         "• Settings and log: start with Windows, update notices and how long approvals wait.\n"
         "• Update installs a new version and tells you what changed."
@@ -83,7 +84,7 @@ TOUR_STEPS: tuple[str, ...] = (
     "ask before they act, with Approve / Decline buttons.",
     "📁 Quick tour (4/4)\n\n"
     "Send a file here to save it on the PC. System → Settings has start with Windows and "
-    "update notices.\n\nOpen this tour again any time: /menu → 📖 Guide.",
+    "update notices.\n\nStill something to set up? /setup shows what is left, step by step.\n\nOpen this tour again any time: /menu → 📖 Guide.",
 )
 
 

@@ -55,7 +55,8 @@ pocket-desk-agent/
 │   │   ├── capture.py          # Async JPEG frame iterator (mss screen capture)
 │   │   ├── input_bridge.py     # InputDispatcher — translates JSON events to pyautogui calls
 │   │   ├── tunnel.py           # Cloudflared quick-tunnel supervisor (spawn + URL capture)
-│   │   ├── install.py          # Winget-based auto-installer for the cloudflared binary
+│   │   ├── install.py          # Finds, checks and installs the cloudflared binary (winget)
+│   │   ├── health.py           # Opens the finished link from the PC and says which part failed
 │   │   └── web_server.py       # aiohttp server: /ws/video, /ws/input, / (viewer HTML)
 │   ├── cli.py                  # Entry point for `pdagent` CLI
 │   ├── main.py                 # Application bootstrap, scheduler loop
@@ -68,6 +69,10 @@ pocket-desk-agent/
 │   ├── gemini_actions.py       # Gemini tool definitions, rate-limiting, and confirmation flows
 │   ├── nvidia_client.py        # NVIDIA NIM (OpenAI-compatible) fallback AI client
 │   ├── ai_router.py            # Cross-provider fallback — tries providers in AI_PROVIDER_ORDER
+│   ├── ai_rate_limit.py        # Spaces out and pauses requests to a rate-limited provider (NVIDIA, Gemini)
+│   ├── ai_errors.py            # AI provider errors in plain words, with what to do
+│   ├── bot_launch.py           # Starts the bot in the background and checks that it came up
+│   ├── setup_check.py          # At each start: checks and repairs an existing PC's setup
 │   ├── ai_history.py           # Gemini <-> OpenAI history/tool-call format converters
 │   ├── ai_tool_loop.py         # Shared tool allowlist + dispatch loop used by both providers
 │   ├── ai_types.py             # ProviderResult — the common return type for both AI clients
@@ -137,9 +142,8 @@ pocket-desk-agent/
 git clone https://github.com/techgniouss/pdagent.git
 cd pdagent
 pip install -e ".[dev]"
-cp .env.example .env          # then fill in credentials
-# OR use interactive wizard:
-pdagent configure
+pdagent configure             # interactive wizard (writes ~/.pdagent/config and credentials)
+# OR by hand: copy .env.example to ~/.pdagent/.env (a .env in the project folder isn't read)
 ```
 
 The `[2/3] Gemini AI Authentication` step in the wizard offers four options:
@@ -201,6 +205,7 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `GOOGLE_OAUTH_CLIENT_SECRET` | No | built-in | Override the built-in Antigravity plugin OAuth client secret |
 | `GOOGLE_API_KEY` | API key mode | — | Gemini API key (used when `GOOGLE_OAUTH_ENABLED=false`) |
 | `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model selection |
+| `AI_AUTO_MODELS` | No | `true` | Move each provider from the bot's default to the newest suitable model (`model_lookup.py`, choices in `~/.pdagent/models.json`); a model the user picked is kept |
 | `NVIDIA_API_KEY` | No | — | NVIDIA NIM (build.nvidia.com) API key, enables the NVIDIA fallback provider |
 | `NVIDIA_BASE_URL` | No | `https://integrate.api.nvidia.com/v1` | NVIDIA NIM OpenAI-compatible API base URL |
 | `NVIDIA_MODEL` | No | `nvidia/nemotron-3-super-120b-a12b` | NVIDIA NIM model selection |
@@ -224,7 +229,7 @@ All values live in `pocket_desk_agent/config.py` → `Config` class.
 | `REMOTE_IDLE_TIMEOUT_SECS` | No | `900` | Seconds of inactivity before auto-close (min 60) |
 | `REMOTE_MAX_SESSION_SECS` | No | `14400` | Hard limit on a remote session's total length (min 600) |
 | `VSCODE_PATH` / `ANTIGRAVITY_PATH` / `CLAUDE_DESKTOP_PATH` | No | auto-discovered | Full path to the app's `.exe` when it isn't found automatically |
-| `AGENT_DESKTOP_ENABLED` | No | `auto` | Use the optional agent-desktop CLI when installed; `false` never uses it |
+| `AGENT_DESKTOP_ENABLED` | No | `auto` | Use agent-desktop when installed (`agent_desktop_install.py` installs a pinned copy into `~/.pdagent/tools`); `false` never uses or offers it |
 | `AGENT_DESKTOP_PATH` | No | auto-discovered | Full path to `agent-desktop.exe` |
 | `REMOTE_DEFAULT_FPS` | No | `10` | Default stream frame rate (clamped 2–30) |
 | `REMOTE_JPEG_QUALITY` | No | `60` | Default JPEG quality (clamped 30–85) |
@@ -297,8 +302,9 @@ file_manager  # FileManager — sandboxed file I/O
 - `RemoteSession` (session.py) tracks per-user state: cloudflared process, aiohttp runner, JPEG capture queue, idle timer, session token, and browser fingerprint.
 - `capture.py` feeds JPEG frames via an async generator into `/ws/video` WebSocket clients.
 - `input_bridge.py` (`InputDispatcher`) translates JSON events (`click`, `move`, `down`, `up`, `scroll`, `key`, `hotkey`, `text`, `relmove`, `pointer_click`) into pyautogui calls.
-- `tunnel.py` spawns cloudflared, reads the `trycloudflare.com` URL from its stdout, and retries once on failure.
-- `install.py` can auto-install cloudflared via `winget` when the binary is missing; the handler prompts the user for approval before running.
+- `tunnel.py` spawns cloudflared with a settings file of its own (another `config.yml` on the PC would replace `--url`), reads the `trycloudflare.com` URL from its stdout, and retries once over HTTP/2.
+- `install.py` can auto-install cloudflared via `winget` when the binary is missing or doesn't start; the handler prompts the user for approval before running.
+- `health.py` checks the link from the PC (`/healthz` + `probe_id`) before the user gets it. No step may fail silently: `session.picture_problem` reaches the viewer as a `problem` message.
 - `web_server.py` serves the mobile viewer (inline HTML — no static files) and enforces cookie + browser-fingerprint session binding on all WebSocket routes. Backpressure is applied when the write buffer exceeds 512 KB.
 
 ---

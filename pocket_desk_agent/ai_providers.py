@@ -13,14 +13,15 @@ and Anthropic's own tools.
 
 from __future__ import annotations
 
-import configparser
-import io
 import os
+import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 import requests
+
+from pocket_desk_agent.constants import DEFAULT_ANTHROPIC_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_OPENROUTER_MODEL
 
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
 
@@ -57,17 +58,17 @@ PROVIDERS: dict[str, ProviderSpec] = {
         "", "LOCAL_AI", "local_ai",
     ),
     "openrouter": ProviderSpec(
-        "openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash", True,
+        "openrouter", "OpenRouter", "https://openrouter.ai/api/v1", DEFAULT_OPENROUTER_MODEL, True,
         "https://openrouter.ai/settings/keys", "OPENROUTER", "openrouter",
         (("HTTP-Referer", "https://github.com/techgniouss/pdagent"), ("X-Title", "Pocket Desk Agent")),
         "PDAGENT_OPENROUTER",
     ),
     "openai": ProviderSpec(
-        "openai", "OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini", True,
+        "openai", "OpenAI", "https://api.openai.com/v1", DEFAULT_OPENAI_MODEL, True,
         "https://platform.openai.com/api-keys", "OPENAI", "openai", (), "PDAGENT_OPENAI",
     ),
     "anthropic": ProviderSpec(
-        "anthropic", "Claude (Anthropic)", "https://api.anthropic.com/v1", "claude-sonnet-4-5", True,
+        "anthropic", "Claude (Anthropic)", "https://api.anthropic.com/v1", DEFAULT_ANTHROPIC_MODEL, True,
         "https://console.anthropic.com/settings/keys", "ANTHROPIC", "anthropic", (), "PDAGENT_ANTHROPIC",
     ),
 }
@@ -96,6 +97,56 @@ SUGGESTED_MODELS = (
     ("gemma4:12b", "about 8 GB; runs on a 12 GB card or 16 GB memory, weaker at long tasks"),
     ("qwen3:8b", "about 5 GB; for small PCs, text only and much weaker than Gemini"),
 )
+
+
+# ── What each model accepts in a chat request ──
+_OPENAI_REASONING_MODEL = re.compile(r"^(gpt-(?:[5-9]|\d\d)|o\d)")
+
+
+def _without(*names: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    return lambda payload: {key: value for key, value in payload.items() if key not in names}
+
+
+def _new_token_limit(payload: dict[str, Any]) -> dict[str, Any]:
+    changed = dict(payload)
+    if "max_tokens" in changed:
+        changed["max_completion_tokens"] = changed.pop("max_tokens")
+    return changed
+
+
+def _no_reasoning(payload: dict[str, Any]) -> dict[str, Any]:
+    return {**payload, "reasoning_effort": "none"}
+
+
+def chat_params(provider: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """The request with the settings OpenAI's newer models want.
+
+    From GPT-5 on they take ``max_completion_tokens`` in place of
+    ``max_tokens`` and only their own temperature. Tools work in this API with
+    reasoning off, which :func:`adapt_after_refusal` switches when asked to,
+    because not every model has that setting.
+    """
+    if provider != "openai" or not _OPENAI_REASONING_MODEL.match(str(payload.get("model") or "").lower()):
+        return payload
+    return _without("temperature", "top_p")(_new_token_limit(payload))
+
+
+def adapt_after_refusal(payload: dict[str, Any], error: str) -> Optional[Callable[[dict[str, Any]], dict[str, Any]]]:
+    """The change that makes a refused request acceptable, or None."""
+    if not error.startswith(("HTTP 400", "HTTP 422")):
+        return None
+    lowered = error.lower()
+    if "max_completion_tokens" in lowered and "max_tokens" in payload:
+        return _new_token_limit
+    if "reasoning_effort" in lowered or "reasoning effort" in lowered:
+        if "reasoning_effort" in payload:
+            return _without("reasoning_effort")
+        if payload.get("tools"):
+            return _no_reasoning
+    for name in ("temperature", "top_p"):
+        if name in lowered and name in payload:
+            return _without("temperature", "top_p")
+    return None
 
 
 def normalize_base_url(url: str) -> str:
@@ -161,23 +212,6 @@ def test_chat(base_url: str, model: str, api_key: str = "", timeout: float = 120
     return True, text.strip()[:200] or "(empty reply)"
 
 
-def _read(path) -> configparser.ConfigParser:
-    parser = configparser.ConfigParser(interpolation=None)
-    if path.exists():
-        parser.read(path, encoding="utf-8")
-    return parser
-
-
-def _write_credentials(path, parser: configparser.ConfigParser) -> None:
-    from pocket_desk_agent.json_store import write_private_text
-
-    buffer = io.StringIO()
-    buffer.write("# Pocket Desk Agent — credentials\n")
-    buffer.write("# Keep this file private. Do not share or commit it.\n\n")
-    parser.write(buffer)
-    write_private_text(path, buffer.getvalue())
-
-
 def save_provider(
     provider: str,
     *,
@@ -198,7 +232,7 @@ def save_provider(
     spec = PROVIDERS[provider]
     configure_module.ensure_app_dir()
     cfg_path = configure_module.config_path()
-    cfg = _read(cfg_path)
+    cfg = configure_module.read_ini(cfg_path)
     if not cfg.has_section("bot"):
         cfg["bot"] = {}
     env: dict[str, str] = {}
@@ -210,13 +244,18 @@ def save_provider(
         env[f"{spec.env}_BASE_URL"] = normalize_base_url(base_url)
     if api_key is not None:
         cred_path = configure_module.credentials_path()
-        cred = _read(cred_path)
+        cred = configure_module.read_ini(cred_path)
         if not cred.has_section("default"):
             cred["default"] = {}
         cred["default"][f"{spec.ini_prefix}_api_key"] = api_key.strip()
-        _write_credentials(cred_path, cred)
+        configure_module.write_credentials(cred_path, cred)
         env[f"{spec.env}_API_KEY"] = api_key.strip()
-    os.environ.update(env)
+    if model is not None and provider != "local":
+        from pocket_desk_agent import model_state
+
+        # The user's own choice: no automatic look-up changes it.
+        model_state.set_picked(f"{spec.prefix}_MODEL", model.strip() or None)
+    configure_module.set_saved_env(**env)
     Config.load()
 
     order = list(Config.AI_PROVIDER_ORDER)
@@ -265,6 +304,12 @@ def provider_headers(provider: str, api_key: str) -> dict[str, str]:
     return headers
 
 
+_NVIDIA_NOT_CHAT = (
+    "embed", "rerank", "guard", "safety", "reward", "retriev", "parse", "clip", "ocr", "asr", "tts",
+    "translate", "detector", "topic-control", "bge-", "deplot", "calibration",
+)
+
+
 def list_provider_models(provider: str, timeout: float = 10) -> tuple[list[str], str]:
     """(models the provider offers this key, error)."""
     current = settings(provider)
@@ -287,7 +332,13 @@ def list_provider_models(provider: str, timeout: float = 10) -> tuple[list[str],
         names = [n for n in names if n.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-")) and not any(
             word in n for word in ("audio", "realtime", "transcribe", "tts", "image", "search", "embedding")
         )]
-    return sorted(dict.fromkeys(names)), ""
+    names = sorted(dict.fromkeys(names))
+    if provider == "nvidia":
+        # NVIDIA lists over a hundred, many of them not for chat. The picker
+        # shows the start of the list, so NVIDIA's own chat models go first.
+        names = [n for n in names if not any(word in n.lower() for word in _NVIDIA_NOT_CHAT)]
+        names.sort(key=lambda n: (0 if "nemotron" in n.lower() else 1, n))
+    return names, ""
 
 
 def remove_provider(provider: str) -> list[str]:
@@ -304,19 +355,100 @@ def remove_provider(provider: str) -> list[str]:
 
 
 def set_order(order: list[str]) -> list[str]:
+    from pocket_desk_agent.config import Config
+
+    _save_bot_setting("ai_provider_order", ",".join(order), "AI_PROVIDER_ORDER")
+    return list(Config.AI_PROVIDER_ORDER)
+
+
+def _save_bot_setting(key: str, value: str, *env: str) -> None:
+    """Save one line of the config file's [bot] part and use it right away."""
     from pocket_desk_agent import configure as configure_module
     from pocket_desk_agent.config import Config
 
     configure_module.ensure_app_dir()
     cfg_path = configure_module.config_path()
-    cfg = _read(cfg_path)
+    cfg = configure_module.read_ini(cfg_path)
     if not cfg.has_section("bot"):
         cfg["bot"] = {}
-    cfg["bot"]["ai_provider_order"] = ",".join(order)
+    cfg["bot"][key] = value
     configure_module.write_config_file(cfg_path, cfg)
-    os.environ["AI_PROVIDER_ORDER"] = ",".join(order)
+    configure_module.set_saved_env(**{name: value for name in env})
     Config.load()
+
+
+def set_auto_models(on: bool) -> None:
+    """Whether the bot moves to a provider's newest suitable model by itself."""
+    _save_bot_setting("ai_auto_models", "true" if on else "false", "AI_AUTO_MODELS")
+
+
+def save_gemini_key(key: str) -> list[str]:
+    """Use Gemini with an API key from now on. Returns the provider order."""
+    from pocket_desk_agent import configure as configure_module
+    from pocket_desk_agent.config import Config
+
+    configure_module.ensure_app_dir()
+    path = configure_module.credentials_path()
+    saved = configure_module.read_ini(path)
+    if not saved.has_section("default"):
+        saved["default"] = {}
+    saved["default"]["google_api_key"] = key.strip()
+    configure_module.write_credentials(path, saved)
+    configure_module.set_saved_env(GOOGLE_API_KEY=key.strip())
+    _use_gemini_with("apikey")
+    if "gemini" not in Config.AI_PROVIDER_ORDER:
+        return set_order([*Config.AI_PROVIDER_ORDER, "gemini"])
     return list(Config.AI_PROVIDER_ORDER)
+
+
+def use_google_sign_in() -> None:
+    """Use Gemini with a Google sign-in (/login) again. The saved key stays."""
+    _use_gemini_with("antigravity")
+
+
+def _use_gemini_with(mode: str) -> None:
+    from pocket_desk_agent.config import Config
+    from pocket_desk_agent.handlers._shared import gemini_client
+
+    _save_bot_setting("google_oauth_enabled", "false" if mode == "apikey" else "true", "GOOGLE_OAUTH_ENABLED")
+    _save_bot_setting("gemini_auth_mode", mode, "GEMINI_AUTH_MODE")
+    gemini_client._auth_mode, gemini_client._oauth = Config.GEMINI_AUTH_MODE, None
+
+
+def check_gemini_key(key: str) -> str:
+    """Why Google doesn't take this key, or "" when it does or can't be asked now. Blocking."""
+    from pocket_desk_agent.constants import GEMINI_API_BASE_URL
+
+    try:
+        answer = requests.get(
+            f"{GEMINI_API_BASE_URL}/v1beta/models", headers={"x-goog-api-key": key}, params={"pageSize": 1}, timeout=15)
+    except requests.RequestException:
+        return ""
+    return f"Google didn't accept that key (error {answer.status_code})." if answer.status_code in (400, 401, 403) else ""
+
+
+def model_setting(provider: str) -> str:
+    return "GEMINI_MODEL" if provider == "gemini" else f"{PROVIDERS[provider].prefix}_MODEL"
+
+
+def set_model(provider: str, model: Optional[str]) -> str:
+    """Use ``model`` for a provider, or with None the one the bot picks. Returns the model in use."""
+    from pocket_desk_agent import model_state
+    from pocket_desk_agent.config import Config
+
+    setting = model_setting(provider)
+    name = model.strip() if model else model_state.DEFAULTS[setting]
+    if provider == "gemini":
+        # An older name for the same setting wins when it's there.
+        env = ["GEMINI_MODEL"] + (["ANTIGRAVITY_MODEL"] if os.getenv("ANTIGRAVITY_MODEL") else [])
+        model_state.set_picked(setting, name)
+        _save_bot_setting("gemini_model", name, *env)
+    else:
+        save_provider(provider, model=name, add_to_order=False)
+    if not model:
+        model_state.set_picked(setting, None)
+        Config.load()
+    return str(getattr(Config, setting))
 
 
 

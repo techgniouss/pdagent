@@ -20,14 +20,13 @@ from pocket_desk_agent.json_store import write_private_text
 from pocket_desk_agent.constants import (
     OAUTH_REDIRECT_URI,
     ANTIGRAVITY_SCOPES,
-    ANTIGRAVITY_ENDPOINT_DAILY,
-    ANTIGRAVITY_ENDPOINT_AUTOPUSH,
     ANTIGRAVITY_ENDPOINT_PROD,
     GEMINI_CLI_HEADERS,
     ANTIGRAVITY_HEADERS,
     DEFAULT_OAUTH_CLIENT_ID,
     DEFAULT_OAUTH_CLIENT_SECRET,
     AUTH_MODE_ANTIGRAVITY,
+    AUTH_MODE_GEMINI_CLI,
 )
 
 logger = logging.getLogger(__name__)
@@ -111,6 +110,7 @@ class TokenStorage:
                         ["icacls", str(self.tokens_file), "/inheritance:r",
                          "/grant:r", f"{username}:(R,W)"],
                         capture_output=True, text=True, check=False,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
                     if result.returncode != 0:
                         logger.warning(
@@ -169,6 +169,22 @@ class TokenStorage:
                 path.unlink()
 
 
+def decode_state(state: str) -> tuple[Optional[str], Optional[str]]:
+    """(PKCE verifier, sign-in kind) from the ``state`` a sign-in link carried."""
+    if not state:
+        return None, None
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(state + "=" * (-len(state) % 4)).decode("utf-8"))
+        verifier, mode = payload.get("verifier"), payload.get("authMode")
+    except Exception as exc:
+        logger.warning("Failed to decode OAuth state payload: %s", exc)
+        return None, None
+    return (
+        verifier if isinstance(verifier, str) and verifier else None,
+        mode if mode in (AUTH_MODE_ANTIGRAVITY, AUTH_MODE_GEMINI_CLI) else None,
+    )
+
+
 class PKCEGenerator:
     """Generates PKCE code verifier and challenge"""
     
@@ -191,6 +207,10 @@ class OAuthCallbackHandler(BaseHTTPRequestHandler):
 
     auth_code: Optional[str] = None
     auth_state: Optional[str] = None
+    # Google's reason when the sign-in was refused or cancelled.
+    auth_error: Optional[str] = None
+    # Verifier of the sign-in being waited for; an answer to another is ignored.
+    expected_verifier: Optional[str] = None
     callback_received = threading.Event()
 
     @classmethod
@@ -198,12 +218,20 @@ class OAuthCallbackHandler(BaseHTTPRequestHandler):
         """Clear state for a new login flow."""
         cls.auth_code = None
         cls.auth_state = None
+        cls.auth_error = None
+        cls.expected_verifier = None
         cls.callback_received.clear()
     
     def log_message(self, format, *args):
         """Suppress HTTP server logs"""
         pass
     
+    def _answer(self, status: int, html: bytes) -> None:
+        self.send_response(status)
+        self.send_header('Content-type', 'text/html')
+        self.end_headers()
+        self.wfile.write(html)
+
     def do_GET(self):
         """Handle GET request for OAuth callback"""
         parsed_url = urlparse(self.path)
@@ -211,7 +239,13 @@ class OAuthCallbackHandler(BaseHTTPRequestHandler):
         if parsed_url.path == '/oauth-callback':
             query = parse_qs(parsed_url.query)
             
-            if 'code' in query and 'state' in query:
+            expected = OAuthCallbackHandler.expected_verifier
+            ours = expected is None or decode_state((query.get('state') or [''])[0])[0] == expected
+            if ours and 'error' in query:
+                OAuthCallbackHandler.auth_error = query['error'][0][:100]
+                self._answer(200, b'<html><body><h1>Sign-in cancelled</h1><p>You can close this window.</p></body></html>')
+                OAuthCallbackHandler.callback_received.set()
+            elif ours and 'code' in query and 'state' in query:
                 OAuthCallbackHandler.auth_code = query['code'][0]
                 OAuthCallbackHandler.auth_state = query['state'][0]
                 
@@ -259,10 +293,7 @@ class OAuthCallbackHandler(BaseHTTPRequestHandler):
                 self.wfile.write(success_html.encode('utf-8'))
                 OAuthCallbackHandler.callback_received.set()
             else:
-                self.send_response(400)
-                self.send_header('Content-type', 'text/html')
-                self.end_headers()
-                self.wfile.write(b'<html><body><h1>Authentication Failed</h1></body></html>')
+                self._answer(400, b'<html><body><h1>Authentication Failed</h1></body></html>')
         else:
             self.send_response(404)
             self.end_headers()
@@ -427,7 +458,7 @@ class AntigravityOAuth:
             self.project_id = manual_project
             return
 
-        endpoints = [ANTIGRAVITY_ENDPOINT_PROD, ANTIGRAVITY_ENDPOINT_DAILY, ANTIGRAVITY_ENDPOINT_AUTOPUSH]
+        endpoints = [ANTIGRAVITY_ENDPOINT_PROD]
         metadata = {
             "ideType": "ANTIGRAVITY",
             "platform": "PLATFORM_UNSPECIFIED",
@@ -463,7 +494,7 @@ class AntigravityOAuth:
         if load_data is None:
             self._update_status(
                 "Could not determine Google Cloud project ID. "
-                "Set GOOGLE_PROJECT_ID in your config or .env file."
+                "Set GOOGLE_PROJECT_ID with 'pdagent configure' or in ~/.pdagent/.env."
             )
             return
 
@@ -474,7 +505,7 @@ class AntigravityOAuth:
         else:
             self._update_status(
                 err or "Could not determine Google Cloud project ID. "
-                "Set GOOGLE_PROJECT_ID in your config or .env file."
+                "Set GOOGLE_PROJECT_ID with 'pdagent configure' or in ~/.pdagent/.env."
             )
     
     def _save_tokens(self) -> None:
@@ -588,7 +619,8 @@ class AntigravityOAuth:
         try:
             auth_url, verifier = self.build_authorization_url()
             self.start_callback_server()
-            
+            OAuthCallbackHandler.expected_verifier = verifier
+
             self._update_status("Opening browser for authentication...")
             webbrowser.open(auth_url)
             
@@ -596,9 +628,11 @@ class AntigravityOAuth:
 
             if OAuthCallbackHandler.auth_code:
                 return self.exchange_code(OAuthCallbackHandler.auth_code, verifier)
+            if OAuthCallbackHandler.auth_error:
+                self._update_status(f"Google didn't finish the sign-in: {OAuthCallbackHandler.auth_error}")
             else:
                 self._update_status("Authentication timed out or was cancelled")
-                return False
+            return False
         finally:
             self.stop_callback_server()
 

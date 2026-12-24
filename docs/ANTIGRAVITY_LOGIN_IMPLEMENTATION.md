@@ -43,9 +43,15 @@ ANTIGRAVITY_SCOPES = [
 ### API Endpoints
 
 ```python
-ANTIGRAVITY_ENDPOINT_DAILY = "https://daily-cloudcode-pa.sandbox.googleapis.com"
-ANTIGRAVITY_ENDPOINT_PROD  = "https://cloudcode-pa.googleapis.com"
+ANTIGRAVITY_ENDPOINT_PROD = "https://cloudcode-pa.googleapis.com"
 ```
+
+Google's Antigravity terms don't allow its sign-in in other apps, and since
+late 2026 the public server answers such requests with an empty "429". The bot
+names that (`gemini_client._sign_in_closed`), stops asking for a day and leads
+the user to an API key (`/aimodel gemini`). Google's sandbox servers are for
+Google's own staff; the bot doesn't use them. Don't add another server to get
+around this.
 
 ## Credentials
 

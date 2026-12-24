@@ -7,12 +7,11 @@ import os
 import platform
 import re
 import time
-from pathlib import Path
 from dataclasses import dataclass, field
 
 import psutil
 
-from pocket_desk_agent.app_catalog import DesktopAppEntry, normalize_app_name
+from pocket_desk_agent.app_catalog import DesktopAppEntry
 
 if hasattr(os, "startfile"):
     _startfile = os.startfile
@@ -49,7 +48,7 @@ def close_desktop_app(entry: DesktopAppEntry, force: bool = False) -> CloseAppRe
         return CloseAppResult(False, "Desktop app closing is currently only supported on Windows.")
 
     process_ids = _find_matching_process_ids(entry)
-    window_handles = _find_matching_window_handles(entry)
+    window_handles = _find_matching_window_handles(entry, process_ids)
 
     if not process_ids and not window_handles:
         return CloseAppResult(True, f"{entry.display_name} does not appear to be running.")
@@ -70,15 +69,8 @@ def close_desktop_app(entry: DesktopAppEntry, force: bool = False) -> CloseAppRe
             )
         return CloseAppResult(True, f"Force-closed {entry.display_name}.")
 
-    closed_windows = 0
-    for handle in window_handles:
-        if _close_window_handle(handle):
-            closed_windows += 1
-
-    if closed_windows:
-        time.sleep(0.2)
-
-    remaining = _find_matching_process_ids(entry)
+    closed_windows = sum(_close_window_handle(handle) for handle in window_handles)
+    remaining = _wait_until_closed(entry, window_handles) if closed_windows else process_ids
     if remaining:
         if closed_windows == 0:
             message = (
@@ -87,8 +79,8 @@ def close_desktop_app(entry: DesktopAppEntry, force: bool = False) -> CloseAppRe
             )
         else:
             message = (
-                f"Closed {closed_windows} window(s) for {entry.display_name}, "
-                "but the app is still running."
+                f"I asked {closed_windows} window(s) of {entry.display_name} to close, but the app is still "
+                "running. It may be asking whether to save something."
             )
         return CloseAppResult(
             True,
@@ -99,34 +91,89 @@ def close_desktop_app(entry: DesktopAppEntry, force: bool = False) -> CloseAppRe
     return CloseAppResult(True, f"Closed {entry.display_name}.")
 
 
-def _find_matching_window_handles(entry: DesktopAppEntry) -> list[int]:
-    """Find visible windows whose titles likely belong to the app."""
+_CLOSE_WAIT_SECS = 5.0
+
+
+def _wait_until_closed(entry: DesktopAppEntry, handles: list[int]) -> list[int]:
+    """Give the app a few seconds to go. Returns its processes that are still there."""
+    deadline = time.monotonic() + _CLOSE_WAIT_SECS
+    while True:
+        remaining = _find_matching_process_ids(entry)
+        # Some programs keep a helper running with no window: that's closed.
+        if not remaining or not any(_window_exists(handle) for handle in handles):
+            return []
+        if time.monotonic() >= deadline:
+            return remaining
+        time.sleep(0.25)
+
+
+def _window_exists(handle: int) -> bool:
+    try:
+        user32 = ctypes.windll.user32
+        return bool(user32.IsWindow(handle)) and bool(user32.IsWindowVisible(handle))
+    except Exception:
+        return False
+
+
+def _find_matching_window_handles(entry: DesktopAppEntry, process_ids: list[int]) -> list[int]:
+    """The app's own windows: those of its processes, or titled with its name.
+
+    A word somewhere in a title isn't enough: "/closeapp notepad" must not
+    close a browser tab about Notepad.
+    """
     try:
         from pocket_desk_agent.window_utils import list_open_windows
-    except Exception:
-        return []
 
-    try:
         windows = list_open_windows()
     except Exception:
         return []
 
-    normalized_names = _candidate_names(entry)
+    names = {name.strip().lower() for name in (entry.display_name, *entry.aliases) if name.strip()}
+    is_web_app = any(hint.lower().endswith("_proxy") for hint in entry.process_hints)
     handles: list[int] = []
     for window in windows:
-        window_title = normalize_app_name(window.title)
-        if any(name in window_title for name in normalized_names):
+        title = window.title.strip().lower()
+        if is_web_app and _is_web_app_window(window, names):
+            handles.append(window.handle)
+            continue
+        titled = any(title == name or re.search(r"\s[-\u2013\u2014|]\s" + re.escape(name) + r"$", title) for name in names)
+        if _window_process_id(window.handle) in process_ids or titled:
             handles.append(window.handle)
     return handles
 
 
-# Single-word hints derived from a Start Menu name ("Windows Terminal" ->
-# "windows", "Microsoft Word" -> "microsoft") are too generic to identify one
-# app: they would match unrelated windows and system processes.
-_GENERIC_NAME_HINTS = frozenset({
-    "windows", "microsoft", "google", "adobe", "visual", "apple", "intel",
-    "nvidia", "amd", "system", "service", "services", "app", "the", "my",
-    "python", "program", "programs", "setup", "update", "launcher",
+def _is_web_app_window(window, names: set[str]) -> bool:
+    """A website installed as an app: its window says "YouTube - what's on the page"."""
+    from pocket_desk_agent.window_utils import (
+        WEB_APP_BROWSERS, title_looks_like_browser_or_terminal, window_process_name,
+    )
+
+    title = window.title.strip().lower()
+    return (
+        any(title.startswith(f"{name} - ") for name in names)
+        and not title_looks_like_browser_or_terminal(title)
+        and window_process_name(window.handle) in WEB_APP_BROWSERS
+    )
+
+
+def _window_process_id(handle: int) -> int:
+    try:
+        from ctypes import wintypes
+
+        pid = wintypes.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
+
+
+# Programs that run many different things, or that Windows itself needs. An
+# app is never recognized by one of these, so none is ever stopped.
+_SHARED_PROGRAMS = frozenset({
+    "explorer", "cmd", "conhost", "openconsole", "powershell", "pwsh", "python", "pythonw", "py", "pyw",
+    "java", "javaw", "node", "electron", "rundll32", "mmc", "wscript", "cscript", "svchost", "msiexec",
+    "launcher", "chrome_proxy", "msedge_proxy", "brave_proxy", "applicationframehost", "control", "update",
+    "msedgewebview2", "windows", "system",
 })
 _MIN_NAME_HINT_LENGTH = 3
 
@@ -141,36 +188,32 @@ def _protected_process_ids() -> set[int]:
     return protected
 
 
-def _name_matches(candidate: str, haystack: str) -> bool:
-    """True when ``candidate`` starts a token of the normalized ``haystack``."""
-    return re.search(r"(?:^| )" + re.escape(candidate), haystack) is not None
+def _program_name(raw: str) -> str:
+    """"Visual Studio Code" and "Code.exe" as they'd be compared: no spaces, no ".exe"."""
+    return re.sub(r"\s+", "", (raw or "").lower()).removesuffix(".exe")
 
 
 def _find_matching_process_ids(entry: DesktopAppEntry) -> list[int]:
-    """Find process IDs that likely belong to the app.
+    """The processes whose program has exactly the app's name.
 
-    Only the process name and the executable's file name are searched — not
-    the full path or command line, which would let "windows" or "microsoft"
-    match every process installed under those directories.
+    Exactly, because "msedge" also starts msedgewebview2 (used by other apps)
+    and "notepad" starts notepad++.
     """
-    normalized_names = _candidate_names(entry)
+    names = _candidate_names(entry)
     protected = _protected_process_ids()
-    process_ids: list[int] = []
+    process_ids: set[int] = set()
 
     for process in psutil.process_iter(["pid", "name", "exe"]):
         try:
             pid = int(process.info["pid"])
-            if pid in protected:
-                continue
-            exe_name = Path(process.info.get("exe") or "").name
-            haystack = normalize_app_name(f"{process.info.get('name') or ''} {exe_name}")
+            exe_name = re.split(r"[\\/]", process.info.get("exe") or "")[-1]
+            programs = {_program_name(process.info.get("name") or ""), _program_name(exe_name)}
         except (psutil.NoSuchProcess, psutil.AccessDenied, KeyError, ValueError):
             continue
+        if pid not in protected and programs & names:
+            process_ids.add(pid)
 
-        if any(_name_matches(name, haystack) for name in normalized_names):
-            process_ids.append(pid)
-
-    return sorted(set(process_ids))
+    return sorted(process_ids)
 
 
 def _close_window_handle(handle: int) -> bool:
@@ -207,16 +250,7 @@ def _terminate_process_ids(process_ids: list[int]) -> list[int]:
     return remaining
 
 
-def _candidate_names(entry: DesktopAppEntry) -> list[str]:
-    """Return normalized names used for process and window matching.
-
-    Names that are too short or too generic to identify one app are dropped.
-    """
-    candidates = [normalize_app_name(entry.display_name)]
-    candidates.extend(normalize_app_name(alias) for alias in entry.aliases)
-    candidates.extend(normalize_app_name(hint) for hint in entry.process_hints)
-    return [
-        candidate
-        for candidate in dict.fromkeys(candidates)
-        if len(candidate) >= _MIN_NAME_HINT_LENGTH and candidate not in _GENERIC_NAME_HINTS
-    ]
+def _candidate_names(entry: DesktopAppEntry) -> set[str]:
+    """The program names the app may run as."""
+    names = {_program_name(name) for name in (entry.display_name, *entry.aliases, *entry.process_hints)}
+    return {name for name in names if len(name) >= _MIN_NAME_HINT_LENGTH and name not in _SHARED_PROGRAMS}

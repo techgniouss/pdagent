@@ -93,8 +93,24 @@ def test_tool_call_round_trip_over_real_http(nim_server) -> None:
     assert [h["role"] for h in history] == ["user", "model", "user", "model"]
 
 
-def test_retired_model_is_reported_as_retryable_error(nim_server, monkeypatch) -> None:
+def test_retired_model_is_replaced_and_the_message_answered(nim_server, monkeypatch) -> None:
+    from pocket_desk_agent import model_lookup
+    from pocket_desk_agent.constants import DEFAULT_NVIDIA_MODEL
+
     monkeypatch.setattr(Config, "NVIDIA_MODEL", "retired/model")
+    monkeypatch.setitem(Config.CONFIGURED_MODELS, "NVIDIA_MODEL", "retired/model")
+    result = asyncio.run(NvidiaClient().send_message(1, "hi", _FileManager(), history=[]))
+
+    assert result.is_retryable_error is False
+    assert Config.NVIDIA_MODEL == DEFAULT_NVIDIA_MODEL
+    assert "retired/model, the model you picked" in model_lookup.take_notices()[0]
+
+
+def test_retired_model_with_no_replacement_is_a_retryable_error(nim_server, monkeypatch) -> None:
+    from pocket_desk_agent import model_lookup
+
+    monkeypatch.setattr(Config, "NVIDIA_MODEL", "retired/model")
+    monkeypatch.setattr(model_lookup, "try_model", lambda *args: None)
     history: list = []
     result = asyncio.run(NvidiaClient().send_message(1, "hi", _FileManager(), history=history))
 

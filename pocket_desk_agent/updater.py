@@ -105,7 +105,10 @@ def _run_git(*args, cwd: Path = PROJECT_ROOT) -> subprocess.CompletedProcess:
         cwd=str(cwd),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 
@@ -252,19 +255,26 @@ def apply_update() -> tuple[bool, str]:
 _pending_handoff_version: Optional[str] = None
 
 
-async def restart_bot_after_delay(delay: float = 2.0) -> None:
+async def restart_bot_after_delay(delay: float = 2.0, bot=None, chat_id: Optional[int] = None) -> None:
     """Wait briefly so pending messages flush, then restart the bot process."""
     from pocket_desk_agent.update_install import spawn_bot_process, spawn_update_helper
 
     await asyncio.sleep(delay)
-    # os._exit() below skips post_shutdown, so stop any live remote-desktop
-    # session (and its public cloudflared tunnel) first instead of orphaning it.
+    # os._exit() below skips post_stop, so do its work here: stop any live
+    # remote-desktop session (and its public tunnel) and the coding agents, and
+    # mark their open approvals, instead of leaving them behind.
     try:
         from pocket_desk_agent.handlers.remote import teardown_all_sessions
 
-        await asyncio.wait_for(teardown_all_sessions(), timeout=10.0)
+        await asyncio.wait_for(teardown_all_sessions(bot), timeout=15.0)
     except Exception as exc:
         logger.warning(f"[updater] remote teardown before restart failed: {exc}")
+    try:
+        from pocket_desk_agent.handlers.agents import shutdown as shutdown_agents
+
+        await asyncio.wait_for(shutdown_agents(bot), timeout=20.0)
+    except Exception as exc:
+        logger.warning(f"[updater] stopping the agents before restart failed: {exc}")
     # Release the single-instance lock so the replacement doesn't see us alive.
     try:
         from pocket_desk_agent.app_paths import app_path
@@ -279,6 +289,18 @@ async def restart_bot_after_delay(delay: float = 2.0) -> None:
         started = spawn_bot_process()
     if not started:
         logger.error("[updater] restart failed; the bot keeps running")
+        try:
+            from pocket_desk_agent.app_paths import app_path
+
+            app_path("bot.pid").write_text(str(os.getpid()), encoding="utf-8")
+            if bot is not None and chat_id is not None:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text="❌ The restart didn't work, so the bot keeps running as it was. "
+                    "On the PC, run: pdagent restart",
+                )
+        except Exception as exc:
+            logger.warning("[updater] could not report the failed restart: %s", exc)
         return
     os._exit(0)
 
@@ -375,6 +397,7 @@ def startup_update_check() -> UpdateInfo:
 async def update_checker_loop(
     interval_seconds: int = 3600,
     notify_callback=None,
+    already_told: Optional[str] = None,
 ):
     """
     Background coroutine that periodically checks for updates.
@@ -384,13 +407,14 @@ async def update_checker_loop(
         notify_callback:  async callable(UpdateInfo) called when a new update
                           is detected.  Receives the UpdateInfo so the caller
                           can send Telegram notifications.
+        already_told:     the version the user was told about at startup.
     """
     logger.info(
         f"[updater] Periodic update checker started "
         f"(interval: {interval_seconds}s / {interval_seconds // 60}min)"
     )
 
-    _last_notified_version: Optional[str] = None
+    _last_notified_version = already_told
 
     while True:
         await asyncio.sleep(interval_seconds)

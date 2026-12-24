@@ -10,8 +10,9 @@ echo ""
 
 # Check Python version
 echo "Checking Python version..."
-if command -v python &> /dev/null; then
-    python_version=$(python --version 2>&1 | cut -d' ' -f2)
+PYTHON=$(command -v python3 || command -v python || true)
+if [ -n "$PYTHON" ]; then
+    python_version=$("$PYTHON" --version 2>&1 | cut -d' ' -f2)
     python_major=$(echo "$python_version" | cut -d'.' -f1)
     python_minor=$(echo "$python_version" | cut -d'.' -f2)
 
@@ -28,25 +29,9 @@ echo ""
 
 # Install package (editable so live reload picks up changes)
 echo "Installing pocket-desk-agent in editable mode..."
-pip install -e .
+"$PYTHON" -m pip install -e .
 echo "OK Package installed (pdagent CLI available)"
 echo ""
-
-# Setup .env
-if [ ! -f .env ]; then
-    echo "Creating .env file..."
-    cp .env.example .env
-    echo "OK .env created"
-    echo ""
-    echo "Please edit .env with your credentials:"
-    echo "   - TELEGRAM_BOT_TOKEN"
-    echo "   - TELEGRAM_BOT_USERNAME"
-    echo "   - AUTHORIZED_USER_IDS"
-    echo ""
-else
-    echo "OK .env already exists"
-    echo ""
-fi
 
 # Check Tesseract OCR
 echo "Checking Tesseract OCR..."
@@ -83,7 +68,7 @@ echo "Setup Complete!"
 echo "=================================="
 echo ""
 echo "Next steps:"
-echo "1. Edit .env with your credentials"
+echo "1. Run: pdagent configure (bot token, your Telegram ID, AI sign-in)"
 echo "2. Run: pdagent auth (if not authenticated)"
 echo "3. Run: pdagent"
 echo ""

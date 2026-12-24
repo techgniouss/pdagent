@@ -11,6 +11,7 @@ COMMAND_REGISTRY = [
     ("help", handlers.help_command, "Show help menu"),
     ("status", handlers.status_command, "Check session status"),
     ("settings", handlers.settings_command, "Start with Windows, updates, approval wait, bot log"),
+    ("setup", handlers.setup_command, "Finish setting up this PC, step by step"),
     ("sysinfo", handlers.sysinfo_command, "PC health: processor, memory, disks, busiest programs"),
     ("media", handlers.media_command, "Volume, play/pause and lock buttons"),
     ("aiprovider", handlers.aiprovider_command, "View or set AI provider fallback order"),

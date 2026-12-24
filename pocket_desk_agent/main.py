@@ -1,7 +1,6 @@
 """Main bot entry point."""
 
 import logging
-import platform
 import sys
 import os
 import atexit
@@ -14,6 +13,7 @@ from wakepy import keep
 from pocket_desk_agent.async_utils import spawn_background_task
 from pocket_desk_agent.process_utils import is_bot_process
 from pocket_desk_agent.app_paths import app_path, ensure_app_dir, existing_app_path
+from pocket_desk_agent.bot_launch import BACKGROUND_ENV, CONNECTED_TEXT, CONSOLE_LOG, BotLogHandler, release_log_file
 from pocket_desk_agent.config import Config
 from pocket_desk_agent.log_redaction import SecretRedactingFilter
 from pocket_desk_agent.telegram_safe import MarkdownFallbackBot
@@ -34,7 +34,8 @@ from pocket_desk_agent.handlers import (
     resume_if_enabled,
 )
 from pocket_desk_agent.scheduler_registry import get_scheduler_registry
-from pocket_desk_agent.scheduling_utils import format_duration, get_task_due_at, local_now
+from pocket_desk_agent.handlers._shared import end_expired_recordings
+from pocket_desk_agent.scheduling_utils import format_duration, get_task_due_at, local_now, parse_iso_datetime
 from pocket_desk_agent.updater import (
     get_version_string,
     startup_update_check,
@@ -48,15 +49,22 @@ ensure_app_dir()
 PID_FILE = app_path("bot.pid")
 LOG_FILE = app_path("bot.log")
 
-# Configure logging to both console and file.
-# RotatingFileHandler caps bot.log at 5 MB and keeps 3 backups (≤15 MB total).
-from logging.handlers import RotatingFileHandler as _RotatingFileHandler
+# A bot started by an older version writes its console into bot.log too, which
+# keeps Windows from rotating the log.
+_was_log_file = release_log_file(LOG_FILE, app_path(CONSOLE_LOG))
+
+_background = os.environ.pop(BACKGROUND_ENV, "") == "1"  # not for the programs the bot starts
+_has_console = sys.stderr is not None and not _background and not _was_log_file
+
+# Configure logging to both console and file; in the background there is no
+# console to read.
+# The handler caps bot.log at 5 MB and keeps 3 backups (≤15 MB total).
 logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     level=getattr(logging, str(Config.LOG_LEVEL).strip().upper(), logging.INFO),
     handlers=[
-        logging.StreamHandler(),
-        _RotatingFileHandler(
+        *([logging.StreamHandler()] if _has_console else []),
+        BotLogHandler(
             LOG_FILE,
             maxBytes=5 * 1024 * 1024,
             backupCount=3,
@@ -146,6 +154,7 @@ def _tesseract_available() -> bool:
 
 async def post_init(application: Application):
     """Sync commands with Telegram on startup and launch background tasks."""
+    logger.info(CONNECTED_TEXT)  # `pdagent start` waits for this line
     try:
         from pocket_desk_agent.telegram_ux import sync_command_menu
 
@@ -213,16 +222,6 @@ async def post_init(application: Application):
         startup_text += "\n\n" + format_update_result(update_result)
     if whats_new:
         startup_text += "\n\n" + whats_new
-    try:
-        from pocket_desk_agent import agent_desktop
-
-        if platform.system() == "Windows" and not agent_desktop.is_available():
-            startup_text += (
-                "\n\nTip: run `pdagent setup` on the PC to add agent-desktop, so the bot can "
-                "press app buttons (Claude, Antigravity) without taking over the screen."
-            )
-    except Exception as exc:
-        logger.debug("[post_init] agent-desktop check failed: %s", exc)
     for user_id in Config.AUTHORIZED_USER_IDS:
         try:
             await application.bot.send_message(chat_id=user_id, text=startup_text)
@@ -238,12 +237,36 @@ async def post_init(application: Application):
     except Exception as exc:
         logger.debug("[post_init] tour not offered: %s", exc)
 
+    # What an update can't bring along (packages, saved models, the startup
+    # task, cloudflared) is checked at each start; it runs beside the bot.
+    try:
+        from pocket_desk_agent.setup_check import check_and_tell
+        from pocket_desk_agent.updater import VERSION as running_version
+
+        spawn_background_task(check_and_tell(application.bot, Config.AUTHORIZED_USER_IDS, running_version))
+    except Exception as exc:
+        logger.warning("[post_init] setup check not started: %s", exc)
+
+    # ── Newest AI models (asked for once a day, beside the bot) ─────────────
+    from pocket_desk_agent.model_lookup import model_lookup_loop
+
+    async def _tell_users(text: str) -> None:
+        for user_id in Config.AUTHORIZED_USER_IDS:
+            try:
+                await application.bot.send_message(chat_id=user_id, text=text)
+            except Exception as exc:
+                logger.warning("[models] could not tell user %s: %s", user_id, exc)
+
+    spawn_background_task(model_lookup_loop(_tell_users))
+
     # ── Update check (run in thread so the event loop is never blocked) ─────
+    told_version = None
     try:
         loop = asyncio.get_running_loop()
         update_info = await loop.run_in_executor(None, startup_update_check)
         if Config.AUTO_UPDATE_ENABLED and not update_info.up_to_date and not update_info.error:
             msg = format_update_notification(update_info)
+            told_version = update_info.remote_sha
             for user_id in Config.AUTHORIZED_USER_IDS:
                 try:
                     await application.bot.send_message(
@@ -274,7 +297,7 @@ async def post_init(application: Application):
                 pass
 
     interval = Config.AUTO_UPDATE_INTERVAL_MINUTES * 60
-    spawn_background_task(update_checker_loop(interval, _notify_update))
+    spawn_background_task(update_checker_loop(interval, _notify_update, told_version))
 
     # ── Auto battery manager (resumes if previously enabled) ────────────────
     try:
@@ -284,7 +307,10 @@ async def post_init(application: Application):
 
 
 async def post_shutdown(application: Application):
-    """Tear down remote-desktop sessions and coding agents cleanly on bot exit."""
+    """Tear down remote-desktop sessions and coding agents cleanly on bot exit.
+
+    Called twice on a normal stop; the second time there is nothing left to do.
+    """
     try:
         await teardown_all_sessions(application.bot)
     except Exception as exc:
@@ -387,10 +413,30 @@ async def _skip_missed_task(application: Application, registry, task, lateness: 
         pass
 
 
+async def _tell(application: Application, user_id: int, text: str) -> None:
+    if user_id not in Config.AUTHORIZED_USER_IDS:
+        return
+    try:
+        await application.bot.send_message(chat_id=user_id, text=text)
+    except Exception as exc:
+        logger.info("Couldn't send a scheduler message: %s", exc)
+
+
+def _window_is_over(task) -> bool:
+    """A repeating task whose "for 15 minutes" ended while the bot was off."""
+    until = parse_iso_datetime(task.repeat_until) if task.interval_seconds else None
+    return until is not None and until < local_now()
+
+
 async def scheduler_loop(application: Application):
     """Background task to check and execute scheduled tasks."""
     logger.info("🕒 Scheduler loop started.")
     _cleanup_counter = 0
+    for task in get_scheduler_registry().interrupted:
+        await _tell(
+            application, task.user_id,
+            f"⚠️ The bot stopped in the middle of a scheduled task, so it may be half done: {describe_task(task)}",
+        )
     while True:
         try:
             registry = get_scheduler_registry()
@@ -404,14 +450,15 @@ async def scheduler_loop(application: Application):
                 from pocket_desk_agent.gemini_actions import _purge_expired_pending_actions
                 _purge_expired_pending_actions()
 
+            for user_id, name in end_expired_recordings():
+                await _tell(
+                    application, user_id,
+                    f"⏹ I stopped recording '{name}' after 10 minutes without a new step. Nothing was saved.",
+                )
+
             due_tasks = registry.get_pending_tasks()
             
             for task in due_tasks:
-                lateness = missed_task_lateness(task)
-                if lateness is not None:
-                    await _skip_missed_task(application, registry, task, lateness)
-                    continue
-
                 if task.user_id not in Config.AUTHORIZED_USER_IDS:
                     # Its owner was removed from AUTHORIZED_USER_IDS: stop the
                     # task for good and send that user nothing.
@@ -422,6 +469,22 @@ async def scheduler_loop(application: Application):
                     )
                     registry.update_task_status(task.id, "failed", "owner no longer authorized")
                     cleanup_scheduled_task_artifacts(task)
+                    continue
+
+                lateness = missed_task_lateness(task)
+                if lateness is not None:
+                    await _skip_missed_task(application, registry, task, lateness)
+                    continue
+
+                if _window_is_over(task):
+                    registry.update_task_status(task.id, "completed")
+                    cleanup_scheduled_task_artifacts(task)
+                    await _tell(application, task.user_id, f"Repeating task finished: {describe_task(task)}")
+                    continue
+
+                # The list was read before the task ahead of this one ran, and
+                # this one may have been cancelled since.
+                if not registry.begin_run(task.id):
                     continue
 
                 logger.info(f"🚀 Executing scheduled task {task.id}: {task.command}")
@@ -533,6 +596,9 @@ def main():
         Application.builder()
         .bot(bot)
         .post_init(post_init)
+        # post_stop runs while Telegram can still be reached; by post_shutdown
+        # the open approval buttons could no longer be marked.
+        .post_stop(post_shutdown)
         .post_shutdown(post_shutdown)
         .build()
     )
@@ -562,7 +628,11 @@ def main():
     )
     # Any other file sent to the bot is saved into the current folder.
     application.add_handler(
-        MessageHandler(filters.Document.ALL & ~filters.Document.IMAGE, safe_command(handle_document_upload))
+        MessageHandler(
+            (filters.Document.ALL & ~filters.Document.IMAGE)
+            | filters.VIDEO | filters.AUDIO | filters.VOICE | filters.VIDEO_NOTE,
+            safe_command(handle_document_upload),
+        )
     )
     
     # Global error handler — catches anything that still slips through
@@ -570,7 +640,7 @@ def main():
     application.add_error_handler(error_handler)
     
     # Start the bot with keep-awake mode
-    logger.info("Bot is running. Press Ctrl+C to stop.")
+    logger.info("Connecting to Telegram. If this PC is offline, the bot keeps trying. Press Ctrl+C to stop.")
     logger.info("Keep-awake mode enabled - system will not sleep while bot is running")
     
     # Only start the live-reloader during development (running from a git
@@ -588,7 +658,10 @@ def main():
         with keep.running():
             application.run_polling(
                 allowed_updates=["message", "callback_query"],
-                drop_pending_updates=True
+                drop_pending_updates=True,
+                # At sign-in Windows can start the bot before the network is
+                # up. Without this it would stop there and stay off.
+                bootstrap_retries=-1,
             )
     except InvalidToken:
         # A wrong/revoked token is a configuration problem, not a crash: say so

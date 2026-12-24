@@ -16,6 +16,9 @@ import getpass
 import io
 import logging
 import os
+import re
+import sys
+import time
 from pathlib import Path
 
 from pocket_desk_agent.json_store import write_private_text
@@ -105,6 +108,7 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("config", "bot", "google_oauth_enabled"):  "GOOGLE_OAUTH_ENABLED",
     ("config", "bot", "gemini_auth_mode"):       "GEMINI_AUTH_MODE",
     ("config", "bot", "gemini_model"):          "GEMINI_MODEL",
+    ("config", "bot", "ai_auto_models"):        "AI_AUTO_MODELS",
     ("config", "bot", "nvidia_model"):          "NVIDIA_MODEL",
     ("config", "bot", "nvidia_vision_model"):   "NVIDIA_VISION_MODEL",
     ("config", "bot", "nvidia_base_url"):       "NVIDIA_BASE_URL",
@@ -137,12 +141,67 @@ _INI_ENV_MAP: dict[tuple[str, str, str], str] = {
     ("config", "remote", "capture"):         "REMOTE_CAPTURE",
     ("config", "remote", "upload_max_mb"):   "REMOTE_UPLOAD_MAX_MB",
     ("config", "remote", "tailscale_path"):  "TAILSCALE_PATH",
+    ("config", "remote", "cloudflared_path"): "CLOUDFLARED_PATH",
+    ("config", "remote", "enabled"):          "REMOTE_ENABLED",
+    ("config", "remote", "ai_tools_enabled"): "REMOTE_AI_TOOLS_ENABLED",
+    ("config", "remote", "bind_host"):        "REMOTE_BIND_HOST",
+    ("config", "remote", "idle_timeout_secs"): "REMOTE_IDLE_TIMEOUT_SECS",
+    ("config", "remote", "max_session_secs"): "REMOTE_MAX_SESSION_SECS",
+    ("config", "remote", "default_fps"):      "REMOTE_DEFAULT_FPS",
+    ("config", "remote", "jpeg_quality"):     "REMOTE_JPEG_QUALITY",
+    ("config", "remote", "max_width"):        "REMOTE_MAX_WIDTH",
     # config [smartplug] section
     ("config", "smartplug", "qubo_device_name"):          "QUBO_DEVICE_NAME",
     ("config", "smartplug", "battery_high_threshold"):    "BATTERY_HIGH_THRESHOLD",
     ("config", "smartplug", "battery_low_threshold"):     "BATTERY_LOW_THRESHOLD",
     ("config", "smartplug", "battery_poll_interval"):     "BATTERY_POLL_INTERVAL",
 }
+
+
+# Names in os.environ whose value is the one from the config files.
+_env_from_files: set[str] = set()
+
+
+def env_from_files() -> frozenset[str]:
+    """The settings in this process's environment that came from the config files."""
+    return frozenset(_env_from_files)
+
+
+def note_env_from_file(name: str, value: str) -> None:
+    if os.environ.get(name) == value:
+        _env_from_files.add(name)
+
+
+def set_saved_env(**settings: str) -> None:
+    """Use settings right away that were just saved to the config files."""
+    os.environ.update(settings)
+    _env_from_files.update(settings)
+
+
+def read_ini(path: Path) -> configparser.ConfigParser:
+    """Read a config or credentials file someone may have edited by hand.
+
+    Raises when the file can't be understood, so that no caller writes a new
+    file over it.
+    """
+    def new_parser() -> configparser.ConfigParser:
+        # interpolation=None: values are literal (passwords/prompts may contain '%').
+        # strict=False: a line typed twice counts once instead of failing the file.
+        return configparser.ConfigParser(interpolation=None, strict=False)
+
+    parser = new_parser()
+    if not path.exists():
+        return parser
+    # utf-8-sig: Notepad can put an invisible mark at the start of the file.
+    text = path.read_text(encoding="utf-8-sig")
+    try:
+        parser.read_string(text)
+    except configparser.MissingSectionHeaderError:
+        # A setting typed above the first [section] must not switch off every
+        # other setting in the file.
+        parser = new_parser()
+        parser.read_string("[top]\n" + text)
+    return parser
 
 
 def load_into_environ() -> None:
@@ -162,10 +221,8 @@ def load_into_environ() -> None:
 def _load_file(file_type: str, path: Path) -> None:
     if not path.exists():
         return
-    # interpolation=None: values are literal (passwords/prompts may contain '%').
-    parser = configparser.ConfigParser(interpolation=None)
     try:
-        parser.read(path, encoding="utf-8")
+        parser = read_ini(path)
     except (configparser.Error, OSError, UnicodeDecodeError) as exc:
         # This runs at import time, before any error reporting exists: a bad
         # file must degrade to "not configured", not crash startup.
@@ -174,11 +231,17 @@ def _load_file(file_type: str, path: Path) -> None:
     for (ftype, section, key), env_var in _INI_ENV_MAP.items():
         if ftype != file_type:
             continue
+        if not parser.get(section, key, fallback=""):
+            # Also found under its full name in any section: the docs call the
+            # settings REMOTE_ENABLED, CLOUDFLARED_PATH and so on.
+            key = env_var.lower()
+            section = next((name for name in parser.sections() if parser.has_option(name, key)), "")
         if not parser.has_option(section, key):
             continue
         value = parser.get(section, key)
         if value:  # only inject non-empty values
             os.environ.setdefault(env_var, value)
+            note_env_from_file(env_var, value)
 
 
 # ---------------------------------------------------------------------------
@@ -210,10 +273,12 @@ def _prompt_optional(
         # echoed to the terminal in plaintext — mask it, but still return
         # the real `default` unchanged below if the user presses Enter.
         display += f" [{_mask(default)}]" if secret else f" [{default}]"
-    display += " (optional, Enter to skip): "
+    display += " (Enter to keep, - to clear): " if default else " (optional, Enter to skip): "
     if hint:
         print(f"  Hint: {hint}")
     raw = (getpass.getpass(display) if secret else input(display)).strip()
+    if raw == "-" and default:
+        return ""
     return raw if raw else default
 
 
@@ -379,14 +444,8 @@ def _note_implicit_repo_path(cfg_parser: configparser.ConfigParser) -> None:
 
 def _show_current_config() -> None:
     """Display current configuration values (secrets masked)."""
-    parser_cred = configparser.ConfigParser(interpolation=None)
-    parser_cfg = configparser.ConfigParser(interpolation=None)
-    current_credentials_path = existing_app_path("credentials")
-    current_config_path = existing_app_path("config")
-    if current_credentials_path.exists():
-        parser_cred.read(current_credentials_path, encoding="utf-8")
-    if current_config_path.exists():
-        parser_cfg.read(current_config_path, encoding="utf-8")
+    parser_cred = read_ini(existing_app_path("credentials"))
+    parser_cfg = read_ini(existing_app_path("config"))
 
     def cred(key: str) -> str:
         v = parser_cred.get("default", key, fallback="")
@@ -518,8 +577,75 @@ _KEPT_BY_FULL_WIZARD = {
         "anthropic_model", "anthropic_base_url", "local_ai_vision_model",
     ),
     "features": ("approval_timeout_minutes",),
-    "remote": ("tunnel", "public_url", "port", "menu_button", "capture", "upload_max_mb", "tailscale_path"),
+    "remote": ("tunnel", "public_url", "port", "menu_button", "capture", "upload_max_mb", "tailscale_path", "cloudflared_path"),
 }
+
+
+def _ask_telegram(token: str, method: str, timeout: float = 15, **params) -> tuple[object, str]:
+    """(Telegram's answer, or None; "refused", "busy" or "offline" when there is none)."""
+    import requests
+
+    try:
+        answer = requests.get(f"https://api.telegram.org/bot{token}/{method}", params=params, timeout=(10, timeout))
+        data = answer.json()
+    except (requests.RequestException, ValueError):
+        # The error text holds the address, and with it the token: never show it.
+        return None, "offline"
+    if isinstance(data, dict) and data.get("ok"):
+        return data.get("result"), ""
+    return None, "refused" if answer.status_code in (401, 404) else "busy"
+
+
+def _ask_bot_token(label: str = "Telegram Bot Token") -> tuple[str, str]:
+    """(the bot's token, its username or ""), checked with Telegram while the user is still here."""
+    while True:
+        token = _prompt_required(label, secret=True)
+        found, problem = _ask_telegram(token, "getMe")
+        if isinstance(found, dict) and found.get("username"):
+            username = str(found["username"])
+            print(f"  That's your bot @{username}.")
+            return token, username
+        if problem == "refused":
+            print("  Telegram doesn't know this token. Copy the whole line from @BotFather, like 1234567890:AAF...")
+            print("  and paste it again.")
+            continue
+        print("  Telegram couldn't be reached to check the token, so I keep it as it is.")
+        return token, ""
+
+
+_FIND_ID_SECONDS = 90
+
+
+def _find_user_id(token: str, username: str) -> str:
+    """The user's Telegram ID, read from a message they send to their new bot; "" to type it instead."""
+    print(f"  Open https://t.me/{username} in Telegram and press Start (or send it any message).")
+    answer = input("  Press Enter once you've done that, or type your user ID here if you know it: ").strip()
+    if answer:
+        return answer
+    print("  Looking for your message...")
+    until = time.monotonic() + _FIND_ID_SECONDS
+    refused: set[int] = set()
+    # Nothing is marked as read, so the bot still answers these messages later.
+    while time.monotonic() < until:
+        updates, problem = _ask_telegram(token, "getUpdates")
+        if problem:
+            print("  Telegram didn't show me your message (another copy of the bot may be running).")
+            break
+        for update in reversed(updates if isinstance(updates, list) else []):
+            sender = ((update.get("message") or {}).get("from") or {}) if isinstance(update, dict) else {}
+            user_id = sender.get("id")
+            if not isinstance(user_id, int) or sender.get("is_bot") or user_id in refused:
+                continue
+            name = " ".join(str(sender.get(part) or "") for part in ("first_name", "last_name")).strip()
+            handle = f" (@{sender['username']})" if sender.get("username") else ""
+            # Anyone can write to a new bot, so the user confirms that it's them.
+            if input(f"  Is this you: {name}{handle}, ID {user_id}? [Y/n]: ").strip().lower() in ("", "y", "yes"):
+                return str(user_id)
+            refused.add(user_id)
+        time.sleep(2)
+    else:
+        print("  I didn't see a message.")
+    return ""
 
 
 def _run_full_wizard() -> None:
@@ -531,17 +657,20 @@ def _run_full_wizard() -> None:
     # ------------------------------------------------------------------
     print("\n[1/3] Telegram Settings")
     print("-" * 40)
-    token = _prompt_required(
-        "Telegram Bot Token",
-        hint="Get from @BotFather on Telegram",
-        secret=True,
-    )
+    print("  First make your own bot, in Telegram on your phone or PC:")
+    print("    1. Open @BotFather (https://t.me/BotFather) and send /newbot.")
+    print("    2. Give it a name, then a username that ends in \"bot\".")
+    print("    3. Copy the token it answers with, and paste it here (it stays hidden while you paste).")
+    token, bot_username = _ask_bot_token()
 
+    print("\n  Only the Telegram accounts you name here can use the bot.")
+    found_id = _find_user_id(token, bot_username) if bot_username else ""
     while True:
-        raw_ids = _prompt_required(
+        raw_ids = found_id or _prompt_required(
             "Authorized User IDs",
             hint="Your Telegram user ID(s), comma-separated. Find yours via @userinfobot",
         )
+        found_id = ""
         error = _validate_allowed_users(raw_ids)
         if error:
             print(f"  Error: {error}")
@@ -556,11 +685,11 @@ def _run_full_wizard() -> None:
     # ------------------------------------------------------------------
     print("\n[2/3] Gemini AI Authentication")
     print("-" * 40)
-    print("  How do you want to authenticate with Gemini AI?")
-    print("    1) Antigravity OAuth  (recommended — browser-based, internal Google API)")
-    print("    2) Gemini CLI OAuth   (browser-based, public Gemini API — no GCP project needed)")
-    print("    3) Google API Key     (paste a key directly)")
-    print("    4) Setup Later        (skip — authenticate later via /login in Telegram)")
+    print("  How do you want to use Gemini AI?")
+    print("    1) Gemini API key     (recommended: make one for free at aistudio.google.com/apikey)")
+    print("    2) Antigravity OAuth  (Google no longer answers this for personal accounts, and doesn't allow it in other apps)")
+    print("    3) Gemini CLI OAuth   (Google ended it for personal accounts; work accounts may still have it)")
+    print("    4) Setup Later        (skip: add a key or another AI with /aimodel in Telegram)")
 
     gemini_auth_mode = "antigravity"
     google_oauth_enabled = "true"
@@ -570,30 +699,32 @@ def _run_full_wizard() -> None:
     do_oauth_later = False
     while True:
         choice = input("  Choice [1]: ").strip() or "1"
-        if choice == "1":
+        if choice == "2":
             gemini_auth_mode = "antigravity"
             google_oauth_enabled = "true"
             google_api_key = ""
             google_oauth_client_id = ""
             google_oauth_client_secret = ""
-            print("  Antigravity OAuth selected — uses built-in credentials (zero config).")
+            print("  Antigravity OAuth selected.")
             break
-        elif choice == "2":
+        elif choice == "3":
             gemini_auth_mode = "gemini-cli"
             google_oauth_enabled = "true"
             google_api_key = ""
             google_oauth_client_id = ""
             google_oauth_client_secret = ""
-            print("  Gemini CLI OAuth selected — uses public Gemini API, no GCP project needed.")
+            print("  Gemini CLI OAuth selected.")
             break
-        elif choice == "3":
+        elif choice == "1":
             gemini_auth_mode = "apikey"
             google_oauth_enabled = "false"
-            google_api_key = _prompt_required(
-                "Google API Key",
-                hint="Get from Google AI Studio: aistudio.google.com",
+            google_api_key = _prompt_optional(
+                "Gemini API key",
+                hint="Make one at aistudio.google.com/apikey, or press Enter to add it later with /aimodel in Telegram",
+                default="",
                 secret=True,
             )
+            do_oauth_later = not google_api_key
             break
         elif choice == "4":
             do_oauth_later = True
@@ -603,7 +734,7 @@ def _run_full_wizard() -> None:
             google_oauth_client_id = ""
             google_oauth_client_secret = ""
             print("  Skipping authentication setup.")
-            print("  You can authenticate later using /login in Telegram after starting the bot.")
+            print("  Add a Gemini key or another AI later with /aimodel in Telegram.")
             break
         else:
             print("  Please enter 1, 2, 3, or 4.")
@@ -667,7 +798,7 @@ def _run_full_wizard() -> None:
     print("\n[3/3] Optional Settings")
     print("-" * 40)
 
-    telegram_bot_username = _prompt_optional(
+    telegram_bot_username = bot_username or _prompt_optional(
         "Telegram Bot Username",
         hint="Your bot's @username (without the @ symbol)",
     )
@@ -831,16 +962,8 @@ def _run_full_wizard() -> None:
 
 def _read_existing_parsers() -> tuple[configparser.ConfigParser, configparser.ConfigParser]:
     """Load the current credentials and config files into two ConfigParser objects."""
-    cred_parser = configparser.ConfigParser(interpolation=None)
-    cfg_parser = configparser.ConfigParser(interpolation=None)
-
-    current_credentials_path = existing_app_path("credentials")
-    current_config_path = existing_app_path("config")
-
-    if current_credentials_path.exists():
-        cred_parser.read(current_credentials_path, encoding="utf-8")
-    if current_config_path.exists():
-        cfg_parser.read(current_config_path, encoding="utf-8")
+    cred_parser = read_ini(existing_app_path("credentials"))
+    cfg_parser = read_ini(existing_app_path("config"))
 
     # Ensure expected sections exist so setters never KeyError
     if not cred_parser.has_section("default"):
@@ -852,22 +975,97 @@ def _read_existing_parsers() -> tuple[configparser.ConfigParser, configparser.Co
     return cred_parser, cfg_parser
 
 
+def read_config(path: Path) -> configparser.ConfigParser:
+    """The config file as it is, with a [bot] section to write to."""
+    parser = read_ini(path)
+    if not parser.has_section("bot"):
+        parser.add_section("bot")
+    return parser
+
+
 def write_config_file(path: Path, parser: configparser.ConfigParser) -> None:
     """Write the INI config atomically (a crash must not truncate it)."""
-    buffer = io.StringIO()
-    buffer.write("# Pocket Desk Agent — configuration\n")
-    buffer.write("# Edit values here and restart the bot to apply changes.\n\n")
-    parser.write(buffer)
-    write_private_text(path, buffer.getvalue())
+    text = _with_kept_comments(path, parser)
+    if text is None:
+        buffer = io.StringIO()
+        buffer.write("# Pocket Desk Agent — configuration\n")
+        buffer.write("# Edit values here and restart the bot to apply changes.\n\n")
+        parser.write(buffer)
+        text = buffer.getvalue()
+    write_private_text(path, text)
+
+
+def _with_kept_comments(path: Path, parser: configparser.ConfigParser) -> str | None:
+    """The file's own text with only the changed values replaced.
+
+    People write notes in this file, and a plain write would drop them. None
+    when the file is new, or when the result wouldn't say exactly what
+    ``parser`` says.
+    """
+    try:
+        old_text = path.read_text(encoding="utf-8-sig")
+        old = read_ini(path)
+    except (OSError, UnicodeDecodeError, configparser.Error):
+        return None
+
+    def line_for(key: str, value: str) -> str:
+        return f"{key} = {value}".rstrip().replace("\n", "\n\t")
+
+    lines: list[str] = []
+    section = ""
+    done: set[tuple[str, str]] = set()
+    ends: dict[str, int] = {}  # where a section's last setting is
+    skipping = False
+    for line in old_text.splitlines():
+        stripped = line.strip()
+        if skipping and stripped and line[0].isspace():
+            continue  # the rest of a value that was replaced
+        skipping = False
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1]
+        elif stripped and stripped[0] not in "#;" and not line[0].isspace():
+            key = parser.optionxform(re.split(r"[=:]", stripped, maxsplit=1)[0].strip())
+            value = parser.get(section, key, fallback=None)
+            if value is None or (section, key) in done:
+                skipping = True
+                continue
+            done.add((section, key))
+            if value != old.get(section, key, fallback=None):
+                skipping = True
+                line = line_for(key, value)
+        elif not stripped or stripped[0] in "#;":
+            lines.append(line)
+            continue
+        lines.append(line)
+        ends[section] = len(lines)
+    for name in sorted(parser.sections(), key=lambda name: -ends.get(name, -1)):
+        new = [line_for(key, value) for key, value in parser[name].items() if (name, key) not in done]
+        if name in ends:
+            lines[ends[name]:ends[name]] = new
+        elif new:
+            lines += ["", f"[{name}]", *new]
+    text = "\n".join(lines).rstrip() + "\n"
+
+    check = configparser.ConfigParser(interpolation=None)
+    try:
+        check.read_string(text)
+    except configparser.Error:
+        return None
+    wanted = {name: dict(parser[name]) for name in parser.sections() if parser[name]}
+    return text if {name: dict(check[name]) for name in check.sections() if check[name]} == wanted else None
 
 
 def _write_credentials_file(cred_parser: configparser.ConfigParser) -> None:
+    write_credentials(credentials_path(), cred_parser)
+
+
+def write_credentials(path: Path, cred_parser: configparser.ConfigParser) -> None:
     """Write the credentials file atomically with owner-only permissions."""
     buffer = io.StringIO()
     buffer.write("# Pocket Desk Agent — credentials\n")
     buffer.write("# Keep this file private. Do not share or commit it.\n\n")
     cred_parser.write(buffer)
-    write_private_text(credentials_path(), buffer.getvalue())
+    write_private_text(path, buffer.getvalue())
 
 
 def _write_parsers(
@@ -1047,12 +1245,11 @@ def _update_bot_token(
     """Prompt for and update the Telegram bot token."""
     current = cred_parser.get("default", "telegram_bot_token", fallback="")
     print(f"\n  Current value: {_mask(current) if current else '(not set)'}")
-    new_token = _prompt_required(
-        "New Telegram Bot Token",
-        hint="Get from @BotFather on Telegram",
-        secret=True,
-    )
+    print("  Copy the new token from @BotFather on Telegram.")
+    new_token, username = _ask_bot_token("New Telegram Bot Token")
     cred_parser["default"]["telegram_bot_token"] = new_token
+    if username:
+        cfg_parser["bot"]["telegram_bot_username"] = username
     _write_parsers(cred_parser, cfg_parser)
 
 
@@ -1063,10 +1260,10 @@ def _update_gemini_auth(
     """Prompt for and update the Gemini authentication mode."""
     current_mode = cfg_parser.get("bot", "gemini_auth_mode", fallback="antigravity")
     print(f"\n  Current auth mode: {current_mode}")
-    print("  How do you want to authenticate with Gemini AI?")
-    print("    1) Antigravity OAuth  (recommended — browser-based, internal Google API)")
-    print("    2) Gemini CLI OAuth   (browser-based, public Gemini API — no GCP project needed)")
-    print("    3) Google API Key     (paste a key directly)")
+    print("  How do you want to use Gemini AI?")
+    print("    1) Gemini API key     (recommended: make one for free at aistudio.google.com/apikey)")
+    print("    2) Antigravity OAuth  (Google no longer answers this for personal accounts, and doesn't allow it in other apps)")
+    print("    3) Gemini CLI OAuth   (Google ended it for personal accounts; work accounts may still have it)")
 
     google_api_key = ""
     gemini_auth_mode = current_mode
@@ -1077,24 +1274,24 @@ def _update_gemini_auth(
         if not choice:
             print("  Auth mode unchanged.")
             return
-        if choice == "1":
+        if choice == "2":
             gemini_auth_mode = "antigravity"
             google_oauth_enabled = "true"
             google_api_key = ""
             print("  Antigravity OAuth selected.")
             break
-        elif choice == "2":
+        elif choice == "3":
             gemini_auth_mode = "gemini-cli"
             google_oauth_enabled = "true"
             google_api_key = ""
             print("  Gemini CLI OAuth selected.")
             break
-        elif choice == "3":
+        elif choice == "1":
             gemini_auth_mode = "apikey"
             google_oauth_enabled = "false"
             google_api_key = _prompt_required(
                 "Google API Key",
-                hint="Get from Google AI Studio: aistudio.google.com",
+                hint="Make one at aistudio.google.com/apikey",
                 secret=True,
             )
             break
@@ -1290,7 +1487,7 @@ def _update_local_model(
         print("  Models on that server: " + ", ".join(found[:15]))
     elif error:
         print(f"  Couldn't list models there ({error}). You can still type the name.")
-    model = _prompt_optional("Model name", hint="e.g. qwen3.8:27b. Empty turns it off.", default=current_model)
+    model = _prompt_optional("Model name", hint="e.g. qwen3.8:27b. A - turns it off.", default=current_model)
     key = _prompt_optional("API key", hint="Only if the server needs one. Enter to keep current.", default=current_key, secret=True)
     if not cred_parser.has_section("default"):
         cred_parser["default"] = {}
@@ -1327,7 +1524,7 @@ def _update_cloud_providers(
     current_key = cred_parser.get("default", f"{spec.ini_prefix}_api_key", fallback="")
     current_model = cfg_parser.get("bot", f"{spec.ini_prefix}_model", fallback=spec.default_model)
     key = _prompt_optional(
-        f"{spec.label} API key", hint=f"Get one at {spec.key_url}. Enter to keep current; '-' removes it.",
+        f"{spec.label} API key", hint=f"Get one at {spec.key_url}. Enter to keep current.",
         default=current_key, secret=True,
     )
     key = "" if key.strip() == "-" else key.strip()
@@ -1426,6 +1623,12 @@ def run_configure_wizard(reconfigure: bool = False) -> None:
     if not reconfigure and has_config():
         return
 
+    if sys.stdin is None:
+        raise SystemExit(
+            "Pocket Desk Agent isn't set up yet, and the setup asks questions, so it needs a terminal window. "
+            f"Run: pdagent configure (or put the settings in {dotenv_path()})."
+        )
+
     print("\n=== Pocket Desk Agent — Configuration Setup ===\n")
 
     if reconfigure and has_config():
@@ -1444,10 +1647,6 @@ def persist_approved_directories(dirs: list) -> None:
     Creates the config file with minimal content if it doesn't exist yet.
     """
     path = config_path()
-    parser = configparser.ConfigParser(interpolation=None)
-    if path.exists():
-        parser.read(path, encoding="utf-8")
-    if not parser.has_section("bot"):
-        parser.add_section("bot")
+    parser = read_config(path)
     parser.set("bot", "approved_directories", ",".join(str(d) for d in dirs))
     write_config_file(path, parser)

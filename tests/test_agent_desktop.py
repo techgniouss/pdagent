@@ -78,8 +78,8 @@ def test_permission_watcher_clicks_one_exact_button(monkeypatch) -> None:
     monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
     monkeypatch.setattr(
         agent_desktop, "find_elements",
-        lambda app, role=None, name=None, limit=5: [agent_desktop.DesktopElement("@s:e1", "Allow", "button")]
-        if name == "Allow" else [],
+        lambda app, role=None, name=None, limit=5, strict=False: [agent_desktop.DesktopElement("@s:e1", "Allow", "button")]
+        if role == "button" else [],
     )
     clicked = []
     monkeypatch.setattr(agent_desktop, "click", lambda ref, headed=False: (clicked.append((ref, headed)) or (True, "")))
@@ -93,7 +93,8 @@ def test_permission_watcher_skips_when_several_buttons_match(monkeypatch) -> Non
     monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
     monkeypatch.setattr(
         agent_desktop, "find_elements",
-        lambda app, role=None, name=None, limit=5: [agent_desktop.DesktopElement(f"@s:{name}", name, "button")],
+        lambda app, role=None, name=None, limit=5, strict=False: [
+            agent_desktop.DesktopElement(f"@s:{label}", label, "button") for label in ("Allow", "Run")],
     )
     monkeypatch.setattr(agent_desktop, "click", lambda *a, **k: pytest.fail("must not click"))
     assert scheduling._permission_click_via_agent_desktop("claude", ["Allow", "Run"]) == ""
@@ -109,18 +110,23 @@ class _Msg:
         self.replies.append((text, kwargs))
 
 
-def test_appbuttons_without_agent_desktop_explains_how_to_install(monkeypatch) -> None:
+def test_appbuttons_without_agent_desktop_offers_to_install_it(monkeypatch) -> None:
+    from pocket_desk_agent import agent_desktop_install
+
     monkeypatch.setattr(agent_desktop, "is_available", lambda: False)
+    monkeypatch.setattr(agent_desktop_install, "is_offered", lambda: True)
     msg = _Msg()
     update = SimpleNamespace(message=msg, effective_user=SimpleNamespace(id=1))
     asyncio.run(desktop_apps.appbuttons_command(update, SimpleNamespace(args=["Claude"])))
-    assert "npm install -g agent-desktop" in msg.replies[0][0]
+    text, kwargs = msg.replies[0]
+    assert "isn't on this PC yet" in text
+    assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "su:ad"
 
 
 def test_claude_composer_is_found_by_its_name_among_other_text_fields(monkeypatch) -> None:
     from pocket_desk_agent.handlers import claude
 
-    def fake_find(app, role=None, name=None, limit=5):
+    def fake_find(app, role=None, name=None, limit=5, strict=False):
         fields = [
             agent_desktop.DesktopElement("@s:e1", "Search chats", "textfield"),
             agent_desktop.DesktopElement("@s:e2", "Prompt", "textfield"),
@@ -143,15 +149,15 @@ def test_permission_watcher_looks_past_substring_matches(monkeypatch) -> None:
     real = agent_desktop.DesktopElement("@s:real", "Run", "button")
     seen_limits = []
 
-    def fake_find(app, role=None, name=None, limit=5):
+    def fake_find(app, role=None, name=None, limit=5, strict=False):
         seen_limits.append(limit)
-        return (noise + [real])[:limit] if name == "Run" else []
+        return (noise + [real])[:limit or None]
 
     monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
     monkeypatch.setattr(agent_desktop, "find_elements", fake_find)
     monkeypatch.setattr(agent_desktop, "click", lambda ref, headed=False: (True, ""))
     assert scheduling._permission_click_via_agent_desktop("antigravity", ["Run"]) == "Run"
-    assert seen_limits and seen_limits[0] > len(noise)
+    assert seen_limits == [0]  # all buttons, in one look
 
 
 def test_permission_watcher_defaults_leave_out_continue() -> None:
@@ -173,7 +179,7 @@ def test_permission_watcher_never_clicks_always_allow(monkeypatch) -> None:
     monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
     monkeypatch.setattr(
         agent_desktop, "find_elements",
-        lambda app, role=None, name=None, limit=5: [e for e in prompt if name.lower() in e.name.lower()],
+        lambda app, role=None, name=None, limit=5, strict=False: prompt,
     )
     monkeypatch.setattr(agent_desktop, "click", lambda *a, **k: pytest.fail("must not click"))
     assert scheduling._permission_click_via_agent_desktop("claude", ["Allow", "Always allow"]) is None
@@ -242,7 +248,7 @@ def test_appbuttons_leaves_out_the_window_title_bar_buttons(monkeypatch) -> None
     monkeypatch.setattr(agent_desktop, "is_available", lambda: True)
     monkeypatch.setattr(
         agent_desktop, "find_elements",
-        lambda app, role=None, name=None, limit=5: [
+        lambda app, role=None, name=None, limit=5, strict=False: [
             agent_desktop.DesktopElement(f"@s:e{i}", n, "button") for i, n in enumerate(names)
         ],
     )

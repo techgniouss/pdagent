@@ -129,7 +129,6 @@ from pocket_desk_agent.handlers.build import (  # noqa: F401
     monitor_build_window,
     stopbuildscreenshot_command,
     capture_full_screen,
-    capture_window_screenshot,
     getapk_command,
     check_apk_retrieval_selection,
     show_folder_contents,
@@ -217,6 +216,7 @@ from pocket_desk_agent.handlers.shortcuts import (  # noqa: F401,E402
     watch_command,
     recipe_command,
 )
+from pocket_desk_agent.handlers.setup import setup_command  # noqa: F401,E402
 from pocket_desk_agent.handlers.ai_models import aimodel_command  # noqa: F401,E402
 from pocket_desk_agent.handlers.pc_tools import (  # noqa: F401,E402
     file_command,

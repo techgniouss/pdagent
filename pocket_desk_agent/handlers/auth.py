@@ -8,13 +8,12 @@
 """
 
 import asyncio
-import base64
-import json
 import logging
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, unquote, urlparse
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 
+from pocket_desk_agent.antigravity_auth import decode_state
 from pocket_desk_agent.handlers._shared import auth_client, gemini_client
 from pocket_desk_agent.config import Config
 from pocket_desk_agent.constants import (
@@ -33,26 +32,6 @@ _CB_CONFIRM_LOGOUT    = "confirm_logout"
 _CB_CANCEL_LOGOUT     = "cancel_logout"
 
 
-def _decode_auth_state(state: str) -> tuple[str | None, str | None]:
-    """Recover the PKCE verifier and auth mode embedded in the OAuth state payload."""
-    if not state:
-        return None, None
-
-    try:
-        padding = (-len(state)) % 4
-        decoded = base64.urlsafe_b64decode(state + ("=" * padding)).decode("utf-8")
-        payload = json.loads(decoded)
-    except Exception as exc:
-        logger.warning(f"Failed to decode OAuth state payload: {exc}")
-        return None, None
-
-    verifier = payload.get("verifier")
-    auth_mode = payload.get("authMode")
-    resolved_verifier = verifier if isinstance(verifier, str) and verifier else None
-    resolved_auth_mode = auth_mode if auth_mode in (AUTH_MODE_ANTIGRAVITY, AUTH_MODE_GEMINI_CLI) else None
-    return resolved_verifier, resolved_auth_mode
-
-
 # ── /login ───────────────────────────────────────────────────────────────────
 
 async def login_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -65,8 +44,8 @@ async def login_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # API key mode — no login needed
     if Config.GEMINI_AUTH_MODE == AUTH_MODE_APIKEY:
         await update.message.reply_text(
-            "ℹ️ Your bot is configured to use an *API Key* — no OAuth login needed.\n\n"
-            "Just start chatting! Use /checkauth to verify.",
+            "ℹ️ Gemini uses an *API key* here, so there is nothing to sign in to.\n\n"
+            "Just start chatting! /aimodel gemini tests or changes the key.",
             parse_mode="Markdown",
         )
         return
@@ -92,8 +71,8 @@ async def login_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # Show 2-option inline keyboard
     keyboard = [
+        [InlineKeyboardButton("🔑 Use a Gemini API key (recommended)", callback_data="aim:gemini")],
         [
             InlineKeyboardButton(
                 "🔵 Antigravity OAuth",
@@ -106,10 +85,11 @@ async def login_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
     ]
     await update.message.reply_text(
-        "🔐 *Choose your authentication method:*\n\n"
-        "🔵 *Antigravity OAuth* — Uses the internal Google API (requires GCP project)\n"
-        "🟢 *Gemini CLI OAuth*  — Uses the public Gemini API (no GCP project needed)\n\n"
-        "Both methods use browser-based Google login.",
+        "🔐 *Connect Gemini*\n\n"
+        "🔑 *API key*: the way that works for everyone. Make one for free on your phone and paste it here.\n\n"
+        "The Google sign-ins below are for work accounts that still have access. Google doesn't answer apps like "
+        "this one with a personal Antigravity or Gemini CLI sign-in any more, and its rules don't allow an "
+        "Antigravity sign-in in other apps.",
         parse_mode="Markdown",
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
@@ -146,6 +126,12 @@ async def login_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.answer("Unknown action.")
         return
 
+    if await asyncio.to_thread(auth_client.is_authenticated, user_id):
+        # A button on an old message: a new link here would do nothing but confuse.
+        await query.answer("Already signed in.")
+        await query.edit_message_text("✅ You're already signed in. Use /logout first to sign in another way.")
+        return
+
     auth_mode = AUTH_MODE_ANTIGRAVITY if data == _CB_LOGIN_ANTIGRAVITY else AUTH_MODE_GEMINI_CLI
     mode_label = "Antigravity OAuth" if auth_mode == AUTH_MODE_ANTIGRAVITY else "Gemini CLI OAuth"
 
@@ -154,7 +140,7 @@ async def login_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
     try:
         # Get the right OAuth instance for this mode
-        oauth = auth_client._get_oauth_instance(user_id, auth_mode=auth_mode)
+        oauth = auth_client.new_sign_in(user_id, auth_mode)
         auth_url, verifier = oauth.build_authorization_url()
 
         # Store verifier + mode for /authcode
@@ -223,7 +209,7 @@ async def authcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.info("Could not delete /authcode message (non-fatal): %s", exc)
 
     # Auto-detect and extract code from callback URL
-    auth_code = raw_input
+    auth_code = unquote(raw_input)  # copied out of an address, its "/" reads %2F
     callback_state = None
     if raw_input.startswith("http://") or raw_input.startswith("https://"):
         try:
@@ -233,6 +219,11 @@ async def authcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 auth_code = params["code"][0]
                 callback_state = params.get("state", [None])[0]
                 logger.info(f"Extracted auth code from callback URL for user {user_id}")
+            elif "error" in params:
+                await update.message.reply_text(
+                    "❌ Google didn't finish that sign-in (it was cancelled or refused). Use /login to try again."
+                )
+                return
             else:
                 await update.message.reply_text(
                     "❌ The URL doesn't contain a `code` parameter.\n\n"
@@ -245,10 +236,11 @@ async def authcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     decoded_auth_mode = None
     verifier = auth_client._pending_verifiers.get(user_id)
     if callback_state:
-        decoded_verifier, decoded_auth_mode = _decode_auth_state(callback_state)
-        if not verifier and decoded_verifier:
+        # The address says which sign-in it answers; with two links open, the
+        # newest one isn't always the one they finished.
+        decoded_verifier, decoded_auth_mode = decode_state(callback_state)
+        if decoded_verifier:
             verifier = decoded_verifier
-            logger.info(f"Recovered verifier from callback state for user {user_id}")
 
     if not verifier:
         await update.message.reply_text(
@@ -259,19 +251,20 @@ async def authcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     auth_mode = (
-        auth_client._pending_auth_modes.get(user_id)
-        or decoded_auth_mode
+        decoded_auth_mode
+        or auth_client._pending_auth_modes.get(user_id)
         or auth_client.get_auth_mode(user_id, fallback=Config.GEMINI_AUTH_MODE)
     )
 
     await update.message.reply_text("🔄 Processing authorization code… please wait.")
 
     try:
-        oauth = auth_client._get_oauth_instance(user_id, auth_mode=auth_mode)
+        oauth = auth_client.new_sign_in(user_id, auth_mode)
         # Network calls: keep them off the event loop so the bot stays responsive.
         success = await asyncio.to_thread(oauth.exchange_code, auth_code, verifier)
 
         if success:
+            auth_client.use_sign_in(user_id, oauth)
             # Clean up pending state
             auth_client._pending_verifiers.pop(user_id, None)
             auth_client._pending_auth_modes.pop(user_id, None)
@@ -301,6 +294,9 @@ async def authcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     gemini_client._oauth = oauth
             except Exception:
                 pass
+
+        elif getattr(oauth, "last_error", ""):
+            await update.message.reply_text(f"⚠️ {oauth.last_error}")
 
         else:
             await update.message.reply_text(
@@ -332,7 +328,7 @@ async def checkauth_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         key_set = bool(Config.GOOGLE_API_KEY)
         await update.message.reply_text(
             f"{'✅' if key_set else '❌'} *API Key Mode*\n\n"
-            f"API key: {'configured ✓' if key_set else 'not set — run pdagent configure'}",
+            f"API key: {'configured ✓' if key_set else 'not set, add it with /aimodel gemini'}",
             parse_mode="Markdown",
         )
         return
@@ -376,6 +372,13 @@ async def logout_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     user_id = update.effective_user.id
+
+    if Config.GEMINI_AUTH_MODE == AUTH_MODE_APIKEY:
+        await update.message.reply_text(
+            "ℹ️ Gemini uses an API key on this PC, so there is no sign-in to end.\n\n"
+            "To change the key or go back to a Google sign-in, send /aimodel gemini."
+        )
+        return
 
     if not await asyncio.to_thread(auth_client.is_authenticated, user_id):
         await update.message.reply_text(
@@ -435,30 +438,18 @@ async def setnvidiakey_command(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         return
 
-    import configparser
-    import io
-    import os
-
     from pocket_desk_agent import configure as configure_module
     from pocket_desk_agent.config import Config
-    from pocket_desk_agent.json_store import write_private_text
 
     configure_module.ensure_app_dir()
-    cred_parser = configparser.ConfigParser(interpolation=None)
     cred_path = configure_module.credentials_path()
-    if cred_path.exists():
-        cred_parser.read(cred_path, encoding="utf-8")
+    cred_parser = configure_module.read_ini(cred_path)
     if not cred_parser.has_section("default"):
         cred_parser["default"] = {}
     cred_parser["default"]["nvidia_api_key"] = key
+    configure_module.write_credentials(cred_path, cred_parser)
 
-    buffer = io.StringIO()
-    buffer.write("# Pocket Desk Agent — credentials\n")
-    buffer.write("# Keep this file private. Do not share or commit it.\n\n")
-    cred_parser.write(buffer)
-    write_private_text(cred_path, buffer.getvalue())
-
-    os.environ["NVIDIA_API_KEY"] = key
+    configure_module.set_saved_env(NVIDIA_API_KEY=key)
     Config.load()
 
     await update.message.reply_text(

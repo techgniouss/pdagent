@@ -8,21 +8,30 @@ Config values are loaded via the ``load()`` classmethod so that:
 
 import logging
 import os
+from datetime import date
 from pathlib import Path
-from dotenv import load_dotenv
+from typing import Mapping
 
+from dotenv import dotenv_values, load_dotenv
+
+from pocket_desk_agent import model_state
 from pocket_desk_agent.constants import (
+    DEFAULT_ANTHROPIC_MODEL,
     DEFAULT_GEMINI_MODEL,
     DEFAULT_NVIDIA_MODEL,
     DEFAULT_NVIDIA_VISION_MODEL,
+    DEFAULT_OPENAI_MODEL,
+    DEFAULT_OPENROUTER_MODEL,
+    RETIRED_ANTHROPIC_MODELS,
     RETIRED_GEMINI_MODELS,
     RETIRED_NVIDIA_MODELS,
+    RETIRED_OPENAI_MODELS,
 )
 
 # Load INI-based config/credentials first (new format).
 # Uses os.environ.setdefault — never overwrites shell env vars.
 # Silent no-op for users who still use .env files.
-from pocket_desk_agent.configure import dotenv_path_candidates, load_into_environ
+from pocket_desk_agent.configure import dotenv_path_candidates, load_into_environ, note_env_from_file
 
 
 def _load_config_files() -> None:
@@ -30,6 +39,9 @@ def _load_config_files() -> None:
     load_into_environ()
     for dotenv_path in dotenv_path_candidates():
         load_dotenv(dotenv_path=dotenv_path, override=False)
+        if dotenv_path.is_file():
+            for name, value in dotenv_values(dotenv_path).items():
+                note_env_from_file(name, value or "")
 
 
 def _resolve_user_path(raw_path: str, *, default: Path | None = None) -> Path:
@@ -50,11 +62,27 @@ def _resolve_user_path(raw_path: str, *, default: Path | None = None) -> Path:
 logger = logging.getLogger(__name__)
 
 
-def _migrate_retired_model(name: str, retired: dict[str, str], setting: str) -> str:
-    """Swap a retired model name (e.g. pinned by an old config file) for its replacement."""
-    replacement = retired.get(name.strip().lower())
-    if replacement is None:
+# {setting: (saved model, the one used instead)} from the last Config.load(),
+# so setup_check can tell the user what was swapped.
+REPLACED_MODELS: dict[str, tuple[str, str]] = {}
+
+
+def _migrate_retired_model(name: str, retired: Mapping[str, str | tuple[str, str]], setting: str) -> str:
+    """Swap a retired model name (e.g. pinned by an old config file) for its replacement.
+
+    A table entry is the replacement, or (replacement, the day the old model
+    is turned off).
+    """
+    REPLACED_MODELS.pop(setting, None)
+    entry = retired.get(name.strip().lower())
+    if entry is None:
         return name
+    if isinstance(entry, tuple):
+        entry, last_day = entry
+        if date.today() < date.fromisoformat(last_day):
+            return name
+    replacement = entry
+    REPLACED_MODELS[setting] = (name, replacement)
     logger.warning(
         "%s '%s' has been retired by its provider; using '%s' instead. "
         "Update the setting to silence this warning.",
@@ -72,6 +100,16 @@ def _env_int(name: str, default: int, minimum: int | None = None) -> int:
     if minimum is not None:
         return max(value, minimum)
     return value
+
+
+def _env_bool(name: str, default: bool, legacy: str = "") -> bool:
+    """Read an on/off setting; anything that isn't a clear answer keeps the default."""
+    value = (os.getenv(name) or (os.getenv(legacy) if legacy else "") or "").strip().lower()
+    if value in ("true", "1", "yes", "y", "on"):
+        return True
+    if value in ("false", "0", "no", "n", "off", "none", "never", "disable", "disabled"):
+        return False
+    return default
 
 
 def _parse_user_ids(raw_value: str) -> list[int]:
@@ -95,10 +133,14 @@ _VALID_AI_PROVIDERS = ("gemini", "nvidia", "local", "openrouter", "openai", "ant
 _DEFAULT_AI_PROVIDER_ORDER = ("gemini", "nvidia", "local")
 _KEYED_CLOUD_PROVIDERS = (
     # (config prefix, default base URL, default model)
-    ("OPENROUTER", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash"),
-    ("OPENAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
-    ("ANTHROPIC", "https://api.anthropic.com/v1", "claude-sonnet-4-5"),
+    ("OPENROUTER", "https://openrouter.ai/api/v1", DEFAULT_OPENROUTER_MODEL),
+    ("OPENAI", "https://api.openai.com/v1", DEFAULT_OPENAI_MODEL),
+    ("ANTHROPIC", "https://api.anthropic.com/v1", DEFAULT_ANTHROPIC_MODEL),
 )
+_RETIRED_CLOUD_MODELS: dict[str, Mapping[str, tuple[str, str]]] = {
+    "OPENAI": RETIRED_OPENAI_MODELS,
+    "ANTHROPIC": RETIRED_ANTHROPIC_MODELS,
+}
 
 
 def _parse_provider_order(raw_value: str) -> list[str]:
@@ -132,6 +174,10 @@ class Config:
     ALLOW_GROUP_CHATS: bool = False
     GOOGLE_API_KEY: str = ""
     GEMINI_MODEL: str = DEFAULT_GEMINI_MODEL
+    # Move to a provider's newest suitable model by itself (see model_lookup).
+    AI_AUTO_MODELS: bool = True
+    # {setting: model} as configured, before model_state's choices are applied.
+    CONFIGURED_MODELS: dict[str, str] = {}
     GOOGLE_OAUTH_ENABLED: bool = True
     GEMINI_AUTH_MODE: str = "antigravity"
     MAX_TOKENS_PER_REQUEST: int = 8000
@@ -155,13 +201,13 @@ class Config:
     LOCAL_AI_VISION_MODEL: str = ""
     LOCAL_AI_API_KEY: str = ""
     OPENROUTER_API_KEY: str = ""
-    OPENROUTER_MODEL: str = "google/gemini-2.5-flash"
+    OPENROUTER_MODEL: str = DEFAULT_OPENROUTER_MODEL
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     OPENAI_API_KEY: str = ""
-    OPENAI_MODEL: str = "gpt-4.1-mini"
+    OPENAI_MODEL: str = DEFAULT_OPENAI_MODEL
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     ANTHROPIC_API_KEY: str = ""
-    ANTHROPIC_MODEL: str = "claude-sonnet-4-5"
+    ANTHROPIC_MODEL: str = DEFAULT_ANTHROPIC_MODEL
     ANTHROPIC_BASE_URL: str = "https://api.anthropic.com/v1"
     AI_PROVIDER_ORDER: list[str] = ["gemini", "nvidia", "local"]
 
@@ -213,9 +259,7 @@ class Config:
 
         # Screenshots, clipboard text and remote-viewer links are sent to the
         # chat the command came from, so by default only private chats are served.
-        cls.ALLOW_GROUP_CHATS = (
-            os.getenv("ALLOW_GROUP_CHATS", "false").strip().lower() == "true"
-        )
+        cls.ALLOW_GROUP_CHATS = _env_bool("ALLOW_GROUP_CHATS", False)
 
         cls.GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
 
@@ -254,18 +298,22 @@ class Config:
         # never a generic OPENAI_API_KEY another tool put in the environment.
         for prefix, default_url, default_model in _KEYED_CLOUD_PROVIDERS:
             setattr(cls, f"{prefix}_API_KEY", os.getenv(f"PDAGENT_{prefix}_API_KEY", "").strip())
-            setattr(cls, f"{prefix}_MODEL", os.getenv(f"PDAGENT_{prefix}_MODEL", "").strip() or default_model)
+            setattr(cls, f"{prefix}_MODEL", _migrate_retired_model(
+                os.getenv(f"PDAGENT_{prefix}_MODEL", "").strip() or default_model,
+                _RETIRED_CLOUD_MODELS.get(prefix, {}),
+                f"{prefix}_MODEL",
+            ))
             setattr(cls, f"{prefix}_BASE_URL", os.getenv(f"PDAGENT_{prefix}_BASE_URL", "").strip() or default_url)
+        cls.AI_AUTO_MODELS = _env_bool("AI_AUTO_MODELS", True)
+        cls.CONFIGURED_MODELS = {name: getattr(cls, name) for name in model_state.DEFAULTS}
+        choices = model_state.read()
+        for name, configured in cls.CONFIGURED_MODELS.items():
+            setattr(cls, name, model_state.effective(name, configured, cls.AI_AUTO_MODELS, choices))
         cls.AI_PROVIDER_ORDER = _parse_provider_order(
             os.getenv("AI_PROVIDER_ORDER", ",".join(_DEFAULT_AI_PROVIDER_ORDER))
         )
 
-        cls.GOOGLE_OAUTH_ENABLED = (
-            os.getenv(
-                "GOOGLE_OAUTH_ENABLED",
-                os.getenv("ANTIGRAVITY_ENABLED", "true"),
-            )
-        ).lower() == "true"
+        cls.GOOGLE_OAUTH_ENABLED = _env_bool("GOOGLE_OAUTH_ENABLED", True, "ANTIGRAVITY_ENABLED")
 
         # Resolve auth mode: explicit GEMINI_AUTH_MODE takes priority,
         # otherwise derive from legacy GOOGLE_OAUTH_ENABLED / GOOGLE_API_KEY.
@@ -313,12 +361,7 @@ class Config:
 
         cls.UPLOAD_EXPIRY_TIME = os.getenv("UPLOAD_EXPIRY_TIME", "1h")
 
-        cls.AUTO_UPDATE_ENABLED = (
-            os.getenv(
-                "AUTO_UPDATE_ENABLED",
-                os.getenv("AUTO_UPDATE_CHECK", "true"),
-            )
-        ).lower() == "true"
+        cls.AUTO_UPDATE_ENABLED = _env_bool("AUTO_UPDATE_ENABLED", True, "AUTO_UPDATE_CHECK")
 
         cls.AUTO_UPDATE_INTERVAL_MINUTES = _env_int(
             "AUTO_UPDATE_INTERVAL_MINUTES",
@@ -329,12 +372,8 @@ class Config:
         cls.LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 
         # ── Remote desktop ──────────────────────────────────────────
-        cls.REMOTE_ENABLED = (
-            os.getenv("REMOTE_ENABLED", "true").strip().lower() == "true"
-        )
-        cls.REMOTE_AI_TOOLS_ENABLED = (
-            os.getenv("REMOTE_AI_TOOLS_ENABLED", "true").strip().lower() == "true"
-        )
+        cls.REMOTE_ENABLED = _env_bool("REMOTE_ENABLED", True)
+        cls.REMOTE_AI_TOOLS_ENABLED = _env_bool("REMOTE_AI_TOOLS_ENABLED", True)
         cls.REMOTE_BIND_HOST = os.getenv("REMOTE_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
         try:
             cls.REMOTE_IDLE_TIMEOUT_SECS = max(
@@ -377,9 +416,7 @@ class Config:
             cls.REMOTE_PORT = port if 1024 <= port <= 65535 else 0
         except ValueError:
             cls.REMOTE_PORT = 0
-        cls.REMOTE_MENU_BUTTON = (
-            os.getenv("REMOTE_MENU_BUTTON", "true").strip().lower() != "false"
-        )
+        cls.REMOTE_MENU_BUTTON = _env_bool("REMOTE_MENU_BUTTON", True)
         capture_mode = os.getenv("REMOTE_CAPTURE", "mss").strip().lower()
         cls.REMOTE_CAPTURE = capture_mode if capture_mode in ("mss", "dxcam") else "mss"
         try:

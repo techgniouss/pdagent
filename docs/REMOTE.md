@@ -66,7 +66,8 @@ If the binary lives outside `PATH`, point the config at it:
 
 ```ini
 # ~/.pdagent/config
-CLOUDFLARED_PATH = C:\tools\cloudflared\cloudflared.exe
+[remote]
+cloudflared_path = C:\tools\cloudflared\cloudflared.exe
 ```
 
 ---
@@ -104,7 +105,9 @@ HTTPS for the PC; the bot passes on the page it names.
 ## Quick start
 
 1. In Telegram: `/remote`
-2. Bot replies within 5–10 seconds with a message like:
+2. Bot replies within 10–30 seconds with a message like the one below. If
+   Cloudflare hasn't put the new address online by then, the bot says so, keeps
+   the session open and sends the link as soon as it works:
 
    ```
    ✅ Remote desktop ready.
@@ -183,7 +186,7 @@ All variables live in `~/.pdagent/config` (INI) or as environment variables.
 | `REMOTE_ENABLED` | `true` | bool | Master switch. When `false`, `/remote` replies with a "disabled" message and no tunnel is spawned. |
 | `REMOTE_AI_TOOLS_ENABLED` | `true` | bool | When `false`, Gemini's natural-language shortcuts for starting/stopping remote are disabled. `/remote` still works. |
 | `REMOTE_BIND_HOST` | `127.0.0.1` | host | Local bind for the aiohttp server. Leave as `127.0.0.1`; cloudflared is the only ingress. |
-| `REMOTE_IDLE_TIMEOUT_SECS` | `900` | ≥ 60 | Auto-end after this many seconds of no input. |
+| `REMOTE_IDLE_TIMEOUT_SECS` | `900` | ≥ 60 | Auto-end after this many seconds with nobody viewing and no input. |
 | `REMOTE_MAX_SESSION_SECS` | `14400` | ≥ 600 | Auto-end after this many seconds in total, even while the viewer is open. |
 | `REMOTE_DEFAULT_FPS` | `10` | 2..30 | Initial capture rate. |
 | `REMOTE_JPEG_QUALITY` | `60` | 30..85 | Initial JPEG quality. |
@@ -209,8 +212,8 @@ Changes take effect on next bot start.
 | Telegram allowlist | Only `AUTHORIZED_USER_IDS` can even call `/remote`. `safe_command` enforces this before anything else runs. |
 | One-time link + cookie | Two separate 256-bit secrets. The `?t=` link code works for one browser load (link-preview crawlers don't use it up) and is swapped for the httpOnly `pdremote` cookie, whose value never appears in a URL. Sending `/remote` again issues a fresh link for the same session. The bot sends links with previews turned off. |
 | Cookie binding | `/ws/video` and `/ws/input` require the cookie to equal the session token. The query token only works once; sharing the URL **after** it has been opened does not share the session. |
-| Fingerprint | On first hit, `(User-Agent, sha256(remote IP))` is recorded. Later WS upgrades must match — a different phone or a second browser is rejected with 401. |
-| Input rate limit | The server caps mouse/key events at 200/sec per session. Overflow is dropped. |
+| Fingerprint | On first hit, `(User-Agent, sha256(remote IP))` is recorded. It is only a note for the log: phones change network and address in the middle of a session, so the cookie decides, and a browser without it gets 401. |
+| Input rate limit | The server caps pointer moves and scrolling at 200/sec per session and drops the rest. Clicks and keys are never dropped. |
 | Bind host | aiohttp binds `127.0.0.1`. cloudflared is the single ingress. |
 | Remote button by the chat box | Its address has no code. The page signs in with the launch data Telegram signs with the bot token for your user id (checked with HMAC, under 10 minutes old, usable once), then gets the same cookie. |
 | Files | Only your approved folders, never the bot's own or other credential folders, and no programs or scripts. Changes need the viewer's own origin. Telegram's downloader gets a link for one file that works once, for two minutes. |
@@ -220,7 +223,7 @@ Changes take effect on next bot start.
 What a leaked URL can NOT do:
 
 - It cannot bypass `AUTHORIZED_USER_IDS` — they control `/remote` creation in the first place.
-- After the first browser has opened it, the token is tied to that phone; a second opener gets 401.
+- After the first browser has opened it, the code is used up; a second opener gets "Not found".
 - After `/remote stop` or idle timeout, the URL is gone.
 
 ---
@@ -245,15 +248,51 @@ Tuning knobs when resources are tight:
 
 ## Troubleshooting
 
+`/remote` checks each step before it sends the link: that `cloudflared` starts,
+that the screen can be seen, that the link opens, and that this viewer answers
+behind it. When one fails, the message names the step and what to do.
+
+**The page is black**
+- The page now says why: the PC is locked or its screen is off, a part of the
+  bot is missing, the browser dropped the sign-in, or the network blocks the
+  live connection. "live" at the top left means a picture has arrived.
+
 **`cloudflared not found`**
-- Install with `winget install Cloudflare.cloudflared`, or download from
+- In Telegram, `/remote` offers to install it. The bot asks winget for the
+  single-file package first, which needs no permission prompt at the PC.
+- Or install with `winget install Cloudflare.cloudflared`, or download from
   <https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/>.
 - If it is installed but not on `PATH`, set `CLOUDFLARED_PATH` in
   `~/.pdagent/config`.
 
-**URL never arrives / times out after 25 s**
-- Cloudflared's outbound HTTPS is blocked. Check corporate firewalls and
-  proxies.
+**`cloudflared` is there but doesn't start**
+- The message says what Windows reported (blocked by Windows Security or an
+  app control rule, damaged file). `/remote` offers to install a fresh copy.
+
+**The PC has other Cloudflare tunnels**
+- The quick link runs with its own empty settings file
+  (`~/.pdagent/cloudflared-quick.yml`), because rules in
+  `~/.cloudflared/config.yml` would otherwise replace the viewer and the phone
+  would get an empty page. Your own settings aren't changed.
+
+**"Your link isn't online yet"**
+- Cloudflare starts the addresses of new quick links late at times: from a few
+  minutes to about 20
+  ([cloudflare/cloudflared#1835](https://github.com/cloudflare/cloudflared/issues/1835)).
+  It isn't your PC, phone or cloudflared version.
+- Leave the session running. The bot looks every few seconds and sends the link
+  when it opens. Sending `/remote` again keeps the same link, because a new one
+  starts the wait over. The session's time limits start when the link works.
+- After 45 minutes without an address the bot stops and says so.
+- A fixed link of your own (above) doesn't have this wait.
+
+**"Cloudflare isn't giving your network another quick link" (error 429)**
+- Your network asked for many quick links in a short time. Cloudflare can
+  refuse new ones for an hour or more. Wait, then send `/remote` once.
+
+**URL never arrives, or the PC never connects to it**
+- Cloudflare's connection uses port 7844. The bot tries UDP first and then
+  TCP (HTTP/2). Check the firewall, security program, VPN or company proxy.
 - Test manually: `cloudflared tunnel --url http://127.0.0.1:8000 --no-autoupdate`
   — you should see a `trycloudflare.com` URL within a few seconds.
 

@@ -18,7 +18,8 @@ import logging
 from typing import Any, Optional
 
 from pocket_desk_agent.integrations import tools
-from pocket_desk_agent.integrations.base import Approve, OnText, TurnResult
+from pocket_desk_agent.integrations.approvals import turn_timeout
+from pocket_desk_agent.integrations.base import Approve, Job, OnText, TurnResult
 from pocket_desk_agent.integrations.rpc import RpcError, StdioJsonRpc
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,8 @@ class AntigravityBackend:
         self._start_lock = asyncio.Lock()
         self._prompts: dict[str, _Prompt] = {}
         self._active: set[str] = set()
+        self._jobs: dict[int, Job] = {}  # user id -> what they have running
+        self._stopping: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
         self.can_load = False
 
@@ -75,10 +78,11 @@ class AntigravityBackend:
             # Sessions belonged to the old process.
             self._prompts.clear()
             self._active.clear()
+            self._stopping.clear()
             exe = tools.find_agy()
             if not exe:
                 raise RpcError("The Antigravity CLI (agy) isn't installed on this PC.")
-            self.rpc = StdioJsonRpc(
+            rpc = StdioJsonRpc(
                 tools.checked_argv(exe, ["acp"]),
                 cwd=cwd,
                 with_jsonrpc_field=True,
@@ -87,17 +91,23 @@ class AntigravityBackend:
                 name="agy acp",
             )
             self.cwd = cwd
-            await self.rpc.start()
-            result = await self.rpc.request(
-                "initialize",
-                {
-                    "protocolVersion": ACP_PROTOCOL_VERSION,
-                    "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
-                },
-                timeout=60,
-            )
+            try:
+                await rpc.start()
+                result = await rpc.request(
+                    "initialize",
+                    {
+                        "protocolVersion": ACP_PROTOCOL_VERSION,
+                        "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+                    },
+                    timeout=60,
+                )
+            except BaseException:
+                # A half-started one would refuse every later message.
+                await rpc.close()
+                raise
             self.can_load = bool(((result or {}).get("agentCapabilities") or {}).get("loadSession"))
-            return self.rpc
+            self.rpc = rpc
+            return rpc
 
     async def close(self) -> None:
         if self.rpc is not None:
@@ -112,6 +122,17 @@ class AntigravityBackend:
         session_id: Optional[str],
         on_text: OnText,
         approve: Approve,
+        user_id: int = 0,
+    ) -> TurnResult:
+        job = self._jobs[user_id] = Job()
+        try:
+            return await self._run(prompt, cwd, session_id, on_text, approve, job)
+        finally:
+            if self._jobs.get(user_id) is job:
+                self._jobs.pop(user_id, None)
+
+    async def _run(
+        self, prompt: str, cwd: str, session_id: Optional[str], on_text: OnText, approve: Approve, job: Job,
     ) -> TurnResult:
         rpc = await self._ensure(cwd)
         notes: list[str] = []
@@ -138,6 +159,10 @@ class AntigravityBackend:
             session_id = str((created or {}).get("sessionId") or "")
             if not session_id:
                 raise RpcError("Antigravity didn't return a session id.")
+        if job.stop_requested:
+            self._prompts.setdefault(session_id, _Prompt(_noop_text, _deny))
+            return TurnResult(session_id=session_id, text="", status="interrupted", notes=notes)
+        job.session_id = session_id
         state = _Prompt(on_text, approve)
         self._prompts[session_id] = state
         self._active.add(session_id)
@@ -146,7 +171,7 @@ class AntigravityBackend:
             result = await rpc.request(
                 "session/prompt",
                 {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]},
-                timeout=TURN_TIMEOUT_SECS,
+                timeout=turn_timeout(TURN_TIMEOUT_SECS),
             )
             reason = str((result or {}).get("stopReason") or "end_turn")
             if reason == "cancelled":
@@ -158,6 +183,7 @@ class AntigravityBackend:
             status = "interrupted"
         finally:
             self._active.discard(session_id)
+            self._stopping.discard(session_id)
             # Keep the session known so the next message continues it.
             self._prompts[session_id] = _Prompt(_noop_text, _deny)
         return TurnResult(session_id=session_id, text=state.text, status=status, notes=notes)
@@ -165,17 +191,24 @@ class AntigravityBackend:
     async def stop(self, session_id: str) -> bool:
         if self.rpc is None or not self.rpc.running:
             return False
+        self._stopping.add(session_id)
         try:
             await self.rpc.notify("session/cancel", {"sessionId": session_id})
         except RpcError:
             return False
         return True
 
-    async def stop_running(self) -> bool:
-        stopped = False
-        for session_id in list(self._active):
-            stopped = await self.stop(session_id) or stopped
-        return stopped
+    async def stop_running(self, user_id: int = 0) -> bool:
+        """Stop what this user has running, also while it is still starting.
+
+        The caller withdraws the turn's open approvals afterwards: the agent
+        ends the turn only once its questions are answered.
+        """
+        job = self._jobs.get(user_id)
+        if job is None:
+            return False
+        job.stop_requested = True
+        return await self.stop(job.session_id) if job.session_id else True
 
     def _on_notification(self, method: str, params: dict) -> None:
         if method != "session/update":
@@ -208,6 +241,8 @@ class AntigravityBackend:
                 if detail:
                     summary += f"\n\n{detail}"
             approved = await state.approve(summary) if state is not None else False
+            if str(params.get("sessionId") or "") in self._stopping:
+                return {"outcome": {"outcome": "cancelled"}}  # what ACP asks for after session/cancel
             option_id = pick_option(options, approved)
             if option_id is None:
                 return {"outcome": {"outcome": "cancelled"}}

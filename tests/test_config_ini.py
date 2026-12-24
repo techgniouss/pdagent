@@ -2,6 +2,8 @@
 import configparser
 import os
 
+import pytest
+
 from pocket_desk_agent import configure
 
 
@@ -41,3 +43,20 @@ def test_persist_approved_directories_is_atomic_and_literal(tmp_path, monkeypatc
     parser.read(target, encoding="utf-8")
     assert parser["bot"]["approved_directories"].split(",")[0].endswith("a%b")
     assert not (tmp_path / "config.tmp").exists()
+
+
+@pytest.mark.parametrize("text", [
+    "\ufeff[bot]\nnvidia_model = kept\n",  # saved by Notepad with its invisible mark
+    "CLOUDFLARED_PATH = C:/cf.exe\n[bot]\nnvidia_model = kept\n",  # as docs/REMOTE.md used to show it
+    "[bot]\nnvidia_model = kept\n[features]\nlog_level = INFO\nCLOUDFLARED_PATH = C:/cf.exe\n",
+    "[bot]\nnvidia_model = first\nnvidia_model = kept\n",
+])
+def test_a_small_mistake_does_not_switch_off_the_whole_config(tmp_path, monkeypatch, text) -> None:
+    path = tmp_path / "config"
+    path.write_text(text, encoding="utf-8")
+    for name in ("NVIDIA_MODEL", "CLOUDFLARED_PATH", "LOG_LEVEL"):
+        monkeypatch.setenv(name, "x")
+        monkeypatch.delenv(name)
+    configure._load_file("config", path)
+    assert os.environ["NVIDIA_MODEL"] == "kept"
+    assert ("CLOUDFLARED_PATH" in text) == (os.environ.get("CLOUDFLARED_PATH") == "C:/cf.exe")

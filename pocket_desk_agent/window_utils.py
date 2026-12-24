@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import platform
+import time
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
@@ -31,8 +32,14 @@ NON_APP_TITLE_MARKERS = (
 
 def title_looks_like_browser_or_terminal(title: str) -> bool:
     """True when ``title`` belongs to a browser/terminal rather than a desktop app."""
-    lowered = (title or "").lower()
+    # Edge writes "Microsoft\u200b Edge", with an invisible mark in the middle.
+    lowered = (title or "").replace("\u200b", "").lower()
     return any(marker in lowered for marker in NON_APP_TITLE_MARKERS)
+
+
+# A website installed as an app runs in its browser's program, in a window
+# whose title doesn't name the browser.
+WEB_APP_BROWSERS = ("chrome", "msedge", "brave")
 
 
 @dataclass(frozen=True)
@@ -103,7 +110,9 @@ def format_window_inventory(windows: list[WindowInfo]) -> str:
         if window.is_minimized:
             flags.append("minimized")
         suffix = f" ({', '.join(flags)})" if flags else ""
-        lines.append(f"{index}. {window.title}{suffix}")
+        # A browser tab's title can be hundreds of characters long.
+        title = window.title if len(window.title) <= 80 else window.title[:79] + "…"
+        lines.append(f"{index}. {title}{suffix}")
     return "\n".join(lines)
 
 
@@ -126,19 +135,32 @@ def activate_window(handle: int) -> bool:
     user32.BringWindowToTop(handle)
     user32.SetActiveWindow(handle)
     user32.SetForegroundWindow(handle)
-    if user32.GetForegroundWindow() == handle:
+    if _is_in_front(user32, handle):
         return True
 
     _nudge_foreground_lock(user32)
     user32.BringWindowToTop(handle)
     user32.SetForegroundWindow(handle)
-    if user32.GetForegroundWindow() == handle:
+    if _is_in_front(user32, handle):
         return True
 
     if not _activate_window_with_pygetwindow(handle):
         return False
 
-    return user32.GetForegroundWindow() == handle
+    return _is_in_front(user32, handle)
+
+
+_FRONT_WAIT_SECS = 0.4
+
+
+def _is_in_front(user32, handle: int) -> bool:
+    """Whether the window gets the focus. Windows switches a moment after it was asked."""
+    deadline = time.monotonic() + _FRONT_WAIT_SECS
+    while user32.GetForegroundWindow() != handle:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+    return True
 
 
 def foreground_window_handle() -> Optional[int]:
@@ -150,6 +172,71 @@ def foreground_window_handle() -> Optional[int]:
     except Exception:
         return None
     return int(handle) if handle else None
+
+
+def window_process_name(handle: Optional[int]) -> str:
+    """The program a window belongs to ("claude", "code"), or "" when unknown."""
+    if platform.system() != "Windows" or not handle:
+        return ""
+    try:
+        import psutil
+        from ctypes import wintypes
+
+        pid = wintypes.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(pid))
+        return psutil.Process(pid.value).name().lower().removesuffix(".exe") if pid.value else ""
+    except Exception:
+        return ""
+
+
+def window_program(window: object) -> str:
+    """The program a window belongs to ("claude" for claude.exe), or "" when it can't be told."""
+    return window_process_name(_window_handle(window))
+
+
+def is_console_window(window: object) -> bool:
+    """True for a classic console. Windows names the program running in it as its owner."""
+    handle = _window_handle(window)
+    if handle is None or platform.system() != "Windows":
+        return False
+    try:
+        from ctypes import wintypes
+
+        name = ctypes.create_unicode_buffer(64)
+        ctypes.windll.user32.GetClassNameW(wintypes.HWND(handle), name, 64)
+        return name.value == "ConsoleWindowClass"
+    except Exception:
+        return False
+
+
+def window_is_from(window: object, *programs: str) -> bool:
+    """False when the window is known to belong to a program other than ``programs``.
+
+    A title alone can mislead: "CLAUDE.md - Notepad" starts like Claude.
+    """
+    name = window_process_name(_window_handle(window))
+    return not name or any(name == program or name.startswith(program + " ") for program in programs)
+
+
+def bring_window_to_front(window: object) -> bool:
+    """Restore a window and give it the focus. True only when it really is in front."""
+    handle = _window_handle(window)
+    if handle is not None and platform.system() == "Windows":
+        try:
+            return activate_window(handle)
+        except Exception as exc:
+            logger.warning("Couldn't bring a window to the front: %s", exc)
+            return False
+    try:
+        if getattr(window, "isMinimized", False):
+            window.restore()
+            time.sleep(0.4)
+        window.activate()
+        time.sleep(0.3)
+        return True
+    except Exception as exc:
+        logger.warning("Couldn't bring a window to the front: %s", exc)
+        return False
 
 
 def _window_handle(window: object) -> Optional[int]:

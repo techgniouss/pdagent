@@ -14,16 +14,24 @@ from pocket_desk_agent.antigravity_auth import AntigravityOAuth
 from pocket_desk_agent.gemini_cli_auth import GeminiCLIOAuth
 from pocket_desk_agent.gemini_actions import get_gemini_action_tools
 from pocket_desk_agent.ai_tool_loop import ALLOWED_TOOLS as _ALLOWED_TOOLS
-from pocket_desk_agent.ai_tool_loop import finish_empty_reply, run_tool_turn
+from pocket_desk_agent.ai_errors import explain
+from pocket_desk_agent.ai_history import image_mime
+from pocket_desk_agent.ai_rate_limit import ProviderLimiter, retry_after_seconds, wait_text
+from pocket_desk_agent.ai_tool_loop import (
+    READ_ONLY_TOOLS,
+    drop_unanswered_call,
+    finish_empty_reply,
+    run_tool_turn,
+    stopped_part_way,
+)
 from pocket_desk_agent.ai_types import ProviderResult
 from pocket_desk_agent.constants import (
-    ANTIGRAVITY_ENDPOINT_DAILY,
-    ANTIGRAVITY_ENDPOINT_AUTOPUSH,
     ANTIGRAVITY_ENDPOINT_PROD,
     ANTIGRAVITY_HEADERS,
     GEMINI_API_BASE_URL,
     THINKING_TIER_BUDGETS,
     GEMINI_CLI_HEADERS,
+    GEMINI_FALLBACK_MODELS,
     MAX_HISTORY_TURNS,
     AUTH_MODE_ANTIGRAVITY,
     AUTH_MODE_GEMINI_CLI,
@@ -189,7 +197,18 @@ def _candidate_model_names(requested_model: str) -> list[str]:
         add("gemini-3-pro")
         add("gemini-2.5-flash")
 
+    for name in GEMINI_FALLBACK_MODELS:
+        add(name)
     return candidates
+
+
+def _same_model(one: str, other: str) -> bool:
+    """Whether two names are one model, apart from the backend's prefix and thinking level."""
+    def plain(name: str) -> str:
+        name = re.sub(r"^antigravity-", "", name.strip().lower())
+        return re.sub(r"-(minimal|low|medium|high)$", "", name)
+
+    return plain(one) == plain(other)
 
 
 def _is_model_not_found_error(response_data: dict) -> bool:
@@ -203,6 +222,46 @@ def _is_model_not_found_error(response_data: dict) -> bool:
     if not isinstance(error_text, str):
         return False
     return error_text.startswith(("HTTP 404", "HTTP 410"))
+
+
+def _is_gemini3_or_later(model: str) -> bool:
+    """True for Gemini 3, 4 and the "-latest" names, which follow newer rules than 2.5."""
+    return re.match(r"(antigravity-)?gemini-(?![12]\b)", model.lower()) is not None
+
+
+def _contents_for(model: str, history: list) -> list:
+    """The conversation as ``model`` wants it.
+
+    From Gemini 3 on, a tool call must come back with the ``thoughtSignature``
+    it was made with, or the request is refused (HTTP 400). A call made by
+    another AI has none, and Google's documented placeholder stands in for it.
+    Gemini 2.5 doesn't need signatures and gets none.
+    """
+    wants_signature = _is_gemini3_or_later(model)
+    contents = []
+    for entry in history:
+        parts = entry.get("parts") or []
+        if not any("functionCall" in part for part in parts):
+            contents.append(entry)
+            continue
+        fixed, first = [], True
+        for part in parts:
+            part = {key: value for key, value in part.items() if wants_signature or key != "thoughtSignature"}
+            if "functionCall" in part and first:
+                first = False
+                if wants_signature:
+                    part.setdefault("thoughtSignature", "skip_thought_signature_validator")
+            fixed.append(part)
+        contents.append({**entry, "parts": fixed})
+    return contents
+
+
+def _sampling_config(model: str) -> dict:
+    """Generation settings; Gemini 3 and later want their own temperature."""
+    config: dict[str, Any] = {"maxOutputTokens": Config.MAX_TOKENS_PER_REQUEST}
+    if not _is_gemini3_or_later(model):
+        config.update({"temperature": 0.7, "topP": 0.95})
+    return config
 
 
 def _get_code_assist_headers(auth_mode: str, access_token: str) -> dict:
@@ -230,26 +289,58 @@ def _get_code_assist_headers(auth_mode: str, access_token: str) -> dict:
 def _get_code_assist_endpoints(auth_mode: str) -> list[str]:
     """Return the endpoint fallback order for the Code Assist backend.
 
-    Antigravity OAuth creds have quota on the sandbox endpoints (daily/
-    autopush), NOT on prod — prod returns 429 RESOURCE_EXHAUSTED for every
-    Antigravity-issued token — so try sandboxes first, prod as last resort.
-    Gemini-CLI creds only have quota on prod.
+    Google's test servers (daily/autopush), which once answered Antigravity
+    sign-ins, are closed to everyone outside Google now, so only the public
+    one is left. It refuses those sign-ins: see :func:`_sign_in_refused`.
     """
-    if auth_mode == AUTH_MODE_ANTIGRAVITY:
-        return [ANTIGRAVITY_ENDPOINT_DAILY, ANTIGRAVITY_ENDPOINT_AUTOPUSH, ANTIGRAVITY_ENDPOINT_PROD]
     return [ANTIGRAVITY_ENDPOINT_PROD]
+
+
+# Google's terms for Antigravity (section 6) don't allow its sign-in in other
+# apps. Asking again with one does no good and can cost the user their
+# Antigravity access, so after a refusal the bot leaves it alone for a day.
+_CLOSED_SECS = 24 * 3600
+_closed_until: dict[str, float] = {}
+_NOT_ALLOWED = ("tos_violation", "terms of service", "unsupported_client")
+
+
+def _sign_in_refused(auth_mode: str, resp: requests.Response) -> bool:
+    """Whether Google refuses the way this bot is signed in, not this one request."""
+    text = (resp.text or "").lower()
+    if resp.status_code == 403 and any(mark in text for mark in _NOT_ALLOWED):
+        return True
+    # Every Antigravity sign-in gets this bare "exhausted" here, even the first
+    # time. A real limit says when to come back.
+    return auth_mode == AUTH_MODE_ANTIGRAVITY and resp.status_code == 429 and _asked_wait(resp) is None
+
+
+def _sign_in_closed(auth_mode: str) -> dict:
+    which = "an Antigravity" if auth_mode == AUTH_MODE_ANTIGRAVITY else "a Gemini CLI"
+    why = (
+        "Its rules don't allow that sign-in in other apps, and using it here can cost you your Antigravity access."
+        if auth_mode == AUTH_MODE_ANTIGRAVITY else "Google ended it for personal accounts."
+    )
+    return {
+        "rate_limited": True,  # nothing a retry or another model can fix
+        "error": (
+            f"Google doesn't answer this bot with {which} sign-in any more. {why}\n\n"
+            "Use a Gemini API key instead. You can make one for free on your phone: send /aimodel gemini and tap "
+            "Paste API key."
+        ),
+    }
+
+
+def allow_one_try() -> None:
+    """Ask Google again now, for a test the user asked for."""
+    _closed_until.clear()
 
 def _build_wrapped_body(project_id: str, model: str, history: list, message: Optional[str] = None) -> Tuple[dict, ResolvedModel]:
     resolved = resolve_model(model)
-    contents = list(history)
+    contents = _contents_for(resolved.actual_model, history)
     if message is not None:
         contents.append({"role": "user", "parts": [{"text": message}]})
 
-    gen_config = {
-        "temperature": 0.7,
-        "topP": 0.95,
-        "maxOutputTokens": Config.MAX_TOKENS_PER_REQUEST,
-    }
+    gen_config = _sampling_config(resolved.actual_model)
 
     if resolved.is_thinking_model:
         thinking_config = {"includeThoughts": True}
@@ -498,25 +589,45 @@ def _is_auth_error(error_text: str, auth_mode: Optional[str] = None) -> bool:
         return False
     return bool(_AUTH_ERROR_PATTERN.search(error_text))
 
-_MAX_RETRIES = 3
+# The longest a message waits for one retry after "too many requests". The bot
+# answers messages one at a time, so a longer wait would freeze it.
+_MAX_RETRY_WAIT_SECS = 20.0
+_DEFAULT_RETRY_WAIT_SECS = 5.0
+# Only its pauses are used: Google says how long to wait, so there is no need
+# to space requests out beforehand.
+_gemini_limiter = ProviderLimiter(1000)
+_RETRY_DELAY = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"|retry in (\d+(?:\.\d+)?)s', re.IGNORECASE)
 
 
-def _retry_wait(resp: requests.Response, attempt: int) -> float:
-    """Seconds to wait before retrying a 429 response. Respects Retry-After."""
-    retry_after = resp.headers.get("Retry-After")
-    if retry_after:
-        try:
-            return float(retry_after)
-        except ValueError:
-            pass
-    return min(5 * (2 ** attempt), 60)  # 5s, 10s, 20s, cap 60s
+def _asked_wait(resp: requests.Response) -> Optional[float]:
+    """Seconds a 429 answer asks to wait, from its header or its body; None if it doesn't say."""
+    from_header = retry_after_seconds(resp.headers)
+    if from_header is not None:
+        return from_header
+    found = _RETRY_DELAY.search(resp.text or "")
+    return float(found.group(1) or found.group(2)) if found else None
+
+
+def _limited_error(pause: float) -> dict:
+    return {
+        "rate_limited": True,
+        "error": (
+            f"Gemini's request limit is used up for now (error 429). I won't ask it again for {wait_text(pause)}.\n\n"
+            "What you can do:\n"
+            "• Wait, then send your message again. A daily limit comes back the next day.\n"
+            "• Add a second AI with /aimodel, and I'll switch to it by myself when this happens."
+        ),
+    }
+
+
+def _gemini_problem(err: str) -> str:
+    return explain("Gemini", err, command="/aimodel gemini")
 
 
 class GeminiClient:
     """Telegram bot Gemini client with Tool support."""
 
     def __init__(self):
-        self.model = Config.GEMINI_MODEL
         self.sessions: Dict[int, list] = {}
         self._working_model_cache: Dict[str, str] = {}
         self._auth_mode = Config.GEMINI_AUTH_MODE
@@ -556,6 +667,15 @@ class GeminiClient:
                     "starting unauthenticated. Use /login to reconnect.",
                     type(exc).__name__, exc,
                 )
+
+    @property
+    def model(self) -> str:
+        """The model in use now; ``model_lookup`` can change it while the bot runs."""
+        return getattr(self, "_fixed_model", None) or Config.GEMINI_MODEL
+
+    @model.setter
+    def model(self, name: str) -> None:
+        self._fixed_model = name
 
     def _resolve_auth_context(
         self,
@@ -699,6 +819,31 @@ class GeminiClient:
                 exc,
             )
 
+    @staticmethod
+    def _refresh_after_refusal(oauth: Optional[OAuthProvider]) -> bool:
+        """After "sign-in expired" (401), get a new access token once.
+
+        Access tokens can end early while the sign-in itself is fine; logging
+        out would throw away a login that still works. False when no new token
+        came (a dead sign-in clears itself then).
+        """
+        if oauth is None or not getattr(oauth, "refresh_token", None):
+            return False
+        try:
+            return bool(oauth.refresh_access_token()) and bool(oauth.access_token)
+        except Exception as exc:
+            logger.warning("Could not refresh the Gemini sign-in after a 401: %s", exc)
+            return False
+
+    def _auth_refused(self, user_id: int, oauth: Optional[OAuthProvider], refreshed: bool, err: str) -> ProviderResult:
+        """The result when Gemini still refuses the sign-in."""
+        if not refreshed and oauth is not None and getattr(oauth, "refresh_token", None):
+            # The refresh didn't get through; the sign-in may be fine.
+            return self._no_token_result(user_id, oauth)
+        logger.warning("Gemini refused the sign-in of user %d; signing them out.", user_id)
+        self._auto_logout_oauth(user_id, oauth, reason=f"API error: {err[:80]}")
+        return ProviderResult(text=_SESSION_EXPIRED_MESSAGE, is_retryable_error=True)
+
     def _no_token_result(
         self, user_id: int, resolved_oauth: Optional[OAuthProvider]
     ) -> ProviderResult:
@@ -746,23 +891,25 @@ class GeminiClient:
         build_request: Callable[[str], Tuple[dict, ResolvedModel]],
     ) -> dict:
         """Send a request, retrying when the backend rejects the selected model."""
+        from pocket_desk_agent import model_lookup
+
+        wanted = self.model
+        first_gone = False
+
+        async def ask(name: str) -> tuple[dict, ResolvedModel]:
+            wrapped, resolved = build_request(name)
+            attempted_actual_models.add(resolved.actual_model)
+            answer = await loop.run_in_executor(
+                None, self._call_api_raw, auth_mode, token, project, wrapped, resolved)
+            return answer, resolved
+
         last_response = {"error": "Failed to connect: no model candidates available"}
         attempted_actual_models: set[str] = set()
 
         for requested_model in self._get_request_model_candidates():
-            wrapped, resolved = build_request(requested_model)
-            if resolved.actual_model in attempted_actual_models:
+            if resolve_model(requested_model).actual_model in attempted_actual_models:
                 continue
-            attempted_actual_models.add(resolved.actual_model)
-            response_data = await loop.run_in_executor(
-                None,
-                self._call_api_raw,
-                auth_mode,
-                token,
-                project,
-                wrapped,
-                resolved,
-            )
+            response_data, resolved = await ask(requested_model)
 
             if _is_model_not_found_error(response_data):
                 logger.warning(
@@ -771,12 +918,29 @@ class GeminiClient:
                     resolved.actual_model,
                 )
                 last_response = response_data
+                first_gone = first_gone or requested_model == wanted
                 continue
 
             if not response_data.get("error"):
-                self._working_model_cache[self.model] = requested_model
+                self._working_model_cache[wanted] = requested_model
+                if first_gone and wanted == Config.GEMINI_MODEL and not _same_model(requested_model, wanted):
+                    model_lookup.note_replaced("gemini", "GEMINI_MODEL", wanted, requested_model)
+            elif requested_model == wanted and not _is_auth_error(response_data["error"], auth_mode):
+                # Perhaps only the newer model the bot moved to refuses this.
+                before = model_lookup.model_before("GEMINI_MODEL", wanted, response_data["error"])
+                if before:
+                    answer, _ = await ask(before)
+                    if not answer.get("error"):
+                        model_lookup.drop_newer("gemini", "GEMINI_MODEL", wanted, before)
+                        return answer
             return response_data
 
+        if first_gone and wanted == Config.GEMINI_MODEL:
+            # Even the bot's own fallbacks are gone: take what the key's list offers.
+            name = await loop.run_in_executor(
+                None, model_lookup.find_replacement, "gemini", "GEMINI_MODEL", wanted)
+            if name:
+                return (await ask(name))[0]
         return last_response
 
     async def send_message(
@@ -788,13 +952,11 @@ class GeminiClient:
         auth_mode: Optional[str] = None,
         oauth: Optional[OAuthProvider] = None,
     ) -> ProviderResult:
+        history = self.get_or_create_session(user_id)
+        # What to go back to when this message fails half way.
+        base_history_len = len(history)
+        acted = False  # a tool that changes something has run for this message
         try:
-            history = self.get_or_create_session(user_id)
-            # Snapshot the original history length as the very first thing
-            # inside the try block so it is guaranteed to be defined no
-            # matter where below an exception is raised — the outer except
-            # uses it to roll back any half-built tool-call sequence.
-            base_history_len = len(history)
             current_dir = file_manager.get_current_dir(user_id)
             full_message = f"[Current Directory: {current_dir}]\n\n{message}"
 
@@ -821,6 +983,7 @@ class GeminiClient:
             history.append({"role": "user", "parts": [{"text": full_message}]})
 
             max_turns = 10
+            refreshed = False
             for turn in range(max_turns):
                 response_data = await self._request_with_model_fallbacks(
                     loop,
@@ -836,27 +999,33 @@ class GeminiClient:
 
                 if isinstance(response_data, dict) and response_data.get('error'):
                     err = response_data['error']
+                    if not refreshed and _is_auth_error(err, resolved_auth_mode):
+                        if await loop.run_in_executor(None, self._refresh_after_refusal, resolved_oauth):
+                            refreshed = True
+                            token = resolved_oauth.access_token or ""
+                            continue
                     logger.error(f"Gemini API error on turn {turn}: {err}")
+                    problem = err if response_data.get("rate_limited") else _gemini_problem(str(err))
+                    if acted:
+                        result = stopped_part_way(history, problem)
+                        self.sessions[user_id] = _trim_history(history)
+                        return result
                     # Roll back the pending turn so the session stays clean.
                     del history[base_history_len:]
                     self.sessions[user_id] = _trim_history(history)
                     # If the API returned an auth error (401/403/revoked),
                     # auto-logout so stale tokens are cleared immediately.
                     if _is_auth_error(err, resolved_auth_mode):
-                        logger.warning(
-                            "send_message: auth error detected for user %d — "
-                            "auto-logging out.",
-                            user_id,
-                        )
-                        self._auto_logout_oauth(
-                            user_id, resolved_oauth, reason=f"API error: {err[:80]}"
-                        )
-                        return ProviderResult(text=_SESSION_EXPIRED_MESSAGE, is_retryable_error=True)
-                    return ProviderResult(text=f"Error contacting Gemini: {err}", is_retryable_error=True)
+                        return self._auth_refused(user_id, resolved_oauth, refreshed, err)
+                    return ProviderResult(text=f"⚠️ {problem}", is_retryable_error=True)
 
                 candidates = response_data.get('candidates', [])
                 if not candidates:
                     logger.warning(f"Empty candidates on turn {turn}: {str(response_data)[:400]}")
+                    if acted:
+                        result = stopped_part_way(history, "Gemini returned an empty response.")
+                        self.sessions[user_id] = _trim_history(history)
+                        return result
                     del history[base_history_len:]
                     self.sessions[user_id] = _trim_history(history)
                     prompt_feedback = response_data.get('promptFeedback') or {}
@@ -872,7 +1041,8 @@ class GeminiClient:
                     )
 
                 parts = candidates[0].get('content', {}).get('parts', [])
-                tool_call = next((p.get('functionCall') for p in parts if p.get('functionCall')), None)
+                tool_part = next((p for p in parts if p.get('functionCall')), None)
+                tool_call = tool_part['functionCall'] if tool_part else None
 
                 if not tool_call:
                     response_text = _parse_full_response(response_data)
@@ -903,14 +1073,20 @@ class GeminiClient:
                     turn=turn,
                 )
 
-                history.append({"role": "model", "parts": [{"functionCall": turn_result.normalized_call}]})
+                acted = acted or turn_result.normalized_call["name"] not in READ_ONLY_TOOLS
 
-                func_response_parts: list[dict] = [{
-                    "functionResponse": {
-                        "name": turn_result.normalized_call["name"],
-                        "response": turn_result.tool_result,
-                    }
-                }]
+                call_part: dict[str, Any] = {"functionCall": dict(turn_result.normalized_call)}
+                answer: dict[str, Any] = {
+                    "name": turn_result.normalized_call["name"],
+                    "response": turn_result.tool_result,
+                }
+                if tool_call.get("id"):
+                    call_part["functionCall"]["id"] = answer["id"] = tool_call["id"]
+                if tool_part and tool_part.get("thoughtSignature"):
+                    call_part["thoughtSignature"] = tool_part["thoughtSignature"]
+                history.append({"role": "model", "parts": [call_part]})
+
+                func_response_parts: list[dict] = [{"functionResponse": answer}]
                 if turn_result.image_bytes:
                     import base64 as _b64
                     func_response_parts.append({
@@ -922,6 +1098,10 @@ class GeminiClient:
                 history.append({"role": "user", "parts": func_response_parts})
 
             logger.warning(f"send_message hit max_turns={max_turns} without final answer")
+            if acted:
+                result = stopped_part_way(history, f"It took more than {max_turns} steps.")
+                self.sessions[user_id] = _trim_history(history)
+                return result
             del history[base_history_len:]
             self.sessions[user_id] = _trim_history(history)
             return ProviderResult(
@@ -934,6 +1114,9 @@ class GeminiClient:
 
         except Exception as e:
             logger.exception(f"Error in send_message: {e}")
+            if acted:
+                drop_unanswered_call(history)
+                return stopped_part_way(history, f"Something went wrong: {e}")
             del history[base_history_len:]
             return ProviderResult(text=f"Error: {str(e)}", is_retryable_error=True)
 
@@ -956,55 +1139,67 @@ class GeminiClient:
     def _call_code_assist_raw(self, auth_mode: str, token: str, wrapped: dict) -> dict:
         """Call Google's internal Code Assist backend for OAuth auth modes.
 
-        Tries endpoints in the mode's fallback order (see
-        _get_code_assist_endpoints). For Antigravity mode this is
-        [daily, autopush, prod]: a sandbox endpoint's error is endpoint-
-        specific and falls through to the next one; only the LAST endpoint's
-        error is terminal. Gemini-CLI mode has a single endpoint (prod), so
-        behavior there is unchanged — its first/only endpoint is also its
-        last, so errors are terminal exactly as before.
+        Tries the endpoints of _get_code_assist_endpoints; when none of them
+        answers, the error that says most is returned, not simply the last one.
         """
+        sign_in = ProviderLimiter.key(token, auth_mode)
+        if time.monotonic() < _closed_until.get(sign_in, 0):
+            return _sign_in_closed(auth_mode)
         headers = _get_code_assist_headers(auth_mode, token)
         headers["Accept"] = "application/json"
-        endpoints = _get_code_assist_endpoints(auth_mode)
-        last_error = "Unknown error"
+        limit_key = ProviderLimiter.key(token, str(wrapped.get("model") or ""))
+        pause = _gemini_limiter.paused_for(limit_key)
+        if pause > 0:
+            return _limited_error(pause)
 
         # The correct URL format is /v1internal:generateContent
         # The model is passed in the wrapped body (not the URL path).
-        for i, endpoint in enumerate(endpoints):
-            is_last_endpoint = i == len(endpoints) - 1
-            url = f"{endpoint}/v1internal:generateContent"
-            endpoint_failed = False
-            for attempt in range(_MAX_RETRIES + 1):
+        urls = [f"{endpoint}/v1internal:generateContent" for endpoint in _get_code_assist_endpoints(auth_mode)]
+        retries = 0 if _gemini_limiter.was_limited(limit_key) else 1
+        for attempt in range(retries + 1):
+            refusals: list[requests.Response] = []
+            network_error = ""
+            for url in urls:
                 try:
                     resp = requests.post(url, headers=headers, json=wrapped, timeout=60)
                     if resp.status_code == 200:
                         data = resp.json()
+                        _gemini_limiter.note_ok(limit_key)
                         return data.get('response', data)
-                    last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
                     logger.warning(f"Endpoint {url} returned {resp.status_code}: {resp.text[:300]}")
-                    if resp.status_code == 429 and attempt < _MAX_RETRIES:
-                        wait = _retry_wait(resp, attempt)
-                        logger.info("Rate limited (429); retrying in %.0fs (attempt %d/%d)", wait, attempt + 1, _MAX_RETRIES)
-                        time.sleep(wait)
-                        continue
-                    if not is_last_endpoint:
-                        logger.info(f"{url} failed ({resp.status_code}) — trying next endpoint")
-                        endpoint_failed = True
-                        break
-                    if resp.status_code in (400, 401, 403, 429):
-                        return {"error": last_error}
-                    break
+                    refusals.append(resp)
                 except Exception as e:
-                    last_error = str(e)
+                    network_error = str(e)
                     logger.warning(f"Endpoint {url} error: {e}")
-                    if not is_last_endpoint:
-                        endpoint_failed = True
-                    break
-            if endpoint_failed:
-                continue
+            if any(_sign_in_refused(auth_mode, resp) for resp in refusals) and refusals[0].status_code in (403, 429):
+                _closed_until[sign_in] = time.monotonic() + _CLOSED_SECS
+                return _sign_in_closed(auth_mode)
+            if not refusals:
+                return {"error": f"Failed to connect: {network_error or 'Unknown error'}"}
+            # An unknown model is worth reporting from any of them, because
+            # another model is tried then.
+            refusal = refusals[0]
+            if refusal.status_code != 429:
+                refusal = next((r for r in refusals if r.status_code in (404, 410)), refusal)
+            if refusal.status_code != 429:
+                return {"error": f"HTTP {refusal.status_code}: {refusal.text[:300]}"}
+            limited = self._after_limit(limit_key, refusal, may_retry=attempt < retries)
+            if limited is not None:
+                return limited
+        return {"error": "Unknown error"}
 
-        return {"error": f"Failed to connect: {last_error}"}
+    @staticmethod
+    def _after_limit(limit_key: str, resp: requests.Response, *, may_retry: bool) -> Optional[dict]:
+        """After a 429: wait and return None to try once more, or pause Gemini and return the error."""
+        asked = _asked_wait(resp)
+        wait = _DEFAULT_RETRY_WAIT_SECS if asked is None else max(1.0, asked)
+        if may_retry and wait <= _MAX_RETRY_WAIT_SECS:
+            logger.info("Gemini rate limited (429); retrying once in %.0fs", wait)
+            time.sleep(wait)
+            return None
+        pause = _gemini_limiter.note_limited(limit_key, asked)
+        logger.warning("Gemini rate limited (429); pausing it for %.0fs. %s", pause, resp.text[:300])
+        return _limited_error(pause)
 
     def _call_api_key_raw(self, wrapped: dict, resolved: ResolvedModel) -> dict:
         """Call the standard Gemini API using an API key (fallback mode)."""
@@ -1014,8 +1209,12 @@ class GeminiClient:
         url = f"{GEMINI_API_BASE_URL}/v1beta/models/{model}:generateContent"
         payload = wrapped.get("request", wrapped)
         payload = {k: v for k, v in payload.items() if k not in ("sessionId",)}
-        last_error = "Unknown error"
-        for attempt in range(_MAX_RETRIES + 1):
+        limit_key = ProviderLimiter.key(Config.GOOGLE_API_KEY, model)
+        pause = _gemini_limiter.paused_for(limit_key)
+        if pause > 0:
+            return _limited_error(pause)
+        retries = 0 if _gemini_limiter.was_limited(limit_key) else 1
+        for attempt in range(retries + 1):
             try:
                 resp = requests.post(
                     url,
@@ -1027,18 +1226,16 @@ class GeminiClient:
                     timeout=60,
                 )
                 if resp.status_code == 200:
+                    _gemini_limiter.note_ok(limit_key)
                     return resp.json()
-                last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
-                if resp.status_code == 429 and attempt < _MAX_RETRIES:
-                    wait = _retry_wait(resp, attempt)
-                    logger.info("Rate limited (429); retrying in %.0fs (attempt %d/%d)", wait, attempt + 1, _MAX_RETRIES)
-                    time.sleep(wait)
-                    continue
-                return {"error": last_error}
             except Exception as e:
-                last_error = str(e)
-                break
-        return {"error": last_error}
+                return {"error": str(e)}
+            if resp.status_code != 429:
+                return {"error": f"HTTP {resp.status_code}: {resp.text[:300]}"}
+            limited = self._after_limit(limit_key, resp, may_retry=attempt < retries)
+            if limited is not None:
+                return limited
+        return {"error": "Unknown error"}
 
     async def send_message_with_image(
         self,
@@ -1049,9 +1246,9 @@ class GeminiClient:
         oauth: Optional[OAuthProvider] = None,
     ) -> ProviderResult:
         """Send a message with an image to Gemini for vision analysis."""
+        history = self.get_or_create_session(user_id)
+        base_history_len = len(history)
         try:
-            history = self.get_or_create_session(user_id)
-            base_history_len = len(history)
             import base64
 
             loop = asyncio.get_running_loop()
@@ -1074,21 +1271,17 @@ class GeminiClient:
 
             # Build contents with inline image data
             image_b64 = base64.b64encode(image_bytes).decode("utf-8")
-            contents = list(history) + [{
+            image_turn = {
                 "role": "user",
                 "parts": [
                     {"text": message},
-                    {"inlineData": {"mimeType": "image/jpeg", "data": image_b64}},
+                    {"inlineData": {"mimeType": image_mime(image_bytes), "data": image_b64}},
                 ],
-            }]
+            }
 
             def _build_vision_request(requested_model: str) -> Tuple[dict, ResolvedModel]:
                 resolved = resolve_model(requested_model)
-                gen_config = {
-                    "temperature": 0.7,
-                    "topP": 0.95,
-                    "maxOutputTokens": Config.MAX_TOKENS_PER_REQUEST,
-                }
+                gen_config = _sampling_config(resolved.actual_model)
                 if resolved.is_thinking_model:
                     thinking_config = {"includeThoughts": True}
                     if resolved.thinking_level:
@@ -1096,7 +1289,7 @@ class GeminiClient:
                     gen_config["thinkingConfig"] = thinking_config
 
                 request_payload = {
-                    "contents": contents,
+                    "contents": _contents_for(resolved.actual_model, history) + [image_turn],
                     "generationConfig": gen_config,
                     "safetySettings": [
                         {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_LOW_AND_ABOVE"},
@@ -1121,28 +1314,24 @@ class GeminiClient:
                     wrapped["project"] = project
                 return wrapped, resolved
 
+            refreshed = False
             response_data = await self._request_with_model_fallbacks(
-                loop,
-                resolved_auth_mode,
-                token,
-                project,
-                _build_vision_request,
+                loop, resolved_auth_mode, token, project, _build_vision_request,
             )
+            if _is_auth_error(response_data.get("error"), resolved_auth_mode):
+                refreshed = await loop.run_in_executor(None, self._refresh_after_refusal, resolved_oauth)
+                if refreshed:
+                    response_data = await self._request_with_model_fallbacks(
+                        loop, resolved_auth_mode, resolved_oauth.access_token or "", project, _build_vision_request,
+                    )
             if isinstance(response_data, dict) and response_data.get("error"):
                 err = response_data["error"]
                 # If the API returned an auth error (401/403/revoked),
                 # auto-logout so stale tokens are cleared immediately.
                 if _is_auth_error(err, resolved_auth_mode):
-                    logger.warning(
-                        "send_message_with_image: auth error detected for user %d — "
-                        "auto-logging out.",
-                        user_id,
-                    )
-                    self._auto_logout_oauth(
-                        user_id, resolved_oauth, reason=f"API error: {err[:80]}"
-                    )
-                    return ProviderResult(text=_SESSION_EXPIRED_MESSAGE, is_retryable_error=True)
-                return ProviderResult(text=f"Error contacting Gemini: {err}", is_retryable_error=True)
+                    return self._auth_refused(user_id, resolved_oauth, refreshed, err)
+                problem = err if response_data.get("rate_limited") else _gemini_problem(str(err))
+                return ProviderResult(text=f"⚠️ {problem}", is_retryable_error=True)
 
             response_text = _parse_full_response(response_data)
             if response_text:

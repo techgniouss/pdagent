@@ -27,6 +27,7 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 ACTIVE_SESSIONS: dict[int, "RemoteSession"] = {}
+_WS_CLOSE_SECS = 1.0
 
 
 @dataclass
@@ -60,6 +61,12 @@ class RemoteSession:
     capture_title: str = ""
     # Bumped when a viewer asks for a whole picture (it fell behind).
     keyframe_requests: int = 0
+    # Why the viewer has no useful picture right now, in plain words ("" when
+    # it does). The viewer shows it instead of staying black.
+    picture_problem: str = ""
+    # Not a secret: /healthz returns it, so the bot can tell that a link
+    # reaches this viewer and not some other server.
+    probe_id: str = field(default_factory=lambda: secrets.token_hex(8))
 
     server_runner: Any = None
     server_site: Any = None
@@ -88,8 +95,15 @@ class RemoteSession:
     # first real load. ``link_token`` is the most recently issued one.
     link_token: str = ""
     unused_link_tokens: list[str] = field(default_factory=list)
-    # Public tunnel address without any token.
+    # Public tunnel address without any token. Empty until the link was seen
+    # to work: no link is handed out before that.
     base_url: str = ""
+    # The address Cloudflare gave but hasn't put online yet, and since when
+    # the bot waits for it. ``link_mode`` is the kind of link (tunnel_mode).
+    waiting_url: str = ""
+    waiting_since: float = 0.0
+    link_mode: str = ""
+    link_task: Optional[asyncio.Task] = None
 
     def __post_init__(self) -> None:
         if not self.link_token:
@@ -102,7 +116,7 @@ class RemoteSession:
         self.link_token = secrets.token_urlsafe(32)
         self.unused_link_tokens.append(self.link_token)
         # Keep only the few most recent unused codes.
-        del self.unused_link_tokens[:-4]
+        del self.unused_link_tokens[:-12]
         return self.link_token
 
     def consume_link_token(self, candidate: str) -> bool:
@@ -149,6 +163,17 @@ class RemoteSession:
 
     def touch(self) -> None:
         self.last_input_at = time.time()
+
+    @property
+    def waiting(self) -> bool:
+        """True while the link's address isn't online, so nobody can open it yet."""
+        return bool(self.waiting_url)
+
+    def opened(self, base_url: str) -> None:
+        """The link works: its time limits count from now, not from the wait."""
+        self.waiting_url = ""
+        self.base_url = base_url
+        self.started_at = self.last_input_at = time.time()
 
     def idle_seconds(self) -> float:
         return time.time() - self.last_input_at
@@ -206,11 +231,25 @@ async def teardown(session: RemoteSession) -> None:
         return
     session.torn_down = True
 
-    for ws in list(session.active_ws):
+    # The public link goes first: a restart gives this function a few seconds
+    # only, and whatever is still running then stays behind.
+    if session.tunnel_proc is not None:
         try:
-            await ws.close()
+            from pocket_desk_agent.remote.tunnel import stop_tunnel
+
+            await stop_tunnel(session.tunnel_proc)
         except Exception as exc:
-            logger.debug("[remote] ws close failed: %s", exc)
+            logger.debug("[remote] tunnel stop failed: %s", exc)
+
+    # A sleeping phone never answers the goodbye, so don't wait long for it.
+    closing = [asyncio.ensure_future(ws.close()) for ws in list(session.active_ws)]
+    if closing:
+        done, waiting = await asyncio.wait(closing, timeout=_WS_CLOSE_SECS)
+        for task in waiting:
+            task.cancel()
+        for task in done:
+            if not task.cancelled() and task.exception() is not None:
+                logger.debug("[remote] ws close failed: %s", task.exception())
     session.active_ws.clear()
 
     for task in list(session.capture_task_refs):
@@ -220,11 +259,12 @@ async def teardown(session: RemoteSession) -> None:
             pass
     session.capture_task_refs.clear()
 
-    if session.watchdog_task is not None:
-        try:
-            session.watchdog_task.cancel()
-        except Exception:
-            pass
+    # The watchdog itself calls this when a session is idle (and the wait for
+    # the link when it gives up); cancelling the task that runs this function
+    # would stop it half way.
+    for task in (session.watchdog_task, session.link_task):
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
 
     if session.server_site is not None:
         try:
@@ -238,14 +278,6 @@ async def teardown(session: RemoteSession) -> None:
         except Exception as exc:
             logger.debug("[remote] runner cleanup failed: %s", exc)
 
-    if session.tunnel_proc is not None:
-        try:
-            from pocket_desk_agent.remote.tunnel import stop_tunnel
-
-            await stop_tunnel(session.tunnel_proc)
-        except Exception as exc:
-            logger.debug("[remote] tunnel stop failed: %s", exc)
-
     for callback in list(session.on_teardown):
         try:
             result = callback()
@@ -255,5 +287,7 @@ async def teardown(session: RemoteSession) -> None:
             logger.debug("[remote] teardown callback failed: %s", exc)
     session.on_teardown.clear()
 
-    ACTIVE_SESSIONS.pop(session.user_id, None)
+    # A new session may have started while this one was ending.
+    if ACTIVE_SESSIONS.get(session.user_id) is session:
+        ACTIVE_SESSIONS.pop(session.user_id, None)
     logger.info("[remote] session %s torn down", session.user_id)

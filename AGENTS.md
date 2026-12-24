@@ -54,7 +54,8 @@ pocket-desk-agent/
 │   ├── remote/                 # Live remote desktop subpackage
 │   │   ├── capture.py          # MSS screen capture helpers
 │   │   ├── input_bridge.py     # Mouse/keyboard input event forwarding
-│   │   ├── install.py          # cloudflared auto-install via winget
+│   │   ├── install.py          # Finds, checks and installs cloudflared (winget)
+│   │   ├── health.py           # Checks from the PC that the link reaches the viewer
 │   │   ├── session.py          # Per-user RemoteSession state object
 │   │   ├── tunnel.py           # cloudflared quick-tunnel lifecycle
 │   │   └── web_server.py       # aiohttp WebSocket server + HTML/JS viewer
@@ -87,6 +88,9 @@ pocket-desk-agent/
 │   ├── telegram_safe.py        # MarkdownFallbackBot — retries Markdown parse failures as plain text
 │   ├── log_redaction.py        # SecretRedactingFilter — masks bot tokens/API keys in logs
 │   ├── updater.py              # Auto-update manager (git pull / pip upgrade)
+│   ├── bot_launch.py           # Starts the bot in the background and checks that it came up
+│   ├── setup_check.py          # At each start: checks and repairs an existing PC's setup
+│   ├── ai_errors.py            # AI provider errors in plain words, with what to do
 │   ├── telegram_commands.py    # Bot command list helpers for /sync
 │   └── constants.py            # API endpoints and header constants
 ├── scripts/
@@ -132,9 +136,8 @@ pocket-desk-agent/
 git clone https://github.com/techgniouss/pocket-desk-agent.git
 cd pocket-desk-agent
 pip install -e ".[dev]"
-cp .env.example .env          # then fill in credentials
-# OR use interactive wizard:
-pdagent configure
+pdagent configure             # interactive wizard (writes ~/.pdagent/config and credentials)
+# OR by hand: copy .env.example to ~/.pdagent/.env (a .env in the project folder isn't read)
 ```
 
 The `[2/3] Gemini AI Authentication` step in the wizard offers four options:
@@ -390,6 +393,8 @@ To bump the version, update `version` in `pyproject.toml`, commit, tag, and crea
 | Change config variables | `config.py` |
 | Change rate limiting | `rate_limiter.py` |
 | Change auto-update logic | `updater.py` |
+| An AI provider retires a model | `RETIRED_*` tables in `constants.py` (swapped at start, and in the saved config by `setup_check.py`) |
+| A fix that existing PCs need too (package, saved setting, startup task) | `setup_check.py`; must be safe to run at every start |
 | Change scheduling | `scheduler_registry.py` + `handlers/scheduling.py` |
 | Change OAuth flow | `antigravity_auth.py` + `gemini_cli_auth.py` |
 | Add/change app launcher allowlist | `app_catalog.py` + `app_paths.py` |
