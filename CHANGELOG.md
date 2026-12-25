@@ -4,6 +4,8 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+## [3.11.1] - 2026-12-25
+
 ### Fixed
 - `/authcode` only accepts the address from a Google sign-in you started with `/login`, so a link from someone else can't sign the bot in to their account. After a bot restart, start again with `/login`.
 
