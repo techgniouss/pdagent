@@ -146,7 +146,7 @@ def test_a_watcher_sends_no_key_when_its_window_is_not_in_front(monkeypatch) -> 
     monkeypatch.setattr(scheduling, "_find_permission_target_window", lambda _t: object())
     monkeypatch.setattr(scheduling, "_window_region", lambda _w: (0, 0, 9, 9))
     monkeypatch.setattr(automation_utils, "grab_region", lambda _r: "img")
-    monkeypatch.setattr(automation_utils, "find_text_in_image", lambda *_a: [1])
+    monkeypatch.setattr(automation_utils, "find_text_in_image", lambda *_a, **kwargs: [1])
 
     async def not_in_front(_window):
         return False

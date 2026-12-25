@@ -152,7 +152,7 @@ async def findtext_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Screen grab + multi-pass OCR take seconds — run them off the event loop.
         screenshot = await asyncio.to_thread(pyautogui.screenshot)
         
-        # Use the shared multi-pass OCR matcher used by /smartclick.
+        # Run every OCR pass (no early stop): this command lists all matches.
         matches = await asyncio.to_thread(find_text_in_image, screenshot, search_text)
         
         if matches:
@@ -270,8 +270,11 @@ async def smartclick_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         # Take screenshot
         screenshot = await asyncio.to_thread(pyautogui.screenshot)
         
-        # Find all occurrences using utility function (OCR: keep off the event loop)
-        matches = await asyncio.to_thread(find_text_in_image, screenshot, search_text)
+        # OCR takes seconds: keep it off the event loop, and stop at the first
+        # pass that reads the exact text.
+        matches = await asyncio.to_thread(
+            find_text_in_image, screenshot, search_text, stop_on_exact=True
+        )
         
         if len(matches) == 0:
             # No matches found
