@@ -4,6 +4,9 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Fixed
+- `/authcode` only accepts the address from a Google sign-in you started with `/login`, so a link from someone else can't sign the bot in to their account. After a bot restart, start again with `/login`.
+
 ### Changed
 - `/smartclick` and screen watchers find text faster when it's clearly readable on screen.
 - Screen watcher messages no longer include a match count.

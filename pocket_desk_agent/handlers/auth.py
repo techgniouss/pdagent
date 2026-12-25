@@ -144,8 +144,7 @@ async def login_button_callback(update: Update, context: ContextTypes.DEFAULT_TY
         auth_url, verifier = oauth.build_authorization_url()
 
         # Store verifier + mode for /authcode
-        auth_client._pending_verifiers[user_id] = verifier
-        auth_client._pending_auth_modes[user_id] = auth_mode
+        auth_client.remember_sign_in(user_id, verifier, auth_mode)
 
         await query.edit_message_text(
             f"🔗 *{mode_label} — Authentication Link*\n\n"
@@ -233,13 +232,23 @@ async def authcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception as exc:
             logger.warning(f"Failed to parse URL, treating as raw code: {exc}")
 
-    decoded_auth_mode = None
+    started_auth_mode = None
     verifier = auth_client._pending_verifiers.get(user_id)
     if callback_state:
         # The address says which sign-in it answers; with two links open, the
         # newest one isn't always the one they finished.
-        decoded_verifier, decoded_auth_mode = decode_state(callback_state)
+        decoded_verifier, _ = decode_state(callback_state)
         if decoded_verifier:
+            # Anyone can write an address with their own code and verifier in it.
+            # Accepting it would sign the bot in to their Google account.
+            started_auth_mode = auth_client.started_sign_in_mode(user_id, decoded_verifier)
+            if not started_auth_mode:
+                logger.warning("Refused a sign-in address user %s did not start here", user_id)
+                await update.message.reply_text(
+                    "❌ That address isn't from a sign-in you started here, or it's too old.\n\n"
+                    "Use /login to get a new link, and only paste the address you land on yourself."
+                )
+                return
             verifier = decoded_verifier
 
     if not verifier:
@@ -251,7 +260,7 @@ async def authcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     auth_mode = (
-        decoded_auth_mode
+        started_auth_mode
         or auth_client._pending_auth_modes.get(user_id)
         or auth_client.get_auth_mode(user_id, fallback=Config.GEMINI_AUTH_MODE)
     )
@@ -266,8 +275,7 @@ async def authcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if success:
             auth_client.use_sign_in(user_id, oauth)
             # Clean up pending state
-            auth_client._pending_verifiers.pop(user_id, None)
-            auth_client._pending_auth_modes.pop(user_id, None)
+            auth_client.forget_sign_ins(user_id)
 
             user_info = await asyncio.to_thread(auth_client.get_user_info, user_id, auth_mode=auth_mode) or {
                 "email": oauth.email,

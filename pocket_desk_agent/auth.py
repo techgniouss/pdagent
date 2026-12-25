@@ -7,7 +7,8 @@ Supports three authentication modes:
 """
 
 import logging
-from typing import Optional, Dict, Union
+import time
+from typing import Optional, Dict, Tuple, Union
 from telegram import Update
 
 from pocket_desk_agent.config import Config
@@ -20,6 +21,9 @@ from pocket_desk_agent.antigravity_auth import AntigravityOAuth
 from pocket_desk_agent.gemini_cli_auth import GeminiCLIOAuth
 
 logger = logging.getLogger(__name__)
+
+# How long the address from a sign-in link is accepted after /login.
+SIGN_IN_LIFETIME_SECS = 3600
 
 # Type alias for either OAuth provider
 OAuthInstance = Union[AntigravityOAuth, GeminiCLIOAuth]
@@ -40,6 +44,34 @@ class AntigravityAuth:
         self._pending_verifiers: Dict[int, str] = {}
         # Track which auth mode each user used for /login
         self._pending_auth_modes: Dict[int, str] = {}
+        # Every sign-in link still open: user ID -> verifier -> (auth mode, started at)
+        self._started_sign_ins: Dict[int, Dict[str, Tuple[str, float]]] = {}
+
+    def remember_sign_in(self, user_id: int, verifier: str, auth_mode: str) -> None:
+        """Note a sign-in link given to a user, so its answer can be recognised."""
+        now = time.monotonic()
+        started = {
+            known: entry
+            for known, entry in self._started_sign_ins.get(user_id, {}).items()
+            if now - entry[1] <= SIGN_IN_LIFETIME_SECS
+        }
+        started[verifier] = (auth_mode, now)
+        self._started_sign_ins[user_id] = started
+        self._pending_verifiers[user_id] = verifier
+        self._pending_auth_modes[user_id] = auth_mode
+
+    def started_sign_in_mode(self, user_id: int, verifier: str) -> Optional[str]:
+        """Auth mode of a sign-in this user started here, or None if unknown or too old."""
+        entry = self._started_sign_ins.get(user_id, {}).get(verifier)
+        if entry is None or time.monotonic() - entry[1] > SIGN_IN_LIFETIME_SECS:
+            return None
+        return entry[0]
+
+    def forget_sign_ins(self, user_id: int) -> None:
+        """Drop a user's open sign-in links, once one of them worked."""
+        self._started_sign_ins.pop(user_id, None)
+        self._pending_verifiers.pop(user_id, None)
+        self._pending_auth_modes.pop(user_id, None)
 
     def _build_oauth_instance(self, user_id: int, mode: str) -> OAuthInstance:
         """Create a fresh OAuth instance for the requested provider."""

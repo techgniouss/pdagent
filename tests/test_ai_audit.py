@@ -151,7 +151,8 @@ def _authcode(monkeypatch, pasted, first, second):
     monkeypatch.setattr(fake, "is_authenticated", lambda user_id: False)
     monkeypatch.setattr(fake, "new_sign_in", lambda user_id, mode: OAuth(mode))
     monkeypatch.setattr(fake, "get_user_info", lambda user_id, auth_mode=None: {"email": "me@example.com"})
-    fake._pending_verifiers[1], fake._pending_auth_modes[1] = second
+    for sign_in in filter(None, (first, second)):
+        fake.remember_sign_in(1, *sign_in)
     monkeypatch.setattr(handler, "auth_client", fake)
     monkeypatch.setattr(Config, "GEMINI_AUTH_MODE", "antigravity")
 
@@ -175,6 +176,38 @@ def test_a_pasted_address_is_matched_to_its_own_sign_in(monkeypatch) -> None:
     address = f"http://localhost:51121/oauth-callback?code=4%2F0abc&state={_state(*first)}"
     used, _ = _authcode(monkeypatch, address, first, second)
     assert used == [("antigravity", "4/0abc", "one")]
+
+
+def test_an_address_from_a_sign_in_the_bot_did_not_start_is_refused(monkeypatch) -> None:
+    # Someone else's link carries their own verifier, so it would sign the bot in to their account.
+    address = f"http://localhost:51121/oauth-callback?code=theirs&state={_state('theirs', 'antigravity')}"
+    for opened in (None, ("mine", "antigravity")):
+        used, said = _authcode(monkeypatch, address, None, opened)
+        assert used == []
+        assert "/login" in said[-1]
+
+
+def test_the_sign_in_kind_comes_from_the_bot_not_the_address(monkeypatch) -> None:
+    address = f"http://localhost:51121/oauth-callback?code=c&state={_state('mine', 'gemini-cli')}"
+    used, _ = _authcode(monkeypatch, address, None, ("mine", "antigravity"))
+    assert used == [("antigravity", "c", "mine")]
+
+
+def test_started_sign_ins_belong_to_one_user_expire_and_are_used_once(monkeypatch) -> None:
+    from pocket_desk_agent import auth as auth_module
+
+    now = [1000.0]
+    monkeypatch.setattr(auth_module.time, "monotonic", lambda: now[0])
+    auth = AntigravityAuth()
+    auth.remember_sign_in(1, "a", "antigravity")
+    assert auth.started_sign_in_mode(1, "a") == "antigravity"
+    assert auth.started_sign_in_mode(2, "a") is None
+    now[0] += auth_module.SIGN_IN_LIFETIME_SECS + 1
+    assert auth.started_sign_in_mode(1, "a") is None
+    auth.remember_sign_in(1, "b", "gemini-cli")
+    auth.forget_sign_ins(1)
+    assert auth.started_sign_in_mode(1, "b") is None
+    assert 1 not in auth._pending_verifiers and 1 not in auth._pending_auth_modes
 
 
 def test_a_code_copied_out_of_an_address_is_decoded(monkeypatch) -> None:
