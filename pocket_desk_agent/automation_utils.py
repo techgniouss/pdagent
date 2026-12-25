@@ -47,9 +47,19 @@ def validate_command_name(name: str) -> bool:
     return bool(re.fullmatch(r'[a-zA-Z0-9_]+', name))
 
 
-def find_text_in_image(image: Image.Image, search_text: str) -> List[OCRMatch]:
+_EXACT_MATCH_SCORE = 1.0
+
+
+def find_text_in_image(
+    image: Image.Image, search_text: str, stop_on_exact: bool = False
+) -> List[OCRMatch]:
     """
     Find all occurrences of text in an image using OCR with preprocessing.
+
+    With ``stop_on_exact``, the remaining OCR passes are skipped once a pass
+    reads exactly the searched text (ignoring case, spaces and punctuation).
+    That is much faster, but a copy of the text that only a later pass can
+    read is not returned, so leave it off when every match matters.
     """
     try:
         import pytesseract
@@ -98,8 +108,13 @@ def find_text_in_image(image: Image.Image, search_text: str) -> List[OCRMatch]:
                 )
                 scored_matches.append((score, match))
 
+            if stop_on_exact and any(
+                score >= _EXACT_MATCH_SCORE for score, _ in scored_matches
+            ):
+                break
+
         matches = _dedupe_scored_matches(scored_matches)
-        logger.info(f"OCR multi-pass: Found {len(matches)} occurrences of '{search_text}'")
+        logger.info(f"OCR search: Found {len(matches)} occurrences of '{search_text}'")
         return matches
 
     except Exception as e:
@@ -283,7 +298,7 @@ def _score_ocr_candidate(
         return None
 
     if compact_candidate == compact_search:
-        return 1.0
+        return _EXACT_MATCH_SCORE
     if normalized_candidate == normalized_search:
         return 0.99
     # Very short searches ("OK", "Run", "Yes") must match a whole OCR word:
