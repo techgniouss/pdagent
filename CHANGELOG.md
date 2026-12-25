@@ -4,6 +4,10 @@ All notable changes to Pocket Desk Agent are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Changed
+- `/smartclick` and screen watchers find text faster when it's clearly readable on screen.
+- Screen watcher messages no longer include a match count.
+
 ## [3.11.0] - 2026-12-23
 
 ### Added

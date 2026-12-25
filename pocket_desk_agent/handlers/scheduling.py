@@ -1213,7 +1213,10 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
         screenshot = await asyncio.to_thread(grab_region, region)
 
     try:
-        matches = await asyncio.to_thread(find_text_in_image, screenshot, search_text)
+        # Only whether the text is there matters, so one exact match is enough.
+        matches = await asyncio.to_thread(
+            find_text_in_image, screenshot, search_text, stop_on_exact=True
+        )
     except Exception as exc:
         logger.warning("Screen watcher OCR failed for '%s': %s", search_text, exc)
         return False, str(exc)
@@ -1268,20 +1271,17 @@ async def _execute_screen_watch(task: ScheduledTask, bot) -> tuple[bool, Optiona
 
     told = await _notify(
         bot, task,
-        (
-            f"{detail_text}\nMatches found: {len(matches)}"
-        ),
+        detail_text,
     )
     if cooldown_seconds > 0 and action_mode == "notify" and told:
         metadata["last_triggered_at"] = local_now().isoformat()
         get_scheduler_registry().update_task_metadata(task.id, metadata)
     logger.info(
-        "Screen watcher triggered for user %s in %s: '%s' -> %s (%s matches)",
+        "Screen watcher triggered for user %s in %s: '%s' -> %s",
         task.user_id,
         scope,
         search_text,
         action_text,
-        len(matches),
     )
     return True, None
 
